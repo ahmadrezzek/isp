@@ -1,6 +1,7 @@
 package com.ispmanager.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,7 +38,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -177,5 +182,69 @@ fun <T> PickerField(
             },
             confirmButton = { TextButton(onClick = { open = false }) { Text("Cancel") } }
         )
+    }
+}
+
+/** A small dialog with one tappable line per option. */
+@Composable
+fun <T> ChoiceDialog(
+    title: String,
+    options: List<T>,
+    optionLabel: (T) -> String,
+    onPick: (T) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                options.forEachIndexed { index, option ->
+                    if (index > 0) HorizontalDivider()
+                    Text(
+                        optionLabel(option),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick(option); onDismiss() }
+                            .padding(vertical = 14.dp)
+                    )
+                }
+                if (options.isEmpty()) Text("Nothing to choose from yet.", color = Ui.Muted)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+/** Two lines (download in blue, upload in orange) drawn from the last samples. */
+@Composable
+fun Sparkline(down: List<Long>, up: List<Long>, modifier: Modifier = Modifier) {
+    val top = maxOf(down.maxOrNull() ?: 0L, up.maxOrNull() ?: 0L, 1_000_000L).toFloat()
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        drawLine(Ui.Line, Offset(0f, h - 1f), Offset(w, h - 1f), strokeWidth = 2f)
+        fun draw(values: List<Long>, color: Color) {
+            if (values.size < 2) return
+            val path = Path()
+            values.forEachIndexed { i, v ->
+                val x = w * i / (values.size - 1)
+                val y = h - 4f - (h - 8f) * (v / top)
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(path, color, style = Stroke(width = 4f, cap = StrokeCap.Round))
+        }
+        draw(down, Ui.Primary)
+        draw(up, Color(0xFFB45309))
+    }
+}
+
+fun ago(timeMs: Long, now: Long = System.currentTimeMillis()): String {
+    val sec = ((now - timeMs) / 1000).coerceAtLeast(0)
+    return when {
+        sec < 60 -> "just now"
+        sec < 3600 -> "${sec / 60} min ago"
+        sec < 86400 -> "${sec / 3600} h ago"
+        else -> "${sec / 86400} d ago"
     }
 }

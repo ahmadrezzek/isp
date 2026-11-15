@@ -15,6 +15,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -24,6 +25,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -31,6 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ispmanager.app.data.CommentCodec
+import com.ispmanager.app.data.DishWatch
+import com.ispmanager.app.data.Sector
+import com.ispmanager.app.data.Subscriber
 import com.ispmanager.app.data.payStatus
 import java.time.LocalDate
 
@@ -40,9 +46,14 @@ private val MONTHS = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Au
 fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () -> Unit) {
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val profiles by vm.profiles.collectAsStateWithLifecycle()
+    val dishes by vm.dishes.collectAsStateWithLifecycle()
+    val sectors by vm.sectors.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val s = subs.firstOrNull { it.id == id }
 
     var confirmDelete by remember { mutableStateOf(false) }
+    var pingText by remember { mutableStateOf<String?>(null) }
+    var pinging by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         Bar(
@@ -86,6 +97,45 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 KeyValue("Uptime", s.uptime)
                 KeyValue("Sector", s.info.sector?.toString() ?: "")
                 KeyValue("Dish IP", s.info.dishIp)
+            }
+
+            val dish = dishes.firstOrNull { it.user == s.username }
+            val diag = diagnose(s, dish, sectors.firstOrNull { it.num == s.info.sector })
+            Surface(color = diag.bg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("Diagnosis: ${diag.title}", fontWeight = FontWeight.Bold, color = diag.fg, fontSize = 14.sp)
+                    Text(diag.text, fontSize = 13.sp)
+                }
+            }
+
+            SectionCard("Dish") {
+                KeyValue("Dish IP", s.info.dishIp)
+                KeyValue(
+                    "Router check",
+                    when {
+                        dish == null -> "Not monitored"
+                        dish.isUp -> "Replying" + if (dish.since.isNotBlank()) " since ${dish.since}" else ""
+                        dish.isDown -> "Not replying" + if (dish.since.isNotBlank()) " since ${dish.since}" else ""
+                        else -> "Waiting for first check"
+                    }
+                )
+                pingText?.let { KeyValue("Ping now", it) }
+                OutlinedButton(
+                    enabled = s.info.dishIp.isNotBlank() && !pinging,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        pinging = true
+                        pingText = null
+                        vm.ping(s.info.dishIp) { r, err ->
+                            pinging = false
+                            pingText = when {
+                                err != null -> err
+                                r == null || r.avgMs == null -> "No reply (${r?.lossPercent ?: 100}% loss)"
+                                else -> String.format(java.util.Locale.US, "%.1f ms · %d%% loss", r.avgMs, r.lossPercent)
+                            }
+                        }
+                    }
+                ) { Text(if (pinging) "Pinging..." else "Ping from the router") }
             }
 
             SectionCard("Speed") {
@@ -167,6 +217,11 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 ) { Text(if (s.disabled) "Enable" else "Disable") }
             }
             OutlinedButton(
+                onClick = { shareReceipt(context, s, today.year, today.monthValue) },
+                enabled = s.info.isPaid(today.year, today.monthValue) == true,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Share payment receipt (${MONTHS[today.monthValue - 1]})") }
+            OutlinedButton(
                 onClick = { confirmDelete = true },
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Ui.Bad),
                 modifier = Modifier.fillMaxWidth()
@@ -187,5 +242,30 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
             )
         }
+    }
+}
+
+private data class Diag(val title: String, val text: String, val fg: Color, val bg: Color)
+
+private fun diagnose(s: Subscriber, dish: DishWatch?, sector: Sector?): Diag {
+    val dishUp = when {
+        dish == null -> null
+        dish.isUp -> true
+        dish.isDown -> false
+        else -> null
+    }
+    return when {
+        s.disabled -> Diag("account is disabled", "This subscriber is switched off on purpose.", Ui.Off, Ui.OffBg)
+        sector != null && sector.isDown -> Diag(
+            "Sector ${sector.num} is down",
+            "The transmitter dish does not reply, so every receiver behind it is offline.", Ui.Bad, Ui.BadBg
+        )
+        dish == null && s.online -> Diag("account is online", "No dish is monitored for this subscriber. Add the dish IP and sync from More > Tools.", Ui.Good, Ui.GoodBg)
+        dish == null -> Diag("account is offline", "No dish is monitored, so the cause is unknown. Add the dish IP and sync from More > Tools.", Ui.Warn, Ui.WarnBg)
+        dishUp == true && s.online -> Diag("all healthy", "The dish replies to ping and the PPPoE account is connected.", Ui.Good, Ui.GoodBg)
+        dishUp == true -> Diag("problem at the subscriber", "The dish replies but the account is offline. Check the customer's router, cable or password.", Ui.Warn, Ui.WarnBg)
+        dishUp == false && !s.online -> Diag("dish is not replying", "Check the dish, its power or the link to the sector.", Ui.Bad, Ui.BadBg)
+        dishUp == false -> Diag("dish does not answer ping", "The account is online, so check that the dish IP saved here is correct.", Ui.Warn, Ui.WarnBg)
+        else -> Diag("waiting for the first check", "The router has not tested this dish yet.", Ui.Off, Ui.OffBg)
     }
 }

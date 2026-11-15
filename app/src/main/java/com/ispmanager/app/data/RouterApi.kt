@@ -130,6 +130,11 @@ class RouterApi(private val conn: RouterConn) {
 
     suspend fun listSecrets(): List<JSONObject> = objects(call("GET", "/ppp/secret"))
 
+    /** Light version of the secret list for the background monitor (name + comment only). */
+    suspend fun secretComments(): List<Pair<String, String>> =
+        objects(call("GET", "/ppp/secret?.proplist=name,comment"))
+            .map { it.optString("name") to it.optString("comment") }
+
     suspend fun listActive(): List<JSONObject> = objects(call("GET", "/ppp/active"))
 
     suspend fun addSecret(name: String, password: String, profile: String, comment: String, disabled: Boolean) {
@@ -196,6 +201,154 @@ class RouterApi(private val conn: RouterConn) {
     suspend fun deleteSector(id: String) {
         call("DELETE", "/tool/netwatch/$id")
     }
+
+    // ---- Netwatch: sectors and subscriber dishes ----------------------------
+
+    /** One request for both kinds of Netwatch entries. */
+    suspend fun watchLists(): Pair<List<Sector>, List<DishWatch>> {
+        val sectors = mutableListOf<Sector>()
+        val dishes = mutableListOf<DishWatch>()
+        for (o in objects(call("GET", "/tool/netwatch"))) {
+            val comment = o.optString("comment")
+            if (SectorCodec.isSector(comment)) {
+                SectorCodec.parse(
+                    o.optString(".id"), o.optString("host"), comment,
+                    o.optString("interval"), o.optString("status"), o.optString("since")
+                )?.let { sectors += it }
+            } else if (comment.startsWith("Dish |")) {
+                dishes += DishWatch(
+                    id = o.optString(".id"),
+                    host = o.optString("host"),
+                    user = comment.substringAfter("|").trim(),
+                    status = o.optString("status"),
+                    since = o.optString("since")
+                )
+            }
+        }
+        return sectors to dishes
+    }
+
+    suspend fun addDish(host: String, user: String) {
+        val body = JSONObject()
+            .put("host", host)
+            .put("interval", "30s")
+            .put("timeout", "2s")
+            .put("comment", "Dish | $user")
+        call("PUT", "/tool/netwatch", body)
+    }
+
+    suspend fun updateDish(id: String, host: String, user: String) {
+        val body = JSONObject().put("host", host).put("comment", "Dish | $user")
+        call("PATCH", "/tool/netwatch/$id", body)
+    }
+
+    suspend fun deleteDish(id: String) {
+        call("DELETE", "/tool/netwatch/$id")
+    }
+
+    // ---- Ports and live traffic ---------------------------------------------
+
+    private val portTypes = setOf("ether", "bridge", "bond", "vlan", "wg", "sfp")
+
+    suspend fun listPorts(): List<Port> = objects(call("GET", "/interface"))
+        .filter { it.optString("dynamic") != "true" && it.optString("type") in portTypes }
+        .map {
+            Port(
+                name = it.optString("name"),
+                type = it.optString("type"),
+                running = it.optString("running") == "true",
+                disabled = it.optString("disabled") == "true",
+                comment = it.optString("comment")
+            )
+        }
+
+    /** Link speed and duplex for ethernet ports. Returns name -> (rate, fullDuplex). */
+    suspend fun ethernetStatus(names: List<String>): Map<String, Pair<String, Boolean?>> {
+        if (names.isEmpty()) return emptyMap()
+        val body = JSONObject().put("numbers", names.joinToString(",")).put("once", "")
+        val out = mutableMapOf<String, Pair<String, Boolean?>>()
+        for (o in objects(call("POST", "/interface/ethernet/monitor", body))) {
+            val fd = o.optString("full-duplex")
+            out[o.optString("name")] = o.optString("rate") to
+                (if (fd.isEmpty()) null else fd == "true")
+        }
+        return out
+    }
+
+    /** Current rx/tx bits per second. Returns name -> (rx, tx). */
+    suspend fun trafficNow(names: List<String>): Map<String, Pair<Long, Long>> {
+        if (names.isEmpty()) return emptyMap()
+        val body = JSONObject().put("interface", names.joinToString(",")).put("once", "")
+        val out = mutableMapOf<String, Pair<Long, Long>>()
+        for (o in objects(call("POST", "/interface/monitor-traffic", body))) {
+            out[o.optString("name")] = (o.optString("rx-bits-per-second").toLongOrNull() ?: 0L) to
+                (o.optString("tx-bits-per-second").toLongOrNull() ?: 0L)
+        }
+        return out
+    }
+
+    // ---- Ping from the router -----------------------------------------------
+
+    suspend fun ping(address: String, count: Int = 4): PingResult {
+        val body = JSONObject().put("address", address).put("count", count.toString())
+        val rows = objects(call("POST", "/ping", body))
+        val last = rows.lastOrNull() ?: return PingResult(null, 100, count, 0)
+        val sent = last.optString("sent").toIntOrNull() ?: count
+        val received = last.optString("received").toIntOrNull() ?: 0
+        val loss = last.optString("packet-loss").toIntOrNull() ?: if (received == 0) 100 else 0
+        val avg = last.optString("avg-rtt").removeSuffix("ms").toDoubleOrNull()
+        return PingResult(if (received == 0) null else avg, loss, sent, received)
+    }
+
+    // ---- System --------------------------------------------------------------
+
+    suspend fun resources(): ResourceInfo {
+        val o = JSONObject(call("GET", "/system/resource"))
+        val total = o.optString("total-memory").toLongOrNull() ?: 0L
+        val free = o.optString("free-memory").toLongOrNull() ?: 0L
+        val memPct = if (total > 0) (100 - free * 100 / total).toInt() else 0
+        var temp: String? = null
+        try {
+            val text = call("GET", "/system/health")
+            if (text.trim().startsWith("[")) {
+                for (h in objects(text)) {
+                    val n = h.optString("name")
+                    if (n == "cpu-temperature" || n == "temperature") {
+                        temp = h.optString("value"); break
+                    }
+                }
+            } else {
+                val h = JSONObject(text)
+                temp = h.optString("cpu-temperature").ifBlank { h.optString("temperature") }.ifBlank { null }
+            }
+        } catch (e: Exception) {
+            // Health sensors are not available on every router.
+        }
+        return ResourceInfo(
+            board = o.optString("board-name"),
+            version = o.optString("version"),
+            cpu = o.optString("cpu-load").toIntOrNull() ?: 0,
+            memUsedPercent = memPct,
+            uptime = o.optString("uptime"),
+            temperature = temp
+        )
+    }
+
+    suspend fun createBackup(name: String) {
+        call("POST", "/system/backup/save", JSONObject().put("name", name))
+        call("POST", "/export", JSONObject().put("file", name))
+    }
+
+    suspend fun listBackupFiles(): List<RouterFile> = objects(call("GET", "/file"))
+        .filter { val n = it.optString("name"); n.endsWith(".backup") || n.endsWith(".rsc") }
+        .map {
+            RouterFile(
+                it.optString("name"),
+                it.optString("size").toLongOrNull() ?: 0L,
+                it.optString("creation-time")
+            )
+        }
+        .sortedByDescending { it.created }
 
     // ---- PPP profiles ------------------------------------------------------
 

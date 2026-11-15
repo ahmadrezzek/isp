@@ -1,0 +1,223 @@
+package com.ispmanager.app.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ispmanager.app.data.Csv
+import com.ispmanager.app.data.ImportRow
+import com.ispmanager.app.data.MonitorPrefs
+import com.ispmanager.app.service.MonitorService
+
+@Composable
+fun MoreScreen(onPorts: () -> Unit, onSpeeds: () -> Unit, onRouter: () -> Unit, onTools: () -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        Bar("More")
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            MenuItem("Router ports", "Link state, speed, live upload and download, CPU and temperature", onPorts)
+            MenuItem("Speeds", "PPP profiles: add, edit or remove packages", onSpeeds)
+            MenuItem("Router connection", "Address, port, username and password. Switch between routers", onRouter)
+            MenuItem("Tools", "Background alerts, import and export, backup, dish monitoring", onTools)
+        }
+    }
+}
+
+@Composable
+private fun MenuItem(title: String, subtitle: String, onClick: () -> Unit) {
+    Surface(
+        color = Color.White,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Text(subtitle, color = Ui.Muted, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+fun ToolsScreen(vm: AppViewModel, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { MonitorPrefs(context) }
+    val subs by vm.subscribers.collectAsStateWithLifecycle()
+    val dishes by vm.dishes.collectAsStateWithLifecycle()
+    val backups by vm.backups.collectAsStateWithLifecycle()
+    val loading by vm.loading.collectAsStateWithLifecycle()
+
+    var alertsOn by remember { mutableStateOf(prefs.enabled) }
+    var interval by remember { mutableStateOf(prefs.intervalSec) }
+    var pickInterval by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<Pair<List<ImportRow>, List<String>>?>(null) }
+
+    LaunchedEffect(Unit) { vm.loadBackups() }
+
+    fun startAlerts() {
+        prefs.enabled = true
+        alertsOn = true
+        MonitorService.start(context)
+    }
+
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) vm.message.value = "Notifications are blocked. Alerts will be recorded but not shown."
+        startAlerts()
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                pending = Csv.parse(text)
+            } catch (e: Exception) {
+                vm.message.value = "Cannot read that file: ${e.message}"
+            }
+        }
+    }
+
+    val withDish = subs.count { it.info.dishIp.isNotBlank() }
+    val monitored = subs.count { s -> dishes.any { it.user == s.username } }
+
+    Column(Modifier.fillMaxSize()) {
+        Bar("Tools", onBack = onBack)
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            SectionCard("Background alerts") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Notify me about outages", fontSize = 15.sp)
+                        Text("A sector or dish stops replying, a port loses link or slows down.", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                    Switch(checked = alertsOn, onCheckedChange = { on ->
+                        if (on) {
+                            val needs = Build.VERSION.SDK_INT >= 33 &&
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            if (needs) permission.launch(Manifest.permission.POST_NOTIFICATIONS) else startAlerts()
+                        } else {
+                            prefs.enabled = false
+                            alertsOn = false
+                            MonitorService.stop(context)
+                        }
+                    })
+                }
+                OutlinedButton(onClick = { pickInterval = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Check every " + if (interval >= 60) "${interval / 60} min" else "$interval s")
+                }
+                Text(
+                    "A small notification stays visible while this is on, so Android keeps the app running. " +
+                        "On some phones also set the app battery use to Unrestricted, otherwise Android may stop it.",
+                    color = Ui.Muted,
+                    fontSize = 12.sp
+                )
+            }
+
+            SectionCard("Dish monitoring") {
+                Text("$monitored of $withDish subscribers with a dish IP are watched by the router (Netwatch).", fontSize = 14.sp)
+                OutlinedButton(onClick = { vm.syncAllDishes() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
+                    Text("Sync dish monitoring")
+                }
+            }
+
+            SectionCard("Import and export") {
+                Button(onClick = { shareText(context, "subscribers.csv", "text/csv", vm.exportCsv(), "Export subscribers") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Export subscribers (CSV)")
+                }
+                OutlinedButton(onClick = { picker.launch("*/*") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Import subscribers from CSV")
+                }
+                TextButton(
+                    onClick = { shareText(context, "import-template.csv", "text/csv", Csv.TEMPLATE, "Import template") },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Share an empty import template") }
+                Text("Passwords are never exported. Imported subscribers that already exist are skipped.", color = Ui.Muted, fontSize = 12.sp)
+            }
+
+            SectionCard("Router backup") {
+                Button(onClick = { vm.createBackup() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
+                    Text("Create backup on the router")
+                }
+                Text(
+                    "Creates a .backup and a .rsc export file inside the router. Download them with WinBox or FTP when you need them.",
+                    color = Ui.Muted,
+                    fontSize = 12.sp
+                )
+                backups.take(6).forEach {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(it.name, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Text("${it.sizeBytes / 1024} KB", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    if (pickInterval) {
+        ChoiceDialog(
+            title = "Check every",
+            options = listOf(30, 60, 120, 300),
+            optionLabel = { if (it >= 60) "${it / 60} min" else "$it seconds" },
+            onPick = {
+                interval = it
+                prefs.intervalSec = it
+            },
+            onDismiss = { pickInterval = false }
+        )
+    }
+
+    pending?.let { (rows, errors) ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("Import ${rows.size} subscribers?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Existing usernames are skipped. They are created enabled, on the profile named in the file.")
+                    if (errors.isNotEmpty()) {
+                        Text("${errors.size} lines will be skipped:", color = Ui.Warn, fontWeight = FontWeight.SemiBold)
+                        errors.take(5).forEach { Text(it, fontSize = 12.sp, color = Ui.Muted) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = rows.isNotEmpty(), onClick = {
+                    vm.importRows(rows, errors.size) {}
+                    pending = null
+                }) { Text("Import") }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancel") } }
+        )
+    }
+}

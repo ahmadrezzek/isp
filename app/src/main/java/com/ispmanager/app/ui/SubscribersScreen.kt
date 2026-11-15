@@ -17,12 +17,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,6 +42,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ispmanager.app.data.PayKind
 import com.ispmanager.app.data.Subscriber
 import com.ispmanager.app.data.payStatus
+import java.time.LocalDate
 
 private enum class Filter(val label: String) {
     All("All"), Online("Online"), Offline("Offline"), Unpaid("Unpaid"), Disabled("Disabled")
@@ -57,8 +60,14 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
     val loading by vm.loading.collectAsStateWithLifecycle()
     val conn = vm.activeConn()
 
+    val profiles by vm.profiles.collectAsStateWithLifecycle()
+    val sectors by vm.sectors.collectAsStateWithLifecycle()
+
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(Filter.All) }
+    var selecting by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var dialog by remember { mutableStateOf<String?>(null) }
 
     fun matches(s: Subscriber): Boolean {
         val q = query.trim().lowercase()
@@ -91,11 +100,19 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             Bar(
-                title = "Clients",
+                title = if (selecting) "${selected.size} selected" else "Clients",
                 actions = {
-                    IconButton(onClick = { vm.refresh() }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
+                    if (selecting) {
+                        TextButton(onClick = { selected = subs.filter { matches(it) }.map { it.id }.toSet() }) { Text("All") }
+                    } else {
+                        IconButton(onClick = { vm.refresh() }) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
+                        }
                     }
+                    TextButton(onClick = {
+                        selecting = !selecting
+                        selected = emptySet()
+                    }) { Text(if (selecting) "Done" else "Select") }
                 }
             )
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -129,11 +146,19 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
                 }
             }
             LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 88.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = if (selecting) 96.dp else 88.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(shown, key = { it.id }) { s -> SubscriberRow(s) { onOpen(s.id) } }
+                items(shown, key = { it.id }) { s ->
+                    SubscriberRow(s, selecting = selecting, checked = s.id in selected) {
+                        if (selecting) {
+                            selected = if (s.id in selected) selected - s.id else selected + s.id
+                        } else {
+                            onOpen(s.id)
+                        }
+                    }
+                }
                 if (shown.isEmpty() && !loading) {
                     item {
                         Text(
@@ -145,7 +170,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
                 }
             }
         }
-        if (conn != null) {
+        if (conn != null && !selecting) {
             FloatingActionButton(
                 onClick = onAdd,
                 containerColor = Ui.Primary,
@@ -155,11 +180,63 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
                 Icon(Icons.Filled.Add, contentDescription = "Add subscriber")
             }
         }
+
+        if (selecting && selected.isNotEmpty()) {
+            Surface(
+                color = Color.White,
+                shadowElevation = 8.dp,
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            ) {
+                Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    TextButton(onClick = { dialog = "speed" }) { Text("Speed") }
+                    TextButton(onClick = { dialog = "pay" }) { Text("Payment") }
+                    TextButton(onClick = { dialog = "sector" }) { Text("Sector") }
+                    TextButton(onClick = { dialog = "status" }) { Text("Status") }
+                }
+            }
+        }
+
+        val chosen = subs.filter { it.id in selected }
+        val finish = {
+            selected = emptySet()
+            selecting = false
+        }
+        val today = LocalDate.now()
+        when (dialog) {
+            "speed" -> ChoiceDialog(
+                title = "Change speed of ${chosen.size} subscribers",
+                options = profiles,
+                optionLabel = { p -> if (p.rateLimit.isBlank()) p.name else "${p.name}  (${p.rateLimit})" },
+                onPick = { vm.bulkProfile(chosen, it.name, finish) },
+                onDismiss = { dialog = null }
+            )
+            "pay" -> ChoiceDialog(
+                title = "Payment for ${chosen.size} subscribers",
+                options = listOf("Mark this month as paid" to true, "Mark this month as unpaid" to false),
+                optionLabel = { it.first },
+                onPick = { vm.bulkPaid(chosen, today.year, today.monthValue, it.second, finish) },
+                onDismiss = { dialog = null }
+            )
+            "sector" -> ChoiceDialog(
+                title = "Move ${chosen.size} subscribers to a sector",
+                options = sectors,
+                optionLabel = { sc -> "Sector ${sc.num}" + if (sc.name.isNotBlank() && sc.name != "-") " · ${sc.name}" else "" },
+                onPick = { vm.bulkSector(chosen, it.num, finish) },
+                onDismiss = { dialog = null }
+            )
+            "status" -> ChoiceDialog(
+                title = "Account status of ${chosen.size} subscribers",
+                options = listOf("Disable accounts" to true, "Enable accounts" to false),
+                optionLabel = { it.first },
+                onPick = { vm.bulkDisable(chosen, it.second, finish) },
+                onDismiss = { dialog = null }
+            )
+        }
     }
 }
 
 @Composable
-private fun SubscriberRow(s: Subscriber, onClick: () -> Unit) {
+private fun SubscriberRow(s: Subscriber, selecting: Boolean = false, checked: Boolean = false, onClick: () -> Unit) {
     val pay = payStatus(s.info)
     val (payFg, payBg) = payColors(pay.kind)
     val (statusText, statusColor) = when {
@@ -180,6 +257,7 @@ private fun SubscriberRow(s: Subscriber, onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (selecting) Checkbox(checked = checked, onCheckedChange = null)
             Column(Modifier.weight(1f)) {
                 Text(s.label, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                 val meta = listOf(s.profile, s.address.ifBlank { s.info.dishIp })

@@ -6,8 +6,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -33,7 +33,11 @@ sealed interface Screen {
     data object Sectors : Screen
     data class SectorDetail(val id: String) : Screen
     data class SectorForm(val id: String?) : Screen
+    data object Alerts : Screen
     data object Payments : Screen
+    data object More : Screen
+    data object Ports : Screen
+    data object Tools : Screen
     data object Speeds : Screen
     data object RouterSettings : Screen
 }
@@ -54,8 +58,8 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         }
     }
 
-    val isTab = screen is Screen.List || screen is Screen.Sectors || screen is Screen.Payments ||
-        screen is Screen.Speeds || screen is Screen.RouterSettings
+    val isTab = screen is Screen.List || screen is Screen.Sectors || screen is Screen.Alerts ||
+        screen is Screen.Payments || screen is Screen.More
 
     BackHandler(enabled = !isTab) {
         screen = when (val s = screen) {
@@ -66,6 +70,7 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
             }
             is Screen.SectorForm -> if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors
             is Screen.SectorDetail -> Screen.Sectors
+            Screen.Ports, Screen.Tools, Screen.Speeds, Screen.RouterSettings -> Screen.More
             else -> Screen.List
         }
     }
@@ -88,22 +93,25 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
                         label = { Text("Sectors") }
                     )
                     NavigationBarItem(
+                        selected = screen is Screen.Alerts,
+                        onClick = {
+                            vm.refreshEvents()
+                            screen = Screen.Alerts
+                        },
+                        icon = { Icon(Icons.Filled.Notifications, contentDescription = null) },
+                        label = { Text("Alerts") }
+                    )
+                    NavigationBarItem(
                         selected = screen is Screen.Payments,
                         onClick = { screen = Screen.Payments },
                         icon = { Icon(Icons.Filled.AttachMoney, contentDescription = null) },
                         label = { Text("Payments") }
                     )
                     NavigationBarItem(
-                        selected = screen is Screen.Speeds,
-                        onClick = { screen = Screen.Speeds },
-                        icon = { Icon(Icons.Filled.Speed, contentDescription = null) },
-                        label = { Text("Speeds") }
-                    )
-                    NavigationBarItem(
-                        selected = screen is Screen.RouterSettings,
-                        onClick = { screen = Screen.RouterSettings },
-                        icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                        label = { Text("Router") }
+                        selected = screen is Screen.More,
+                        onClick = { screen = Screen.More },
+                        icon = { Icon(Icons.Filled.MoreHoriz, contentDescription = null) },
+                        label = { Text("More") }
                     )
                 }
             }
@@ -156,9 +164,27 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
                     onBack = { screen = if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors },
                     onSaved = { screen = if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors }
                 )
+                Screen.Alerts -> AlertsScreen(
+                    vm,
+                    onOpenSector = { screen = Screen.SectorDetail(it) },
+                    onOpenSub = { screen = Screen.Detail(it) },
+                    onOpenTools = { screen = Screen.Tools }
+                )
                 Screen.Payments -> PaymentsScreen(vm, onOpenSub = { screen = Screen.Detail(it) })
-                Screen.Speeds -> SpeedsScreen(vm)
-                Screen.RouterSettings -> RouterScreen(vm, onConnected = { screen = Screen.List })
+                Screen.More -> MoreScreen(
+                    onPorts = { screen = Screen.Ports },
+                    onSpeeds = { screen = Screen.Speeds },
+                    onRouter = { screen = Screen.RouterSettings },
+                    onTools = { screen = Screen.Tools }
+                )
+                Screen.Ports -> PortsScreen(vm, onBack = { screen = Screen.More })
+                Screen.Tools -> ToolsScreen(vm, onBack = { screen = Screen.More })
+                Screen.Speeds -> SpeedsScreen(vm, onBack = { screen = Screen.More })
+                Screen.RouterSettings -> RouterScreen(
+                    vm,
+                    onConnected = { screen = Screen.List },
+                    onBack = { screen = Screen.More }
+                )
             }
         }
     }

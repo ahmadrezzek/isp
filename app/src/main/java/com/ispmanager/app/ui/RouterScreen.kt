@@ -37,7 +37,7 @@ import com.ispmanager.app.data.RouterConn
 import java.util.UUID
 
 @Composable
-fun RouterScreen(vm: AppViewModel, onConnected: () -> Unit) {
+fun RouterScreen(vm: AppViewModel, onConnected: () -> Unit, onBack: (() -> Unit)? = null) {
     val conns by vm.connections.collectAsStateWithLifecycle()
     val activeId by vm.activeId.collectAsStateWithLifecycle()
     // null = showing the list, otherwise the draft being edited
@@ -46,7 +46,7 @@ fun RouterScreen(vm: AppViewModel, onConnected: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Bar(
             title = if (draft == null) "Routers" else "Connection settings",
-            onBack = if (draft != null && conns.isNotEmpty()) ({ draft = null }) else null
+            onBack = if (draft != null && conns.isNotEmpty()) ({ draft = null }) else onBack
         )
         val d = draft
         if (d == null) {

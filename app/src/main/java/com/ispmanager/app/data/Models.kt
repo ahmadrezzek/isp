@@ -1,6 +1,7 @@
 package com.ispmanager.app.data
 
 import java.time.LocalDate
+import java.util.Locale
 
 data class RouterConn(
     val id: String,
@@ -92,4 +93,50 @@ data class Sector(
 ) {
     val isDown: Boolean get() = status.equals("down", ignoreCase = true)
     val isUp: Boolean get() = status.equals("up", ignoreCase = true)
+}
+
+/** A Netwatch entry that pings one subscriber's receiver dish. Comment: "Dish | username". */
+data class DishWatch(
+    val id: String,
+    val host: String,
+    val user: String,
+    val status: String,
+    val since: String
+) {
+    val isDown: Boolean get() = status.equals("down", ignoreCase = true)
+    val isUp: Boolean get() = status.equals("up", ignoreCase = true)
+}
+
+data class Port(
+    val name: String,
+    val type: String,
+    val running: Boolean,
+    val disabled: Boolean,
+    val comment: String,
+    val rate: String = "",
+    val fullDuplex: Boolean? = null,
+    val rxBps: Long = 0,
+    val txBps: Long = 0
+)
+
+data class PingResult(val avgMs: Double?, val lossPercent: Int, val sent: Int, val received: Int)
+
+data class ResourceInfo(
+    val board: String,
+    val version: String,
+    val cpu: Int,
+    val memUsedPercent: Int,
+    val uptime: String,
+    val temperature: String?
+)
+
+data class RouterFile(val name: String, val sizeBytes: Long, val created: String)
+
+data class AlertEvent(val time: Long, val kind: String, val title: String, val detail: String)
+
+fun formatBps(bps: Long): String = when {
+    bps >= 1_000_000_000L -> String.format(Locale.US, "%.2f Gbps", bps / 1e9)
+    bps >= 1_000_000L -> String.format(Locale.US, "%.1f Mbps", bps / 1e6)
+    bps >= 1_000L -> String.format(Locale.US, "%.0f Kbps", bps / 1e3)
+    else -> "$bps bps"
 }

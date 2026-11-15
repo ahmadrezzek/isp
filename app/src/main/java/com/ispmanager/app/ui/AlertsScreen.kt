@@ -1,0 +1,169 @@
+package com.ispmanager.app.ui
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ispmanager.app.data.AlertEvent
+import com.ispmanager.app.data.MonitorPrefs
+
+@Composable
+fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (String) -> Unit, onOpenTools: () -> Unit) {
+    val sectors by vm.sectors.collectAsStateWithLifecycle()
+    val dishes by vm.dishes.collectAsStateWithLifecycle()
+    val subs by vm.subscribers.collectAsStateWithLifecycle()
+    val events by vm.events.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val alertsOn = MonitorPrefs(context).enabled
+
+    val downSectors = sectors.filter { it.isDown }
+    val downNums = downSectors.map { it.num }.toSet()
+    val subsByUser = subs.associateBy { it.username }
+    // A dish that is down only counts on its own when its sector is still up.
+    val lonelyDishes = dishes.filter { d ->
+        d.isDown && (subsByUser[d.user]?.info?.sector).let { it == null || it !in downNums }
+    }
+    val almostFull = sectors.filter { s ->
+        val used = subs.count { it.info.sector == s.num }
+        s.max > 0 && used.toFloat() / s.max >= 0.9f
+    }
+    val clear = downSectors.isEmpty() && lonelyDishes.isEmpty()
+
+    Column(Modifier.fillMaxSize()) {
+        Bar("Alerts", actions = {
+            IconButton(onClick = { vm.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
+        })
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (!alertsOn) {
+                Surface(color = Ui.WarnBg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable { onOpenTools() }) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("Background alerts are off", fontWeight = FontWeight.Bold, color = Ui.Warn)
+                        Text("Turn them on in More > Tools to get a notification when a sector goes down.", fontSize = 13.sp)
+                    }
+                }
+            }
+
+            if (clear) {
+                Surface(color = Ui.GoodBg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("Everything is replying", fontWeight = FontWeight.Bold, color = Ui.Good)
+                        Text("${sectors.count { it.isUp }} sectors up · ${dishes.count { it.isUp }} dishes up", fontSize = 13.sp)
+                    }
+                }
+            }
+
+            downSectors.forEach { s ->
+                val affected = subs.filter { it.info.sector == s.num }
+                Surface(
+                    color = Ui.BadBg,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().clickable { onOpenSector(s.id) }
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("ACTIVE INCIDENT" + if (s.since.isNotBlank()) " · since ${s.since}" else "", color = Ui.Bad, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Sector ${s.num}" + (if (s.name.isNotBlank() && s.name != "-") " · ${s.name}" else "") + " is not replying",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text("${s.host} · ${affected.size} subscribers affected (${affected.count { !it.online }} offline)", fontSize = 13.sp)
+                    }
+                }
+            }
+
+            if (lonelyDishes.isNotEmpty()) {
+                Text("Dishes not replying (sector is up)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                lonelyDishes.forEach { d ->
+                    val sub = subsByUser[d.user]
+                    Surface(
+                        color = Color.White,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, Color(0xFFF3B7B2), RoundedCornerShape(14.dp))
+                            .clickable { sub?.let { onOpenSub(it.id) } }
+                    ) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(sub?.label ?: d.user, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                Text(
+                                    listOf(d.host, sub?.info?.sector?.let { "Sector $it" }.orEmpty())
+                                        .filter { it.isNotBlank() }.joinToString(" · "),
+                                    color = Ui.Muted,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            StatusDot(if (sub?.online == true) "Account online" else "No reply", Ui.Bad)
+                        }
+                    }
+                }
+            }
+
+            if (almostFull.isNotEmpty()) {
+                Text("Sectors almost full", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                almostFull.forEach { s ->
+                    val used = subs.count { it.info.sector == s.num }
+                    Text("Sector ${s.num}: $used / ${s.max} receivers", color = Ui.Warn, fontSize = 13.sp)
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Recent events", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                if (events.isNotEmpty()) TextButton(onClick = { vm.clearEvents() }) { Text("Clear") }
+            }
+            if (events.isEmpty()) {
+                Text(
+                    "No events yet. They are recorded while background alerts are on.",
+                    color = Ui.Muted,
+                    fontSize = 13.sp
+                )
+            } else {
+                SectionCard {
+                    events.take(40).forEach { e -> EventRow(e) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EventRow(e: AlertEvent) {
+    val color = when (e.kind) {
+        "sector_down", "dish_down", "port_down", "router_down" -> Ui.Bad
+        "port_rate" -> Ui.Warn
+        else -> Ui.Good
+    }
+    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(ago(e.time), color = Ui.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp).fillMaxWidth(0.22f))
+        Column {
+            Text(e.title, color = color, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            if (e.detail.isNotBlank()) Text(e.detail, color = Ui.Muted, fontSize = 12.sp)
+        }
+    }
+}
