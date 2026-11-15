@@ -1,0 +1,104 @@
+package com.ispmanager.app.data
+
+import java.util.TreeMap
+
+/**
+ * Format stored in the PPP secret comment:
+ *
+ *   Ahmed Ali | 0933123456 | day:15 | fee:15 | sec:2 | ap:10.10.1.5 | 2025: paid1 paid2 | 2026: paid1 unpaid2
+ *
+ * The first two parts are name and phone ("-" when empty). Only the last two
+ * years are kept so the comment stays short.
+ */
+object CommentCodec {
+    private val yearRe = Regex("^(\\d{4})\\s*:\\s*(.*)$")
+    private val kvRe = Regex("^(day|fee|sec|ap)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
+    private val monthRe = Regex("^(paid|unpaid)(\\d{1,2})$", RegexOption.IGNORE_CASE)
+
+    private const val MAX_LENGTH = 250
+
+    fun fmtFee(d: Double): String =
+        if (d % 1.0 == 0.0) d.toLong().toString() else d.toString()
+
+    fun parse(comment: String): PayInfo {
+        var name = ""
+        var phone = ""
+        var day: Int? = null
+        var fee: Double? = null
+        var sector: Int? = null
+        var ap = ""
+        val months = TreeMap<Int, Map<Int, Boolean>>()
+        var plainIndex = 0
+
+        for (raw in comment.split("|")) {
+            val part = raw.trim()
+            if (part.isEmpty()) continue
+
+            val y = yearRe.matchEntire(part)
+            if (y != null) {
+                months[y.groupValues[1].toInt()] = parseMonths(y.groupValues[2])
+                continue
+            }
+            val kv = kvRe.matchEntire(part)
+            if (kv != null) {
+                val value = kv.groupValues[2].trim()
+                when (kv.groupValues[1].lowercase()) {
+                    "day" -> day = value.toIntOrNull()
+                    "fee" -> fee = value.toDoubleOrNull()
+                    "sec" -> sector = value.toIntOrNull()
+                    "ap" -> ap = value
+                }
+                continue
+            }
+            when (plainIndex) {
+                0 -> name = if (part == "-") "" else part
+                1 -> phone = if (part == "-") "" else part
+            }
+            plainIndex++
+        }
+        return PayInfo(name, phone, day, fee, sector, ap, months.toMap())
+    }
+
+    private fun parseMonths(s: String): Map<Int, Boolean> {
+        val out = TreeMap<Int, Boolean>()
+        for (token in s.trim().split(Regex("\\s+"))) {
+            val m = monthRe.matchEntire(token) ?: continue
+            val month = m.groupValues[2].toInt()
+            if (month in 1..12) out[month] = m.groupValues[1].lowercase() == "paid"
+        }
+        return out
+    }
+
+    private fun clean(s: String): String {
+        val c = s.replace("|", "/").trim()
+        return if (c.isEmpty()) "-" else c
+    }
+
+    fun encode(i: PayInfo): String {
+        val years = i.months.filterValues { it.isNotEmpty() }.keys.sorted()
+
+        fun build(ys: List<Int>): String {
+            val parts = mutableListOf<String>()
+            parts += clean(i.name)
+            parts += clean(i.phone)
+            i.day?.let { parts += "day:$it" }
+            i.fee?.let { parts += "fee:${fmtFee(it)}" }
+            i.sector?.let { parts += "sec:$it" }
+            if (i.dishIp.isNotBlank()) parts += "ap:${i.dishIp.replace("|", "").trim()}"
+            for (y in ys) {
+                val monthsText = i.months[y].orEmpty().toSortedMap().entries
+                    .joinToString(" ") { (month, paid) -> (if (paid) "paid" else "unpaid") + month }
+                parts += "$y: $monthsText"
+            }
+            return parts.joinToString(" | ")
+        }
+
+        var chosen = years.takeLast(2)
+        var text = build(chosen)
+        if (text.length > MAX_LENGTH && chosen.size > 1) {
+            chosen = chosen.takeLast(1)
+            text = build(chosen)
+        }
+        return text
+    }
+}
