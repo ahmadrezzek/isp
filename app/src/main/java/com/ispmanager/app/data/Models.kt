@@ -70,3 +70,26 @@ fun payStatus(info: PayInfo, today: LocalDate = LocalDate.now()): PayStatus {
     }
     return PayStatus(PayKind.UNPAID, "Unpaid")
 }
+
+/**
+ * A sector is one transmitter dish (AP). It lives in the router as a Netwatch
+ * entry that pings the AP; its details are kept in the Netwatch comment.
+ */
+data class Sector(
+    val id: String,
+    val host: String,
+    val num: Int,
+    val name: String,
+    val location: String,
+    val band: String,
+    val brand: String,
+    val azimuth: Int?,
+    val max: Int,
+    val interval: String,
+    val status: String,
+    val since: String,
+    val rawComment: String
+) {
+    val isDown: Boolean get() = status.equals("down", ignoreCase = true)
+    val isUp: Boolean get() = status.equals("up", ignoreCase = true)
+}

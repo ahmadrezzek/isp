@@ -161,6 +161,42 @@ class RouterApi(private val conn: RouterConn) {
         }
     }
 
+    // ---- Sectors (Netwatch) -----------------------------------------------
+
+    suspend fun listSectors(): List<Sector> = objects(call("GET", "/tool/netwatch")).mapNotNull {
+        val comment = it.optString("comment")
+        if (!SectorCodec.isSector(comment)) null
+        else SectorCodec.parse(
+            id = it.optString(".id"),
+            host = it.optString("host"),
+            comment = comment,
+            interval = it.optString("interval"),
+            status = it.optString("status"),
+            since = it.optString("since")
+        )
+    }
+
+    suspend fun addSector(host: String, interval: String, comment: String) {
+        val body = JSONObject()
+            .put("host", host)
+            .put("interval", interval)
+            .put("timeout", "2s")
+            .put("comment", comment)
+        call("PUT", "/tool/netwatch", body)
+    }
+
+    suspend fun updateSector(id: String, host: String, interval: String, comment: String) {
+        val body = JSONObject()
+            .put("host", host)
+            .put("interval", interval)
+            .put("comment", comment)
+        call("PATCH", "/tool/netwatch/$id", body)
+    }
+
+    suspend fun deleteSector(id: String) {
+        call("DELETE", "/tool/netwatch/$id")
+    }
+
     // ---- PPP profiles ------------------------------------------------------
 
     suspend fun listProfiles(): List<Profile> = objects(call("GET", "/ppp/profile")).map {

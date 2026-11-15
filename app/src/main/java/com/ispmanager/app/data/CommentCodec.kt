@@ -102,3 +102,67 @@ object CommentCodec {
         return text
     }
 }
+
+/**
+ * Sector comment stored on the Netwatch entry:
+ *
+ *   Sector 6 | AP Hills | North tower | 5GHz | br:Ubiquiti | az:90 | max:40
+ */
+object SectorCodec {
+    private val numRe = Regex("^Sector\\s+(\\d+)$", RegexOption.IGNORE_CASE)
+    private val kvRe = Regex("^(az|max|br)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
+    private val bandRe = Regex("^\\d+(\\.\\d+)?\\s*GHz$", RegexOption.IGNORE_CASE)
+
+    fun isSector(comment: String) = comment.trim().startsWith("Sector ", ignoreCase = true)
+
+    fun parse(
+        id: String, host: String, comment: String,
+        interval: String, status: String, since: String
+    ): Sector? {
+        val parts = comment.split("|").map { it.trim() }.filter { it.isNotEmpty() }
+        val first = parts.firstOrNull() ?: return null
+        val num = numRe.matchEntire(first)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+
+        var band = ""
+        var brand = ""
+        var az: Int? = null
+        var max = 40
+        val plain = mutableListOf<String>()
+        for (part in parts.drop(1)) {
+            val kv = kvRe.matchEntire(part)
+            when {
+                kv != null -> {
+                    val v = kv.groupValues[2].trim()
+                    when (kv.groupValues[1].lowercase()) {
+                        "az" -> az = v.toIntOrNull()
+                        "max" -> max = v.toIntOrNull() ?: 40
+                        "br" -> brand = v
+                    }
+                }
+                bandRe.matches(part) -> band = part.replace(" ", "")
+                else -> plain += part
+            }
+        }
+        return Sector(
+            id = id, host = host, num = num,
+            name = plain.getOrElse(0) { "" },
+            location = plain.getOrElse(1) { "" },
+            band = band, brand = brand, azimuth = az, max = max,
+            interval = interval, status = status, since = since,
+            rawComment = comment
+        )
+    }
+
+    private fun clean(s: String) = s.replace("|", "/").trim()
+
+    fun encode(num: Int, name: String, location: String, band: String, brand: String, az: Int?, max: Int): String {
+        val parts = mutableListOf("Sector $num")
+        parts += clean(name).ifEmpty { "-" }
+        parts += clean(location).ifEmpty { "-" }
+        if (band.isNotBlank()) parts += clean(band).replace(" ", "")
+        if (brand.isNotBlank()) parts += "br:${clean(brand)}"
+        az?.let { parts += "az:$it" }
+        parts += "max:$max"
+        return parts.joinToString(" | ")
+    }
+}

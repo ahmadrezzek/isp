@@ -1,0 +1,392 @@
+package com.ispmanager.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ispmanager.app.data.Sector
+import com.ispmanager.app.data.Subscriber
+
+private fun sectorStatus(s: Sector): Pair<String, Color> = when {
+    s.isDown -> "Down" to Ui.Bad
+    s.isUp -> "Up" to Ui.Good
+    else -> "Unknown" to Ui.Off
+}
+
+@Composable
+private fun CapacityBar(used: Int, max: Int) {
+    val fraction = if (max <= 0) 0f else (used.toFloat() / max).coerceIn(0f, 1f)
+    val color = when {
+        max > 0 && used >= max -> Ui.Bad
+        max > 0 && used.toFloat() / max >= 0.9f -> Ui.Warn
+        else -> Ui.Primary
+    }
+    Box(Modifier.fillMaxWidth().height(6.dp).background(Color(0xFFEEF1F5), RoundedCornerShape(3.dp))) {
+        Box(Modifier.fillMaxWidth(fraction).height(6.dp).background(color, RoundedCornerShape(3.dp)))
+    }
+}
+
+@Composable
+fun SectorsScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> Unit) {
+    val sectors by vm.sectors.collectAsStateWithLifecycle()
+    val subs by vm.subscribers.collectAsStateWithLifecycle()
+    val loading by vm.loading.collectAsStateWithLifecycle()
+    val noSector = subs.count { it.info.sector == null || sectors.none { s -> s.num == it.info.sector } }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            Bar(
+                title = "Sectors",
+                actions = {
+                    IconButton(onClick = { vm.refresh() }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
+                    }
+                }
+            )
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            LazyColumn(
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 88.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                item {
+                    val down = sectors.count { it.isDown }
+                    Text(
+                        "${sectors.size} sectors · ${sectors.size - down} up · $down down",
+                        color = Ui.Muted,
+                        fontSize = 13.sp
+                    )
+                }
+                items(sectors, key = { it.id }) { s ->
+                    val members = subs.filter { it.info.sector == s.num }
+                    val online = members.count { it.online }
+                    val (statusText, statusColor) = sectorStatus(s)
+                    Surface(
+                        color = Color.White,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, if (s.isDown) Color(0xFFF3B7B2) else Ui.Line, RoundedCornerShape(16.dp))
+                            .clickable { onOpen(s.id) }
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Sector ${s.num}" + if (s.name.isNotBlank() && s.name != "-") " · ${s.name}" else "",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp
+                                    )
+                                    Text(
+                                        listOf(s.host, s.band).filter { it.isNotBlank() }.joinToString(" · "),
+                                        color = Ui.Muted,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                StatusDot(statusText, statusColor)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("${members.size} / ${s.max} receivers", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                Text(
+                                    "$online online" + if (members.size >= s.max) " · full" else if (s.max > 0 && members.size.toFloat() / s.max >= 0.9f) " · almost full" else "",
+                                    color = if (members.size >= s.max) Ui.Bad else Ui.Muted,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            CapacityBar(members.size, s.max)
+                        }
+                    }
+                }
+                if (sectors.isEmpty() && !loading) {
+                    item {
+                        Text(
+                            "No sectors yet. Tap + to add the first one.",
+                            color = Ui.Muted,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    }
+                }
+                if (noSector > 0 && sectors.isNotEmpty()) {
+                    item {
+                        Text(
+                            "$noSector subscribers are not linked to any sector.",
+                            color = Ui.Warn,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+        FloatingActionButton(
+            onClick = onAdd,
+            containerColor = Ui.Primary,
+            contentColor = Color.White,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp)
+        ) { Icon(Icons.Filled.Add, contentDescription = "Add sector") }
+    }
+}
+
+@Composable
+fun SectorDetailScreen(
+    vm: AppViewModel,
+    id: String,
+    onBack: () -> Unit,
+    onEdit: () -> Unit,
+    onOpenSub: (String) -> Unit,
+    onAddSub: (Int) -> Unit
+) {
+    val sectors by vm.sectors.collectAsStateWithLifecycle()
+    val subs by vm.subscribers.collectAsStateWithLifecycle()
+    val s = sectors.firstOrNull { it.id == id }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize()) {
+        Bar(
+            title = if (s != null) "Sector ${s.num}" else "Sector",
+            onBack = onBack,
+            actions = { TextButton(onClick = onEdit, enabled = s != null) { Text("Edit") } }
+        )
+        if (s == null) {
+            Text("This sector is no longer in the list.", color = Ui.Muted, modifier = Modifier.padding(20.dp))
+            return@Column
+        }
+        val members: List<Subscriber> = subs.filter { it.info.sector == s.num }
+        val (statusText, statusColor) = sectorStatus(s)
+
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        s.name.takeIf { it.isNotBlank() && it != "-" } ?: "Sector ${s.num}",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        listOf(s.host, s.band, s.azimuth?.let { "azimuth $it°" }.orEmpty())
+                            .filter { it.isNotBlank() }.joinToString(" · "),
+                        color = Ui.Muted,
+                        fontSize = 13.sp
+                    )
+                }
+                StatusDot(statusText, statusColor)
+            }
+
+            if (s.isDown) {
+                Surface(color = Ui.BadBg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("Not replying to ping", fontWeight = FontWeight.Bold, color = Ui.Bad)
+                        Text(
+                            "${members.size} subscribers on this sector are affected.",
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+
+            SectionCard("Details") {
+                KeyValue("AP address", s.host)
+                KeyValue("Location", s.location.takeIf { it != "-" }.orEmpty())
+                KeyValue("Brand", s.brand)
+                KeyValue("Check every", s.interval)
+                KeyValue("Capacity", "${members.size} / ${s.max}")
+                KeyValue("Since", s.since)
+            }
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Receivers on this sector",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text("${members.count { it.online }} online of ${members.size}", color = Ui.Muted, fontSize = 12.sp)
+            }
+            if (members.isEmpty()) Text("No subscribers are linked to this sector yet.", color = Ui.Muted)
+            members.forEach { m ->
+                val (txt, col) = when {
+                    m.disabled -> "Disabled" to Ui.Off
+                    m.online -> "Online" to Ui.Good
+                    else -> "Offline" to Ui.Bad
+                }
+                Surface(
+                    color = Color.White,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Ui.Line, RoundedCornerShape(14.dp))
+                        .clickable { onOpenSub(m.id) }
+                ) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(m.label, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text(
+                                listOf(m.profile, m.info.dishIp).filter { it.isNotBlank() }.joinToString(" · "),
+                                color = Ui.Muted,
+                                fontSize = 12.sp
+                            )
+                        }
+                        StatusDot(txt, col)
+                    }
+                }
+            }
+
+            Button(onClick = { onAddSub(s.num) }, modifier = Modifier.fillMaxWidth()) {
+                Text("Add subscriber to Sector ${s.num}")
+            }
+            OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("Delete sector", color = Ui.Bad)
+            }
+        }
+
+        if (confirmDelete) {
+            AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text("Delete Sector ${s.num}?") },
+                text = {
+                    Text(
+                        if (members.isEmpty()) "The Netwatch entry is removed from the router."
+                        else "${members.size} subscribers still point to this sector. They stay in the router, but will show no sector."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDelete = false
+                        vm.deleteSector(s) { onBack() }
+                    }) { Text("Delete", color = Ui.Bad) }
+                },
+                dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+            )
+        }
+    }
+}
+
+@Composable
+fun SectorFormScreen(vm: AppViewModel, id: String?, onBack: () -> Unit, onSaved: () -> Unit) {
+    val sectors by vm.sectors.collectAsStateWithLifecycle()
+    val loading by vm.loading.collectAsStateWithLifecycle()
+    val existing = id?.let { key -> sectors.firstOrNull { it.id == key } }
+    val isNew = existing == null
+
+    var num by remember { mutableStateOf((existing?.num ?: ((sectors.maxOfOrNull { it.num } ?: 0) + 1)).toString()) }
+    var name by remember { mutableStateOf(existing?.name?.takeIf { it != "-" }.orEmpty()) }
+    var location by remember { mutableStateOf(existing?.location?.takeIf { it != "-" }.orEmpty()) }
+    var host by remember { mutableStateOf(existing?.host.orEmpty()) }
+    var brand by remember { mutableStateOf(existing?.brand?.ifBlank { "Ubiquiti" } ?: "Ubiquiti") }
+    var band by remember { mutableStateOf(existing?.band?.ifBlank { "5GHz" } ?: "5GHz") }
+    var az by remember { mutableStateOf(existing?.azimuth?.toString().orEmpty()) }
+    var max by remember { mutableStateOf((existing?.max ?: 40).toString()) }
+    var interval by remember { mutableStateOf(existing?.interval?.ifBlank { "10s" } ?: "10s") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    @Composable
+    fun field(value: String, onChange: (String) -> Unit, label: String, kb: KeyboardType = KeyboardType.Text, hint: String? = null) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onChange,
+            label = { Text(label) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = kb),
+            supportingText = hint?.let { { Text(it) } },
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Bar(if (isNew) "Add sector" else "Edit sector", onBack = onBack)
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            SectionCard("Sector") {
+                field(num, { num = it }, "Sector number", KeyboardType.Number, "Shown as Sector $num across the app.")
+                field(name, { name = it }, "AP name", hint = "A short name you recognize.")
+                field(location, { location = it }, "Tower or location")
+            }
+            SectionCard("Access point (transmitter dish)") {
+                field(host, { host = it }, "AP IP address", KeyboardType.Uri, "The router pings this address with Netwatch.")
+                PickerField("Brand", brand, listOf("Ubiquiti", "MikroTik", "Other"), { it }, { brand = it })
+                PickerField("Frequency band", band, listOf("5GHz", "2.4GHz", "60GHz"), { it }, { band = it })
+                field(az, { az = it }, "Direction (azimuth, degrees)", KeyboardType.Number, "Optional.")
+            }
+            SectionCard("Capacity and monitoring") {
+                field(max, { max = it }, "Maximum receivers", KeyboardType.Number, "You see a warning when the sector is almost full.")
+                PickerField("Check every", interval, listOf("10s", "30s", "1m"), { it }, { interval = it })
+            }
+            error?.let { Text(it, color = Ui.Bad) }
+            Button(
+                enabled = !loading,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    val n = num.trim().toIntOrNull()
+                    error = when {
+                        n == null || n < 1 -> "Enter a sector number."
+                        sectors.any { it.num == n && it.id != existing?.id } -> "Sector $n already exists."
+                        host.isBlank() -> "Enter the AP IP address."
+                        else -> null
+                    }
+                    if (error == null && n != null) {
+                        vm.saveSector(
+                            id = existing?.id,
+                            num = n,
+                            host = host.trim(),
+                            name = name,
+                            location = location,
+                            band = band,
+                            brand = brand,
+                            az = az.trim().toIntOrNull(),
+                            max = max.trim().toIntOrNull()?.coerceAtLeast(1) ?: 40,
+                            interval = interval,
+                            onDone = onSaved
+                        )
+                    }
+                }
+            ) { Text(if (loading) "Saving..." else "Save to router") }
+        }
+    }
+}

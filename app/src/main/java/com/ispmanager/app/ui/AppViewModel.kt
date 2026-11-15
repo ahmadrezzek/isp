@@ -9,6 +9,8 @@ import com.ispmanager.app.data.PayInfo
 import com.ispmanager.app.data.Profile
 import com.ispmanager.app.data.RouterApi
 import com.ispmanager.app.data.RouterConn
+import com.ispmanager.app.data.Sector
+import com.ispmanager.app.data.SectorCodec
 import com.ispmanager.app.data.Subscriber
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -51,6 +53,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val activeId = MutableStateFlow(store.loadActiveId())
     val subscribers = MutableStateFlow<List<Subscriber>>(emptyList())
     val profiles = MutableStateFlow<List<Profile>>(emptyList())
+    val sectors = MutableStateFlow<List<Sector>>(emptyList())
     val loading = MutableStateFlow(false)
     val message = MutableStateFlow<String?>(null)
 
@@ -92,6 +95,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val secrets = a.listSecrets()
         val active = a.listActive().associateBy { it.optString("name") }
         profiles.value = a.listProfiles()
+        // Sectors are optional: a missing Netwatch permission must not break the client list.
+        sectors.value = try {
+            a.listSectors().sortedBy { it.num }
+        } catch (e: Exception) {
+            sectors.value
+        }
         subscribers.value = secrets.map { o ->
             val name = o.optString("name")
             val act = active[name]
@@ -172,6 +181,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         load(a)
     }
 
+    // ---- sectors -----------------------------------------------------------
+
+    fun saveSector(
+        id: String?, num: Int, host: String, name: String, location: String,
+        band: String, brand: String, az: Int?, max: Int, interval: String,
+        onDone: () -> Unit
+    ) = exec("Sector saved", onDone) { a ->
+        val comment = SectorCodec.encode(num, name, location, band, brand, az, max)
+        if (id == null) a.addSector(host, interval, comment)
+        else a.updateSector(id, host, interval, comment)
+        load(a)
+    }
+
+    fun deleteSector(sector: Sector, onDone: () -> Unit) = exec("Sector deleted", onDone) { a ->
+        a.deleteSector(sector.id)
+        load(a)
+    }
+
     // ---- router connections ------------------------------------------------
 
     fun testConnection(draft: RouterConn, onResult: (ok: Boolean, text: String, fingerprint: String?) -> Unit) {
@@ -207,6 +234,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         apiCache = null
         subscribers.value = emptyList()
         profiles.value = emptyList()
+        sectors.value = emptyList()
         refresh()
     }
 
@@ -221,6 +249,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             apiCache = null
             subscribers.value = emptyList()
             profiles.value = emptyList()
+            sectors.value = emptyList()
             if (next != null) refresh()
         }
     }

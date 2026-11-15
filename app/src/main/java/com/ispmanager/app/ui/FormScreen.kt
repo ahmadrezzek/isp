@@ -28,7 +28,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ispmanager.app.data.CommentCodec
 
 @Composable
-private fun Field(
+internal fun Field(
     value: String,
     onChange: (String) -> Unit,
     label: String,
@@ -47,9 +47,16 @@ private fun Field(
 }
 
 @Composable
-fun FormScreen(vm: AppViewModel, id: String?, onBack: () -> Unit, onSaved: () -> Unit) {
+fun FormScreen(
+    vm: AppViewModel,
+    id: String?,
+    onBack: () -> Unit,
+    onSaved: () -> Unit,
+    presetSector: Int? = null
+) {
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val profiles by vm.profiles.collectAsStateWithLifecycle()
+    val sectors by vm.sectors.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val existing = id?.let { key -> subs.firstOrNull { it.id == key } }
     val isNew = existing == null
@@ -59,7 +66,7 @@ fun FormScreen(vm: AppViewModel, id: String?, onBack: () -> Unit, onSaved: () ->
     var username by remember { mutableStateOf(existing?.username.orEmpty()) }
     var password by remember { mutableStateOf("") }
     var profile by remember { mutableStateOf(existing?.profile ?: profiles.firstOrNull()?.name.orEmpty()) }
-    var sector by remember { mutableStateOf(existing?.info?.sector?.toString().orEmpty()) }
+    var sector by remember { mutableStateOf((existing?.info?.sector ?: presetSector)?.toString().orEmpty()) }
     var dish by remember { mutableStateOf(existing?.info?.dishIp.orEmpty()) }
     var day by remember { mutableStateOf(existing?.info?.day?.toString().orEmpty()) }
     var fee by remember { mutableStateOf(existing?.info?.fee?.let { CommentCodec.fmtFee(it) }.orEmpty()) }
@@ -95,7 +102,23 @@ fun FormScreen(vm: AppViewModel, id: String?, onBack: () -> Unit, onSaved: () ->
                 )
             }
             SectionCard("Sector and dish") {
-                Field(sector, { sector = it }, "Sector number", KeyboardType.Number, "For example 2 for Sector 2.")
+                if (sectors.isEmpty()) {
+                    Field(sector, { sector = it }, "Sector number", KeyboardType.Number, "Add sectors in the Sectors tab to pick them from a list.")
+                } else {
+                    val chosen = sectors.firstOrNull { it.num.toString() == sector.trim() }
+                    PickerField(
+                        label = "Connected to sector",
+                        value = chosen?.let { "Sector ${it.num}" + if (it.name.isNotBlank() && it.name != "-") " · ${it.name}" else "" }
+                            ?: sector.trim().let { if (it.isEmpty()) "" else "Sector $it (not defined)" },
+                        options = sectors,
+                        optionLabel = { sc ->
+                            val used = subs.count { it.info.sector == sc.num && it.id != existing?.id }
+                            val full = if (used >= sc.max) " · full" else ""
+                            "Sector ${sc.num}" + (if (sc.name.isNotBlank() && sc.name != "-") " · ${sc.name}" else "") + "  ($used/${sc.max}$full)"
+                        },
+                        onPick = { sector = it.num.toString() }
+                    )
+                }
                 Field(dish, { dish = it }, "Receiver dish IP", KeyboardType.Uri, "The router pings this address.")
             }
             SectionCard("Billing") {

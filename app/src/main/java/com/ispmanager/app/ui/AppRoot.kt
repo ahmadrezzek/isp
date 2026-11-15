@@ -4,9 +4,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -27,7 +29,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 sealed interface Screen {
     data object List : Screen
     data class Detail(val id: String) : Screen
-    data class Form(val id: String?) : Screen
+    data class Form(val id: String?, val sector: Int? = null) : Screen
+    data object Sectors : Screen
+    data class SectorDetail(val id: String) : Screen
+    data class SectorForm(val id: String?) : Screen
+    data object Payments : Screen
     data object Speeds : Screen
     data object RouterSettings : Screen
 }
@@ -48,23 +54,44 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         }
     }
 
-    BackHandler(enabled = screen is Screen.Detail || screen is Screen.Form) {
-        val s = screen
-        screen = if (s is Screen.Form && s.id != null) Screen.Detail(s.id) else Screen.List
-    }
+    val isTab = screen is Screen.List || screen is Screen.Sectors || screen is Screen.Payments ||
+        screen is Screen.Speeds || screen is Screen.RouterSettings
 
-    val showTabs = screen is Screen.List || screen is Screen.Speeds || screen is Screen.RouterSettings
+    BackHandler(enabled = !isTab) {
+        screen = when (val s = screen) {
+            is Screen.Form -> when {
+                s.id != null -> Screen.Detail(s.id)
+                s.sector != null -> Screen.Sectors
+                else -> Screen.List
+            }
+            is Screen.SectorForm -> if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors
+            is Screen.SectorDetail -> Screen.Sectors
+            else -> Screen.List
+        }
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            if (showTabs) {
+            if (isTab) {
                 NavigationBar {
                     NavigationBarItem(
                         selected = screen is Screen.List,
                         onClick = { screen = Screen.List },
                         icon = { Icon(Icons.Filled.Home, contentDescription = null) },
                         label = { Text("Clients") }
+                    )
+                    NavigationBarItem(
+                        selected = screen is Screen.Sectors,
+                        onClick = { screen = Screen.Sectors },
+                        icon = { Icon(Icons.Filled.Wifi, contentDescription = null) },
+                        label = { Text("Sectors") }
+                    )
+                    NavigationBarItem(
+                        selected = screen is Screen.Payments,
+                        onClick = { screen = Screen.Payments },
+                        icon = { Icon(Icons.Filled.AttachMoney, contentDescription = null) },
+                        label = { Text("Payments") }
                     )
                     NavigationBarItem(
                         selected = screen is Screen.Speeds,
@@ -96,9 +123,40 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
                 )
                 is Screen.Form -> FormScreen(
                     vm, s.id,
-                    onBack = { screen = if (s.id != null) Screen.Detail(s.id) else Screen.List },
-                    onSaved = { screen = if (s.id != null) Screen.Detail(s.id) else Screen.List }
+                    onBack = {
+                        screen = when {
+                            s.id != null -> Screen.Detail(s.id)
+                            s.sector != null -> Screen.Sectors
+                            else -> Screen.List
+                        }
+                    },
+                    onSaved = {
+                        screen = when {
+                            s.id != null -> Screen.Detail(s.id)
+                            s.sector != null -> Screen.Sectors
+                            else -> Screen.List
+                        }
+                    },
+                    presetSector = s.sector
                 )
+                Screen.Sectors -> SectorsScreen(
+                    vm,
+                    onOpen = { screen = Screen.SectorDetail(it) },
+                    onAdd = { screen = Screen.SectorForm(null) }
+                )
+                is Screen.SectorDetail -> SectorDetailScreen(
+                    vm, s.id,
+                    onBack = { screen = Screen.Sectors },
+                    onEdit = { screen = Screen.SectorForm(s.id) },
+                    onOpenSub = { screen = Screen.Detail(it) },
+                    onAddSub = { screen = Screen.Form(null, it) }
+                )
+                is Screen.SectorForm -> SectorFormScreen(
+                    vm, s.id,
+                    onBack = { screen = if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors },
+                    onSaved = { screen = if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors }
+                )
+                Screen.Payments -> PaymentsScreen(vm, onOpenSub = { screen = Screen.Detail(it) })
                 Screen.Speeds -> SpeedsScreen(vm)
                 Screen.RouterSettings -> RouterScreen(vm, onConnected = { screen = Screen.List })
             }
