@@ -91,6 +91,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val activityLog = ActivityLog(app)
     private val usageStore = UsageStore(app)
     private val qualityStore = QualityStore(app)
+    private val sectorSecrets = com.ispmanager.app.data.SectorSecrets(app)
+    private val sectorStore = com.ispmanager.app.data.SectorReportStore(app)
+    val sectorReports = MutableStateFlow(sectorStore.all())
+    /** Host of the sector being read over SSH, or null. */
+    val sectorBusy = MutableStateFlow<String?>(null)
     private val widget = WidgetState(app)
     private val application = app
 
@@ -364,6 +369,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun removeFree(q: com.ispmanager.app.data.FreeQueue) = exec(tr("Removed")) { a ->
         a.deleteQueue(q.id)
         freeQueues.value = a.listFreeQueues()
+    }
+
+    // ---- sector radios over SSH ------------------------------------------------------
+
+    fun sshCreds(host: String) = sectorSecrets.get(host)
+
+    fun saveSshCreds(host: String, c: com.ispmanager.app.data.SshCreds) {
+        sectorSecrets.put(host, c)
+        sectorBusy.value = sectorBusy.value // nudge collectors
+        message.value = tr("Login saved")
+    }
+
+    fun clearSsh(host: String) {
+        sectorSecrets.remove(host)
+        sectorStore.remove(host)
+        sectorReports.value = sectorStore.all()
+    }
+
+    fun fetchSectorReport(sec: Sector) {
+        val creds = sectorSecrets.get(sec.host) ?: return
+        if (sectorBusy.value != null) return
+        sectorBusy.value = sec.host
+        viewModelScope.launch {
+            try {
+                val r = com.ispmanager.app.data.SectorSsh.fetch(sec.host, sec.brand, creds, sectorSecrets)
+                sectorStore.save(sec.host, r)
+                sectorReports.value = sectorStore.all()
+                message.value = tr("Sector report updated")
+            } catch (e: Exception) {
+                message.value = e.message ?: tr("Cannot read the sector")
+            } finally {
+                sectorBusy.value = null
+            }
+        }
     }
 
     fun loadSecurity() = exec { a -> security.value = a.securityInfo() }

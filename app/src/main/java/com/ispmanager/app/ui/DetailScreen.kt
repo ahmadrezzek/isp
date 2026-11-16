@@ -327,6 +327,8 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 Text("Each test sends 10 pings from the router. Results are kept to show the trend.", color = Ui.Muted, fontSize = 11.sp)
             }
 
+            DishFromSectorCard(vm, s, sectors)
+
             FreeSubCard(vm, s)
 
             SectionCard("Complaint report") {

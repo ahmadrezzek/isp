@@ -237,6 +237,8 @@ fun SectorDetailScreen(
                 KeyValue("Since", s.since)
             }
 
+            SectorSshCard(vm, s, members)
+
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Receivers on this sector",
