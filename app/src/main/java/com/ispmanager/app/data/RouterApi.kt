@@ -296,8 +296,22 @@ class RouterApi(private val conn: RouterConn) {
         val sent = last.optString("sent").toIntOrNull() ?: count
         val received = last.optString("received").toIntOrNull() ?: 0
         val loss = last.optString("packet-loss").toIntOrNull() ?: if (received == 0) 100 else 0
-        val avg = last.optString("avg-rtt").removeSuffix("ms").toDoubleOrNull()
-        return PingResult(if (received == 0) null else avg, loss, sent, received)
+        val avg = parseRtt(last.optString("avg-rtt"))
+        return PingResult(if (received == 0) null else (avg ?: 0.0), loss, sent, received)
+    }
+
+    /** RouterOS 7 writes durations like "2ms340us", "1s5ms" or "850us". Returns milliseconds. */
+    private fun parseRtt(text: String): Double? {
+        if (text.isBlank()) return null
+        text.toDoubleOrNull()?.let { return it }
+        var total = 0.0
+        var found = false
+        Regex("(\\d+(?:\\.\\d+)?)(ms|us|s)").findAll(text).forEach { m ->
+            found = true
+            val v = m.groupValues[1].toDouble()
+            total += when (m.groupValues[2]) { "s" -> v * 1000; "ms" -> v; else -> v / 1000 }
+        }
+        return if (found) total else null
     }
 
     // ---- System --------------------------------------------------------------

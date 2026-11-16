@@ -165,6 +165,10 @@ object ArabicStrings {
         "The router has not tested this dish yet." to "لم يفحص الراوتر هذا الصحن بعد.",
         "The subscriber is offline, so there is no address to ping." to "المشترك غير متصل فلا يوجد عنوان للبينج.",
         "No router selected." to "لم يتم اختيار راوتر.",
+        "Open subscriber router" to "فتح راوتر المشترك",
+        "Open sector" to "فتح السكتر",
+        "Open dish" to "فتح الصحن",
+        "Cannot open the page." to "لا يمكن فتح الصفحة.",
         "Ping failed" to "فشل البينج",
 
         // pay status

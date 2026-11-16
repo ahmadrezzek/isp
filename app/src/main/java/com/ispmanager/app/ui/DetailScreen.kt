@@ -47,6 +47,12 @@ import com.ispmanager.app.data.Subscriber
 import com.ispmanager.app.data.payStatus
 import java.time.LocalDate
 
+private fun openWeb(context: android.content.Context, host: String, onFail: () -> Unit) {
+    if (host.isBlank()) return onFail()
+    val url = if (host.startsWith("http")) host else "http://$host"
+    try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (e: Exception) { onFail() }
+}
+
 private val MONTHS = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 @Composable
@@ -177,6 +183,21 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                         onClick = { vm.restartConnection(s) }
                     ) { Text("Restart connection") }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        enabled = s.online,
+                        modifier = Modifier.weight(1f),
+                        onClick = { openWeb(context, s.address) { vm.message.value = tr("Cannot open the page.") } }
+                    ) { Text("Open subscriber router") }
+                    OutlinedButton(
+                        enabled = sectors.firstOrNull { it.num == s.info.sector } != null,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val host = sectors.firstOrNull { it.num == s.info.sector }?.host.orEmpty()
+                            openWeb(context, host) { vm.message.value = tr("Cannot open the page.") }
+                        }
+                    ) { Text("Open sector") }
+                }
             }
 
             val dish = dishes.firstOrNull { it.user == s.username }
@@ -216,6 +237,11 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                         }
                     }
                 ) { Text(if (dishPinging) "Pinging..." else "Ping the dish") }
+                OutlinedButton(
+                    enabled = s.info.dishIp.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { openWeb(context, s.info.dishIp) { vm.message.value = tr("Cannot open the page.") } }
+                ) { Text("Open dish") }
             }
 
             SectionCard("Speed") {
