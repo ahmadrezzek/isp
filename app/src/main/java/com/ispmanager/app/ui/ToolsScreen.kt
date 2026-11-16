@@ -187,12 +187,8 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
                 OutlinedButton(onClick = { pickInterval = true }, modifier = Modifier.fillMaxWidth()) {
                     Text(tr("Check every") + " " + if (interval >= 60) tr("%s min", interval / 60) else tr("%s s", interval))
                 }
-                Text(
-                    "A small notification stays visible while this is on, so Android keeps the app running. " +
-                        "On some phones also set the app battery use to Unrestricted, otherwise Android may stop it.",
-                    color = Ui.Muted,
-                    fontSize = 12.sp
-                )
+                Text("A small notification stays visible while this is on, so Android keeps the app running.", color = Ui.Muted, fontSize = 12.sp)
+                Text("On some phones also set the app battery use to Unrestricted, otherwise Android may stop it.", color = Ui.Muted, fontSize = 12.sp)
             }
 
             GroupLabel("Billing")
