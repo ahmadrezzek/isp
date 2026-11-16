@@ -212,7 +212,8 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
                 onDismiss = { pending = null }
             )
         }
-        when (dialog) { -> ChoiceDialog(
+        when (dialog) {
+            "speed" -> ChoiceDialog(
                 title = tr("Change speed of %s subscribers", chosen.size),
                 options = profiles,
                 optionLabel = { p -> if (p.rateLimit.isBlank()) p.name else "${p.name}  (${p.rateLimit})" },

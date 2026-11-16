@@ -73,11 +73,11 @@ object Ui {
     val Page get() = if (dark) Color(0xFF0D141D) else Color(0xFFF4F6F8)
     val Card get() = if (dark) Color(0xFF16202D) else Color.White
     val Line get() = if (dark) Color(0xFF2A3748) else Color(0xFFE3E8EF)
-    val Track get() = if (dark) Color(0xFF263444) else Ui.Track
-    val TrackBar get() = if (dark) Color(0xFF3B5A99) else Ui.TrackBar
-    val BadLine get() = if (dark) Color(0xFF7A3A37) else Ui.BadLine
-    val WarnLine get() = if (dark) Color(0xFF8A6A2E) else Ui.WarnLine
-    val Orange get() = if (dark) Color(0xFFFFA24D) else Ui.Orange
+    val Track get() = if (dark) Color(0xFF263444) else Color(0xFFEEF1F5)
+    val TrackBar get() = if (dark) Color(0xFF3B5A99) else Color(0xFFC9D6F2)
+    val BadLine get() = if (dark) Color(0xFF7A3A37) else Color(0xFFF3B7B2)
+    val WarnLine get() = if (dark) Color(0xFF8A6A2E) else Color(0xFFF0B866)
+    val Orange get() = if (dark) Color(0xFFFFA24D) else Color(0xFFB45309)
     val Text get() = if (dark) Color(0xFFE8EEF5) else Color(0xFF0F1B2D)
 }
 
