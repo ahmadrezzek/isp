@@ -19,7 +19,11 @@ data class Profile(
     val name: String,
     val rateLimit: String,
     val localAddress: String,
-    val remoteAddress: String
+    val remoteAddress: String,
+    /** Monthly price in USD, kept in the profile comment as "price:15". */
+    val price: Double? = null,
+    /** Any other text that was already in the profile comment. */
+    val extraComment: String = ""
 )
 
 /** Everything the app keeps inside the PPP secret comment. */
@@ -52,7 +56,9 @@ data class Subscriber(
     val info: PayInfo,
     val online: Boolean,
     val address: String,
-    val uptime: String
+    val uptime: String,
+    val lastLoggedOut: String = "",
+    val lastReason: String = ""
 ) {
     val label: String get() = info.name.ifBlank { username }
 }
@@ -156,3 +162,12 @@ fun formatBps(bps: Long): String = when {
 
 /** Failed logins found in the router log: PPP users (name, count) and router logins (text, count). */
 data class SecurityInfo(val pppFailures: List<Pair<String, Int>>, val routerFailures: List<Pair<String, Int>>)
+
+/** A simple queue made by the app that lifts the speed limit. Name "free-all" or "free-u-USER". */
+data class FreeQueue(
+    val id: String,
+    val name: String,
+    val target: String,
+    val time: String,
+    val disabled: Boolean
+)

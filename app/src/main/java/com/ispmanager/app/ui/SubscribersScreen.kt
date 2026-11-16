@@ -271,9 +271,12 @@ private fun SubscriberRow(s: Subscriber, selecting: Boolean = false, checked: Bo
             Avatar(s.label, statusColor)
             Column(Modifier.weight(1f)) {
                 Text(s.label, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1)
-                val meta = listOf(s.profile, s.address.ifBlank { s.info.dishIp })
-                    .filter { it.isNotBlank() }.joinToString(" · ")
-                Text(meta, color = Ui.Muted, fontSize = 12.sp, maxLines = 1)
+                Text(
+                    tr("Account") + ": " + s.username,
+                    color = Ui.Muted, fontSize = 12.sp, maxLines = 1
+                )
+                val pr = s.info.fee?.let { "  ·  $" + com.ispmanager.app.data.CommentCodec.fmtFee(it) }.orEmpty()
+                Text(s.profile + pr, color = Ui.Primary, fontSize = 12.sp, maxLines = 1)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 StatusDot(statusText, statusColor)

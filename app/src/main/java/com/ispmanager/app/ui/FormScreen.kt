@@ -123,7 +123,12 @@ fun FormScreen(
             }
             SectionCard("Billing") {
                 Field(day, { day = it }, "Payment day of the month (1 to 28)", KeyboardType.Number)
-                Field(fee, { fee = it }, "Monthly fee (USD)", KeyboardType.Decimal)
+                val pPrice = profiles.firstOrNull { it.name == profile }?.price
+                if (pPrice != null) {
+                    Text(tr("Monthly fee: $%s (from the package %s)", CommentCodec.fmtFee(pPrice), profile), color = Ui.Muted, fontSize = 13.sp)
+                } else {
+                    Field(fee, { fee = it }, "Monthly fee (USD)", KeyboardType.Decimal, "Set a price on the package in Speeds to apply it to everyone.")
+                }
                 if (isNew) {
                     Text("Current month")
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -155,7 +160,7 @@ fun FormScreen(
                     if (error == null) {
                         val form = SubForm(
                             name, phone, username, password, profile,
-                            sector, dish, day, fee, paid, enabled
+                            sector, dish, day, if (profiles.firstOrNull { it.name == profile }?.price != null) "" else fee, paid, enabled
                         )
                         if (existing == null) vm.addSubscriber(form, onSaved)
                         else vm.updateSubscriber(existing, form, onSaved)

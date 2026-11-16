@@ -33,6 +33,11 @@ import com.ispmanager.app.data.SecurityInfo
 import com.ispmanager.app.data.UsageStore
 import com.ispmanager.app.data.WidgetState
 import com.ispmanager.app.data.PayKind
+import com.ispmanager.app.data.rosSeconds
+import com.ispmanager.app.data.durationAr
+import com.ispmanager.app.data.secondsSince
+import com.ispmanager.app.data.disconnectHint
+import com.ispmanager.app.data.mbps
 import com.ispmanager.app.data.payStatus
 import com.ispmanager.app.service.StatusWidget
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -105,6 +110,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val profiles = MutableStateFlow<List<Profile>>(emptyList())
     val sectors = MutableStateFlow<List<Sector>>(emptyList())
     val dishes = MutableStateFlow<List<DishWatch>>(emptyList())
+    val freeQueues = MutableStateFlow<List<com.ispmanager.app.data.FreeQueue>>(emptyList())
     val ports = MutableStateFlow<List<Port>>(emptyList())
     val portHistory = MutableStateFlow<Map<String, List<Pair<Long, Long>>>>(emptyMap())
     val portError = MutableStateFlow<String?>(null)
@@ -227,6 +233,139 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- complaint report -----------------------------------------------------------
+
+    /** progress 0..1 while measuring; text is set when the report is ready. */
+    data class ReportState(val running: Boolean, val progress: Float, val text: String = "", val error: String = "")
+
+    val report = MutableStateFlow<ReportState?>(null)
+    private var reportJob: kotlinx.coroutines.Job? = null
+
+    fun clearReport() {
+        reportJob?.cancel()
+        report.value = null
+    }
+
+    /** Measures the subscriber's line for [seconds] and builds an Arabic message for him. */
+    fun runReport(s: Subscriber, seconds: Int = 300) {
+        val a = api() ?: return
+        reportJob?.cancel()
+        report.value = ReportState(true, 0f)
+        reportJob = viewModelScope.launch {
+            try {
+                val downs = mutableListOf<Long>()
+                val ups = mutableListOf<Long>()
+                var ping: PingResult? = null
+                if (s.online) {
+                    val name = "<pppoe-${s.username}>"
+                    val start = System.currentTimeMillis()
+                    while (true) {
+                        val el = (System.currentTimeMillis() - start) / 1000
+                        if (el >= seconds) break
+                        try {
+                            a.trafficNow(listOf(name))[name]?.let { downs += it.second; ups += it.first }
+                        } catch (e: Exception) { /* skip one sample */ }
+                        report.value = ReportState(true, (el.toFloat() / seconds).coerceIn(0f, 1f))
+                        kotlinx.coroutines.delay(2000)
+                    }
+                    ping = try { a.ping(s.address, 10) } catch (e: Exception) { null }
+                }
+                val prof = profiles.value.firstOrNull { it.name == s.profile }
+                val month = monthUsage()[s.username]
+                val dish = dishes.value.firstOrNull { it.user == s.username }
+                val sector = sectors.value.firstOrNull { it.num == s.info.sector }
+                report.value = ReportState(false, 1f, buildReportAr(s, prof, downs, ups, ping, month, dish, sector, seconds))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                report.value = ReportState(false, 0f, error = e.message ?: tr("Request failed"))
+            }
+        }
+    }
+
+    private fun buildReportAr(
+        s: Subscriber, prof: Profile?, downs: List<Long>, ups: List<Long>, ping: PingResult?,
+        month: Pair<Long, Long>?, dish: DishWatch?, sector: Sector?, seconds: Int
+    ): String {
+        val sb = StringBuilder()
+        sb.append("مرحباً ").append(s.label).append("،\n")
+        sb.append("هذا تقرير عن اشتراكك في الإنترنت:\n\n")
+        sb.append("• الحساب: ").append(s.username).append("\n")
+        val rate = prof?.rateLimit.orEmpty()
+        sb.append("• الباقة: ").append(s.profile)
+        if (rate.isNotBlank()) sb.append(" (").append(rate).append(")")
+        sb.append("\n")
+        if (s.online) {
+            val up = rosSeconds(s.uptime)
+            sb.append("• الحالة: متصل")
+            if (up > 0) sb.append(" منذ ").append(durationAr(up))
+            sb.append("\n")
+        } else {
+            val off = secondsSince(s.lastLoggedOut)
+            sb.append("• الحالة: غير متصل")
+            if (off != null) sb.append(" منذ ").append(durationAr(off))
+            sb.append("\n")
+            disconnectHint(s.lastReason)?.let { sb.append("• سبب آخر انقطاع: ").append(it.second).append("\n") }
+        }
+        if (downs.isNotEmpty()) {
+            val mins = seconds / 60
+            sb.append("\nقياس السرعة الفعلية لمدة ").append(mins).append(" دقائق:\n")
+            sb.append("• متوسط التحميل: ").append(mbps(downs.average().toLong())).append(" ميغابت/ث\n")
+            sb.append("• أعلى تحميل: ").append(mbps(downs.max())).append(" ميغابت/ث\n")
+            sb.append("• متوسط الرفع: ").append(mbps(ups.average().toLong())).append(" ميغابت/ث\n")
+            sb.append("• أعلى رفع: ").append(mbps(ups.max())).append(" ميغابت/ث\n")
+        }
+        if (ping != null) {
+            sb.append("\nجودة الخط:\n")
+            if (ping.avgMs == null) sb.append("• لا يوجد رد على الاختبار\n")
+            else {
+                sb.append("• زمن الاستجابة: ").append(String.format(java.util.Locale.US, "%.1f", ping.avgMs)).append(" ms\n")
+                sb.append("• فقد الحزم: ").append(ping.lossPercent).append("%\n")
+            }
+        }
+        if (month != null && (month.first > 0 || month.second > 0)) {
+            sb.append("\nاستهلاك هذا الشهر: تحميل ").append(formatBytes(month.first)).append("، رفع ").append(formatBytes(month.second)).append("\n")
+        }
+        val findings = mutableListOf<String>()
+        if (sector != null && sector.isDown) findings += "السكتر الذي تتصل به متوقف حالياً وسنعالج العطل."
+        if (dish != null && dish.isDown) findings += "جهاز الاستقبال (الصحن) لا يستجيب، تأكد من وصل الكهرباء والكبل."
+        if (ping != null && ping.lossPercent >= 5) findings += "هناك فقد في الحزم قد يسبب بطئاً أو تقطعاً."
+        if (downs.isNotEmpty() && prof != null) {
+            val limit = prof.rateLimit.substringAfter("/", "").substringBefore(" ")
+            val cap = parseRateBps(limit)
+            if (cap > 0 && downs.max() >= cap * 0.85) findings += "استهلاكك وصل إلى حد باقتك، السرعة طبيعية ضمن الباقة."
+        }
+        if (findings.isEmpty() && s.online) findings += "لا توجد مشكلة ظاهرة من جهتنا، يرجى إعادة تشغيل الراوتر لديك وتجربة جهاز آخر."
+        if (findings.isNotEmpty()) {
+            sb.append("\nالملاحظات:\n")
+            findings.forEach { sb.append("• ").append(it).append("\n") }
+        }
+        return sb.toString().trim()
+    }
+
+    /** "8M" -> 8_000_000; "512k" -> 512_000. Returns 0 when it cannot be read. */
+    private fun parseRateBps(t: String): Long {
+        val m = Regex("^(\\d+(?:\\.\\d+)?)([kKmMgG]?)$").find(t.trim()) ?: return 0
+        val n = m.groupValues[1].toDouble()
+        return (n * when (m.groupValues[2].lowercase()) { "k" -> 1e3; "m" -> 1e6; "g" -> 1e9; else -> 1.0 }).toLong()
+    }
+
+    // ---- open speed ----------------------------------------------------------------
+
+    fun freeAll() = freeQueues.value.firstOrNull { it.name == "free-all" }
+    fun freeOf(user: String) = freeQueues.value.firstOrNull { it.name == "free-u-$user" }
+
+    fun saveFree(name: String, target: String, time: String, active: Boolean, msg: String) = exec(msg) { a ->
+        val ex = freeQueues.value.firstOrNull { it.name == name }
+        a.saveFreeQueue(ex?.id, name, target, time, !active)
+        freeQueues.value = a.listFreeQueues()
+    }
+
+    fun removeFree(q: com.ispmanager.app.data.FreeQueue) = exec(tr("Removed")) { a ->
+        a.deleteQueue(q.id)
+        freeQueues.value = a.listFreeQueues()
+    }
+
     fun loadSecurity() = exec { a -> security.value = a.securityInfo() }
 
     // ---- plumbing --------------------------------------------------------------
@@ -262,7 +401,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun load(a: RouterApi) {
         val secrets = a.listSecrets()
         val active = a.listActive().associateBy { it.optString("name") }
-        profiles.value = a.listProfiles()
+        val profs = a.listProfiles()
+        profiles.value = profs
+        val prices = profs.mapNotNull { pr -> pr.price?.let { pr.name to it } }.toMap()
         // Netwatch is optional: a missing permission must not break the client list.
         try {
             val (sec, dish) = a.watchLists()
@@ -271,6 +412,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             // keep the previous values
         }
+        try { freeQueues.value = a.listFreeQueues() } catch (e: Exception) { /* queue access is optional */ }
         events.value = eventLog.all()
         subscribers.value = secrets.map { o ->
             val name = o.optString("name")
@@ -281,10 +423,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 profile = o.optString("profile"),
                 disabled = o.optString("disabled") == "true",
                 rawComment = o.optString("comment"),
-                info = CommentCodec.parse(o.optString("comment")),
+                info = CommentCodec.parse(o.optString("comment")).let { i ->
+                    // The price belongs to the package: it wins over any fee typed in the comment.
+                    prices[o.optString("profile")]?.let { pr -> i.copy(fee = pr) } ?: i
+                },
                 online = act != null,
                 address = act?.optString("address").orEmpty(),
-                uptime = act?.optString("uptime").orEmpty()
+                uptime = act?.optString("uptime").orEmpty(),
+                lastLoggedOut = o.optString("last-logged-out"),
+                lastReason = o.optString("last-disconnect-reason")
             )
         }.sortedBy { it.label.lowercase() }
         widget.save(subscribers.value.count { it.online }, subscribers.value.size, sectors.value.count { it.isDown })

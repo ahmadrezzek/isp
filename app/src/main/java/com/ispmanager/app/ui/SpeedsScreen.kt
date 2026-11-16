@@ -50,6 +50,7 @@ fun SpeedsScreen(vm: AppViewModel, onBack: (() -> Unit)? = null) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                item { FreeAllCard(vm) }
                 items(profiles, key = { it.id }) { p ->
                     val users = subs.count { it.profile == p.name }
                     Surface(
@@ -69,7 +70,10 @@ fun SpeedsScreen(vm: AppViewModel, onBack: (() -> Unit)? = null) {
                                     fontSize = 12.sp
                                 )
                             }
-                            Text(tr("%s users", users), color = Ui.Muted, fontSize = 13.sp)
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(p.price?.let { "$" + com.ispmanager.app.data.CommentCodec.fmtFee(it) } ?: tr("No price"), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = if (p.price == null) Ui.Muted else Ui.Primary)
+                                Text(tr("%s users", users), color = Ui.Muted, fontSize = 13.sp)
+                            }
                         }
                     }
                 }
@@ -110,6 +114,7 @@ private fun ProfileDialog(
     var rate by remember { mutableStateOf(initial.rateLimit) }
     var local by remember { mutableStateOf(initial.localAddress) }
     var remote by remember { mutableStateOf(initial.remoteAddress) }
+    var price by remember { mutableStateOf(initial.price?.let { com.ispmanager.app.data.CommentCodec.fmtFee(it) }.orEmpty()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -123,6 +128,13 @@ private fun ProfileDialog(
                     supportingText = { Text("Example: 8M/8M. The first value is what the subscriber uploads.") },
                     singleLine = true
                 )
+                OutlinedTextField(
+                    price, { price = it },
+                    label = { Text("Monthly price (USD)") },
+                    supportingText = { Text("Applies to every subscriber on this package.") },
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal)
+                )
                 OutlinedTextField(local, { local = it }, label = { Text("Local address (optional)") }, singleLine = true)
                 OutlinedTextField(remote, { remote = it }, label = { Text("Remote address or pool (optional)") }, singleLine = true)
                 if (!isNew && usersOnProfile > 0) {
@@ -133,7 +145,7 @@ private fun ProfileDialog(
         confirmButton = {
             TextButton(
                 enabled = name.isNotBlank(),
-                onClick = { onSave(initial.copy(name = name.trim(), rateLimit = rate.trim(), localAddress = local.trim(), remoteAddress = remote.trim())) }
+                onClick = { onSave(initial.copy(name = name.trim(), rateLimit = rate.trim(), localAddress = local.trim(), remoteAddress = remote.trim(), price = price.trim().toDoubleOrNull())) }
             ) { Text("Save") }
         },
         dismissButton = {

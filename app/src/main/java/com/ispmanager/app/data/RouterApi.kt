@@ -443,14 +443,23 @@ class RouterApi(private val conn: RouterConn) {
             name = it.optString("name"),
             rateLimit = it.optString("rate-limit"),
             localAddress = it.optString("local-address"),
-            remoteAddress = it.optString("remote-address")
+            remoteAddress = it.optString("remote-address"),
+            price = priceOf(it.optString("comment")),
+            extraComment = it.optString("comment").split("|").map { t -> t.trim() }
+                .filter { t -> t.isNotEmpty() && !t.lowercase().startsWith("price:") }.joinToString(" | ")
         )
     }
+
+    private fun priceOf(comment: String): Double? =
+        comment.split("|").map { it.trim() }.firstOrNull { it.lowercase().startsWith("price:") }
+            ?.substringAfter(":")?.trim()?.toDoubleOrNull()
 
     private fun profileBody(p: Profile): JSONObject {
         val b = JSONObject().put("name", p.name).put("rate-limit", p.rateLimit)
         if (p.localAddress.isNotBlank()) b.put("local-address", p.localAddress)
         if (p.remoteAddress.isNotBlank()) b.put("remote-address", p.remoteAddress)
+        val parts = listOfNotNull(p.extraComment.ifBlank { null }, p.price?.let { "price:" + CommentCodec.fmtFee(it) })
+        b.put("comment", parts.joinToString(" | "))
         return b
     }
 
@@ -464,5 +473,49 @@ class RouterApi(private val conn: RouterConn) {
 
     suspend fun deleteProfile(id: String) {
         call("DELETE", "/ppp/profile/$id")
+    }
+
+    // ---- open speed (simple queues placed first with a 1G limit) ------------------
+
+    suspend fun listFreeQueues(): List<FreeQueue> =
+        objects(call("GET", "/queue/simple?.proplist=.id,name,target,time,disabled,comment"))
+            .filter { it.optString("comment").startsWith("isp-free") }
+            .map {
+                FreeQueue(
+                    it.optString(".id"), it.optString("name"), it.optString("target"),
+                    it.optString("time"), it.optString("disabled") == "true"
+                )
+            }
+
+    /** Creates or updates a queue and keeps new ones at the top of the list so they match first. */
+    suspend fun saveFreeQueue(existingId: String?, name: String, target: String, time: String, disabled: Boolean) {
+        val body = JSONObject()
+            .put("name", name)
+            .put("target", target)
+            .put("max-limit", "1G/1G")
+            .put("time", time)
+            .put("disabled", disabled.toString())
+            .put("comment", "isp-free")
+        if (existingId != null) {
+            call("PATCH", "/queue/simple/$existingId", body)
+            return
+        }
+        try {
+            call("POST", "/queue/simple/add", JSONObject(body.toString()).put("place-before", "0"))
+        } catch (e: Exception) {
+            // Empty queue list or an older build: add it normally, then try to move it first.
+            call("PUT", "/queue/simple", body)
+            try {
+                val id = objects(call("GET", "/queue/simple?.proplist=.id,name")).first { it.optString("name") == name }.optString(".id")
+                val first = objects(call("GET", "/queue/simple?.proplist=.id")).first().optString(".id")
+                if (id != first) call("POST", "/queue/simple/move", JSONObject().put("numbers", id).put("destination", first))
+            } catch (e2: Exception) {
+                // Left where it is; the user can drag it up in WinBox.
+            }
+        }
+    }
+
+    suspend fun deleteQueue(id: String) {
+        call("DELETE", "/queue/simple/$id")
     }
 }

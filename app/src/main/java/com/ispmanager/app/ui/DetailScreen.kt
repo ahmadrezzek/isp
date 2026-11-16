@@ -146,7 +146,14 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
             SectionCard("Account") {
                 KeyValue("Username", s.username)
                 KeyValue("Address", s.address)
-                KeyValue("Uptime", s.uptime)
+                if (s.online) {
+                    KeyValue("Connected for", com.ispmanager.app.data.rosSeconds(s.uptime).let { if (it > 0) com.ispmanager.app.data.durationText(it) else s.uptime })
+                } else if (!s.disabled) {
+                    val off = com.ispmanager.app.data.secondsSince(s.lastLoggedOut)
+                    if (off != null) KeyValue("Offline for", com.ispmanager.app.data.durationText(off))
+                    KeyValue("Went offline at", s.lastLoggedOut)
+                }
+                if (s.lastReason.isNotBlank()) KeyValue("Last disconnect reason", s.lastReason)
                 KeyValue("Sector", s.info.sector?.toString() ?: "")
                 if (s.online) {
                     val last = traffic.lastOrNull()
@@ -320,6 +327,51 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 Text("Each test sends 10 pings from the router. Results are kept to show the trend.", color = Ui.Muted, fontSize = 11.sp)
             }
 
+            FreeSubCard(vm, s)
+
+            SectionCard("Complaint report") {
+                Text("Measures the real traffic for 5 minutes, checks the line and writes an Arabic report you can send to the subscriber.", color = Ui.Muted, fontSize = 12.sp)
+                Button(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = s.info.phone.isNotBlank(),
+                    onClick = { vm.runReport(s, if (s.online) 300 else 0) }
+                ) { Text(if (s.online) "Measure 5 min and prepare report" else "Prepare report") }
+                if (s.info.phone.isBlank()) Text("Add the subscriber's phone number to send the report.", color = Ui.Warn, fontSize = 12.sp)
+            }
+            val rep by vm.report.collectAsStateWithLifecycle()
+            rep?.let { r ->
+                AlertDialog(
+                    onDismissRequest = { if (!r.running) vm.clearReport() },
+                    title = { Text("Complaint report") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+                            when {
+                                r.running -> {
+                                    Text("Measuring the line. Keep the app open.", fontSize = 13.sp)
+                                    androidx.compose.material3.LinearProgressIndicator(progress = { r.progress }, modifier = Modifier.fillMaxWidth())
+                                }
+                                r.error.isNotBlank() -> Text(r.error, color = Ui.Bad)
+                                else -> Text(r.text, fontSize = 13.sp)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        if (!r.running && r.text.isNotBlank()) Row {
+                            TextButton(onClick = {
+                                try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + whatsappNumber(s.info.phone) + "?text=" + Uri.encode(r.text)))) }
+                                catch (e: Exception) { vm.message.value = tr("No app can open WhatsApp links.") }
+                            }) { Text("WhatsApp") }
+                            TextButton(onClick = {
+                                try {
+                                    context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + s.info.phone.filter { it.isDigit() || it == '+' })).putExtra("sms_body", r.text))
+                                } catch (e: Exception) { vm.message.value = tr("No app can send SMS.") }
+                            }) { Text("SMS") }
+                        }
+                    },
+                    dismissButton = { TextButton(onClick = { vm.clearReport() }) { Text(if (r.running) "Cancel" else "Close") } }
+                )
+            }
+
             SectionCard("Speed") {
                 PickerField(
                     label = "PPP profile",
@@ -441,6 +493,9 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
 
 private data class Diag(val title: String, val text: String, val fg: Color, val bg: Color)
 
+private fun hint(s: Subscriber): String =
+    com.ispmanager.app.data.disconnectHint(s.lastReason)?.let { "\n" + tr("Likely cause: %s", tr(it.first)) } ?: ""
+
 private fun diagnose(s: Subscriber, dish: DishWatch?, sector: Sector?): Diag {
     val dishUp = when {
         dish == null -> null
@@ -455,10 +510,10 @@ private fun diagnose(s: Subscriber, dish: DishWatch?, sector: Sector?): Diag {
             tr("The transmitter dish does not reply, so every receiver behind it is offline."), Ui.Bad, Ui.BadBg
         )
         dish == null && s.online -> Diag(tr("account is online"), tr("No dish is monitored for this subscriber. Add the dish IP and sync from Settings."), Ui.Good, Ui.GoodBg)
-        dish == null -> Diag(tr("account is offline"), tr("No dish is monitored, so the cause is unknown. Add the dish IP and sync from Settings."), Ui.Warn, Ui.WarnBg)
+        dish == null -> Diag(tr("account is offline"), tr("No dish is monitored, so the cause is unknown. Add the dish IP and sync from Settings.") + hint(s), Ui.Warn, Ui.WarnBg)
         dishUp == true && s.online -> Diag(tr("all healthy"), tr("The dish replies to ping and the PPPoE account is connected."), Ui.Good, Ui.GoodBg)
-        dishUp == true -> Diag(tr("problem at the subscriber"), tr("The dish replies but the account is offline. Check the customer's router, cable or password."), Ui.Warn, Ui.WarnBg)
-        dishUp == false && !s.online -> Diag(tr("dish is not replying"), tr("Check the dish, its power or the link to the sector."), Ui.Bad, Ui.BadBg)
+        dishUp == true -> Diag(tr("problem at the subscriber"), tr("The dish replies but the account is offline. Check the customer's router, cable or password.") + hint(s), Ui.Warn, Ui.WarnBg)
+        dishUp == false && !s.online -> Diag(tr("dish is not replying"), tr("Check the dish, its power or the link to the sector.") + hint(s), Ui.Bad, Ui.BadBg)
         dishUp == false -> Diag(tr("dish does not answer ping"), tr("The account is online, so check that the dish IP saved here is correct."), Ui.Warn, Ui.WarnBg)
         else -> Diag(tr("waiting for the first check"), tr("The router has not tested this dish yet."), Ui.Off, Ui.OffBg)
     }
