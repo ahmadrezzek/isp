@@ -6,7 +6,7 @@ import org.json.JSONObject
 
 /** Small local history of what the monitor saw (outages, recoveries, port problems). */
 class EventLog(context: Context) {
-    private val prefs = context.getSharedPreferences("event_log", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("event_log_v2", Context.MODE_PRIVATE)
 
     @Synchronized
     fun all(): List<AlertEvent> {
@@ -15,7 +15,8 @@ class EventLog(context: Context) {
             val arr = JSONArray(text)
             (0 until arr.length()).map {
                 val o = arr.getJSONObject(it)
-                AlertEvent(o.getLong("t"), o.optString("k"), o.optString("title"), o.optString("detail"))
+                val a = o.optJSONArray("a") ?: JSONArray()
+                AlertEvent(o.getLong("t"), o.optString("k"), (0 until a.length()).map { i -> a.optString(i) })
             }
         } catch (e: Exception) {
             emptyList()
@@ -28,7 +29,7 @@ class EventLog(context: Context) {
         val merged = (events + all()).take(200)
         val arr = JSONArray()
         merged.forEach {
-            arr.put(JSONObject().put("t", it.time).put("k", it.kind).put("title", it.title).put("detail", it.detail))
+            arr.put(JSONObject().put("t", it.time).put("k", it.kind).put("a", JSONArray(it.args)))
         }
         prefs.edit().putString("events", arr.toString()).apply()
     }

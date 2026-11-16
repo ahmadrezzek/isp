@@ -37,7 +37,7 @@ class PinningTrustManager(private val pinned: String?) : X509TrustManager {
         seen = fp
         if (pinned != null && !pinned.equals(fp, ignoreCase = true)) {
             throw CertificateException(
-                "The router certificate changed. Test the connection again in the Router tab to trust the new one."
+                tr("The router certificate changed. Test the connection again in the router settings to trust the new one.")
             )
         }
     }
@@ -93,7 +93,7 @@ class RouterApi(private val conn: RouterConn) {
             } catch (e: RouterException) {
                 throw e
             } catch (e: IOException) {
-                throw RouterException("Cannot reach the router: ${e.message ?: e.javaClass.simpleName}")
+                throw RouterException(tr("Cannot reach the router: %s", e.message ?: e.javaClass.simpleName))
             }
         }
 
@@ -105,9 +105,9 @@ class RouterApi(private val conn: RouterConn) {
             ""
         }
         return when (code) {
-            401 -> "Wrong username or password (401)."
-            403 -> "This user has no permission for that action (403)."
-            else -> if (detail.isNotBlank()) "Router error $code: $detail" else "Router error $code."
+            401 -> tr("Wrong username or password (401).")
+            403 -> tr("This user has no permission for that action (403).")
+            else -> if (detail.isNotBlank()) tr("Router error %s: %s", code, detail) else tr("Router error %s.", code)
         }
     }
 
@@ -307,31 +307,53 @@ class RouterApi(private val conn: RouterConn) {
         val total = o.optString("total-memory").toLongOrNull() ?: 0L
         val free = o.optString("free-memory").toLongOrNull() ?: 0L
         val memPct = if (total > 0) (100 - free * 100 / total).toInt() else 0
+        val hddTotal = o.optString("total-hdd-space").toLongOrNull() ?: 0L
+        val hddFree = o.optString("free-hdd-space").toLongOrNull() ?: 0L
+        val hddPct = if (hddTotal > 0) (100 - hddFree * 100 / hddTotal).toInt() else 0
+
         var temp: String? = null
+        var volt: String? = null
         try {
             val text = call("GET", "/system/health")
             if (text.trim().startsWith("[")) {
                 for (h in objects(text)) {
-                    val n = h.optString("name")
-                    if (n == "cpu-temperature" || n == "temperature") {
-                        temp = h.optString("value"); break
+                    when (h.optString("name")) {
+                        "cpu-temperature", "temperature" -> if (temp == null) temp = h.optString("value")
+                        "voltage" -> if (volt == null) volt = h.optString("value")
                     }
                 }
             } else {
                 val h = JSONObject(text)
                 temp = h.optString("cpu-temperature").ifBlank { h.optString("temperature") }.ifBlank { null }
+                volt = h.optString("voltage").ifBlank { null }
             }
         } catch (e: Exception) {
             // Health sensors are not available on every router.
         }
+        val identity = try {
+            JSONObject(call("GET", "/system/identity")).optString("name")
+        } catch (e: Exception) {
+            ""
+        }
         return ResourceInfo(
+            identity = identity,
             board = o.optString("board-name"),
             version = o.optString("version"),
             cpu = o.optString("cpu-load").toIntOrNull() ?: 0,
             memUsedPercent = memPct,
             uptime = o.optString("uptime"),
-            temperature = temp
+            temperature = temp,
+            voltage = volt,
+            storageUsedPercent = hddPct
         )
+    }
+
+    /** The interface the default route leaves through (normally the WAN port). Null if unknown. */
+    suspend fun defaultRouteInterface(): String? {
+        val routes = objects(call("GET", "/ip/route?dst-address=0.0.0.0/0"))
+        val best = routes.firstOrNull { it.optString("active") == "true" } ?: routes.firstOrNull() ?: return null
+        val gw = best.optString("immediate-gw").ifBlank { best.optString("gateway") }
+        return gw.substringAfter('%', "").ifBlank { null }
     }
 
     suspend fun createBackup(name: String) {

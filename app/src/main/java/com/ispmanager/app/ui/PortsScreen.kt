@@ -12,8 +12,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.ispmanager.app.data.tr
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -32,7 +32,7 @@ import com.ispmanager.app.data.formatBps
 import kotlinx.coroutines.delay
 
 @Composable
-fun PortsScreen(vm: AppViewModel, onBack: () -> Unit) {
+fun PortsScreen(vm: AppViewModel) {
     val ports by vm.ports.collectAsStateWithLifecycle()
     val history by vm.portHistory.collectAsStateWithLifecycle()
     val res by vm.resource.collectAsStateWithLifecycle()
@@ -51,7 +51,7 @@ fun PortsScreen(vm: AppViewModel, onBack: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Bar("Router ports", onBack = onBack)
+        Bar("Ports")
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -61,7 +61,7 @@ fun PortsScreen(vm: AppViewModel, onBack: () -> Unit) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column {
                             Text(r.board.ifBlank { "Router" }, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text("RouterOS ${r.version} · up ${r.uptime}", color = Ui.Muted, fontSize = 12.sp)
+                            Text(tr("RouterOS %s · up %s", r.version, r.uptime), color = Ui.Muted, fontSize = 12.sp)
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -97,11 +97,11 @@ private fun Metric(label: String, value: String, color: Color) {
 private fun PortCard(p: Port, samples: List<Pair<Long, Long>>) {
     val slow = p.type == "ether" && p.running && Monitor.speedValue(p.rate).let { it in 1..100 }
     val (badge, fg, bg) = when {
-        p.disabled -> Triple("DISABLED", Ui.Off, Ui.OffBg)
-        !p.running -> Triple("NO LINK", Ui.Bad, Ui.BadBg)
-        slow -> Triple("UP ${p.rate}", Ui.Warn, Ui.WarnBg)
-        p.rate.isNotBlank() -> Triple("UP ${p.rate}", Ui.Good, Ui.GoodBg)
-        else -> Triple("UP", Ui.Good, Ui.GoodBg)
+        p.disabled -> Triple(tr("DISABLED"), Ui.Off, Ui.OffBg)
+        !p.running -> Triple(tr("NO LINK"), Ui.Bad, Ui.BadBg)
+        slow -> Triple(tr("UP %s", p.rate), Ui.Warn, Ui.WarnBg)
+        p.rate.isNotBlank() -> Triple(tr("UP %s", p.rate), Ui.Good, Ui.GoodBg)
+        else -> Triple(tr("UP"), Ui.Good, Ui.GoodBg)
     }
     Surface(
         color = Color.White,
@@ -121,7 +121,7 @@ private fun PortCard(p: Port, samples: List<Pair<Long, Long>>) {
                 Pill(badge, fg, bg)
             }
             if (slow) {
-                Text("Linked at ${p.rate}. Check the cable or the device on this port.", color = Ui.Warn, fontSize = 12.sp)
+                Text(tr("Linked at %s. Check the cable or the device on this port.", p.rate), color = Ui.Warn, fontSize = 12.sp)
             }
             if (p.running && !p.disabled) {
                 Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {

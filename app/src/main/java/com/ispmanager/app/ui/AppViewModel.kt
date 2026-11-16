@@ -4,23 +4,27 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ispmanager.app.data.AlertEvent
+import com.ispmanager.app.data.AppPrefs
 import com.ispmanager.app.data.CommentCodec
+import com.ispmanager.app.data.ConnectionStore
 import com.ispmanager.app.data.Csv
 import com.ispmanager.app.data.DishWatch
 import com.ispmanager.app.data.EventLog
+import com.ispmanager.app.data.I18n
 import com.ispmanager.app.data.ImportRow
+import com.ispmanager.app.data.Lang
+import com.ispmanager.app.data.PayInfo
 import com.ispmanager.app.data.PingResult
 import com.ispmanager.app.data.Port
-import com.ispmanager.app.data.ResourceInfo
-import com.ispmanager.app.data.RouterFile
-import com.ispmanager.app.data.ConnectionStore
-import com.ispmanager.app.data.PayInfo
 import com.ispmanager.app.data.Profile
+import com.ispmanager.app.data.ResourceInfo
 import com.ispmanager.app.data.RouterApi
 import com.ispmanager.app.data.RouterConn
+import com.ispmanager.app.data.RouterFile
 import com.ispmanager.app.data.Sector
 import com.ispmanager.app.data.SectorCodec
 import com.ispmanager.app.data.Subscriber
+import com.ispmanager.app.data.tr
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -57,9 +61,15 @@ data class SubForm(
     }
 }
 
+/** One subscriber in the "top users right now" card. Speeds are bits per second. */
+data class TopUser(val id: String, val label: String, val down: Long, val up: Long)
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ConnectionStore(app)
+    private val appPrefs = AppPrefs(app)
+    private val eventLog = EventLog(app)
 
+    val language = MutableStateFlow(appPrefs.language)
     val connections = MutableStateFlow(store.loadAll())
     val activeId = MutableStateFlow(store.loadActiveId())
     val subscribers = MutableStateFlow<List<Subscriber>>(emptyList())
@@ -75,14 +85,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val loading = MutableStateFlow(false)
     val message = MutableStateFlow<String?>(null)
 
-    private val eventLog = EventLog(app)
+    /** WAN interface in use, and its last samples as (download, upload) bits per second. */
+    val wanName = MutableStateFlow<String?>(null)
+    val wanHistory = MutableStateFlow<List<Pair<Long, Long>>>(emptyList())
+    val topUsers = MutableStateFlow<List<TopUser>>(emptyList())
+    val dashError = MutableStateFlow<String?>(null)
+
+    /** Live traffic of the subscriber page, as (download, upload) bits per second. */
+    val subTraffic = MutableStateFlow<List<Pair<Long, Long>>>(emptyList())
+
     private var apiCache: Pair<RouterConn, RouterApi>? = null
     private var portTick = 0
+    private var dashTick = 0
 
     init {
+        I18n.current = appPrefs.language
         events.value = eventLog.all()
         if (activeConn() != null) refresh()
     }
+
+    // ---- language ------------------------------------------------------------
+
+    fun setLanguage(l: Lang) {
+        I18n.current = l
+        appPrefs.language = l
+        language.value = l
+    }
+
+    // ---- plumbing --------------------------------------------------------------
 
     fun activeConn(): RouterConn? = connections.value.firstOrNull { it.id == activeId.value }
 
@@ -95,7 +125,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun exec(ok: String? = null, onDone: (() -> Unit)? = null, block: suspend (RouterApi) -> Unit) {
         val a = api()
         if (a == null) {
-            message.value = "Add a router in the Router tab first."
+            message.value = tr("Add a router in the router settings first.")
             return
         }
         viewModelScope.launch {
@@ -105,7 +135,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 ok?.let { message.value = it }
                 onDone?.invoke()
             } catch (e: Exception) {
-                message.value = e.message ?: "Request failed"
+                message.value = e.message ?: tr("Request failed")
             } finally {
                 loading.value = false
             }
@@ -144,9 +174,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() = exec { a -> load(a) }
 
+    /** Refresh without the loading bar, used by the dashboard timer. */
+    fun refreshQuiet() {
+        val a = api() ?: return
+        viewModelScope.launch {
+            try { load(a) } catch (e: Exception) { /* the next tick tries again */ }
+        }
+    }
+
     // ---- subscribers -------------------------------------------------------
 
-    fun addSubscriber(f: SubForm, onDone: () -> Unit) = exec("Subscriber added", onDone) { a ->
+    fun addSubscriber(f: SubForm, onDone: () -> Unit) = exec(tr("Subscriber added"), onDone) { a ->
         a.addSecret(
             f.username.trim(), f.password, f.profile,
             CommentCodec.encode(f.toInfo(null)), !f.enabled
@@ -155,7 +193,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         load(a)
     }
 
-    fun updateSubscriber(s: Subscriber, f: SubForm, onDone: () -> Unit) = exec("Saved", onDone) { a ->
+    fun updateSubscriber(s: Subscriber, f: SubForm, onDone: () -> Unit) = exec(tr("Saved"), onDone) { a ->
         val fields = mutableMapOf(
             "name" to f.username.trim(),
             "profile" to f.profile,
@@ -177,19 +215,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setDisabled(s: Subscriber, disabled: Boolean) =
-        exec(if (disabled) "Subscriber disabled" else "Subscriber enabled") { a ->
+        exec(if (disabled) tr("Subscriber disabled") else tr("Subscriber enabled")) { a ->
             a.patchSecret(s.id, mapOf("disabled" to disabled.toString()))
             if (disabled && s.online) a.kick(s.username)
             load(a)
         }
 
-    fun changeProfile(s: Subscriber, profile: String) = exec("Speed changed to $profile") { a ->
+    fun changeProfile(s: Subscriber, profile: String) = exec(tr("Speed changed to %s", profile)) { a ->
         a.patchSecret(s.id, mapOf("profile" to profile))
         if (s.online) a.kick(s.username)
         load(a)
     }
 
-    fun deleteSubscriber(s: Subscriber, onDone: () -> Unit) = exec("Subscriber deleted", onDone) { a ->
+    fun restartConnection(s: Subscriber) = exec(tr("Connection restarted")) { a ->
+        a.kick(s.username)
+        load(a)
+    }
+
+    fun deleteSubscriber(s: Subscriber, onDone: () -> Unit) = exec(tr("Subscriber deleted"), onDone) { a ->
         if (s.online) a.kick(s.username)
         a.deleteSecret(s.id)
         syncDish(a, s.username, s.username, "")
@@ -206,7 +249,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 existing.host != ip || existing.user != user -> a.updateDish(existing.id, ip, user)
             }
         } catch (e: Exception) {
-            message.value = "Saved, but dish monitoring failed: ${e.message}"
+            message.value = tr("Saved, but dish monitoring failed: %s", e.message ?: "")
         }
     }
 
@@ -221,7 +264,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (existing == null) { a.addDish(ip, s.username); added++ }
             else if (existing.host != ip) { a.updateDish(existing.id, ip, s.username); updated++ }
         }
-        message.value = "Dish monitoring: $added added, $updated updated."
+        message.value = tr("Dish monitoring: %s added, %s updated.", added, updated)
         load(a)
     }
 
@@ -234,29 +277,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             for (s in list) {
                 try { step(a, s); done++ } catch (e: Exception) { failed++ }
             }
-            message.value = "$label: $done done" + if (failed > 0) ", $failed failed" else ""
+            message.value = tr("%s: %s done", label, done) + if (failed > 0) tr(", %s failed", failed) else ""
             load(a)
         }
 
     fun bulkDisable(list: List<Subscriber>, disabled: Boolean, onDone: () -> Unit) =
-        bulk(list, if (disabled) "Disabled" else "Enabled", onDone) { a, s ->
+        bulk(list, if (disabled) tr("Disabled") else tr("Enabled"), onDone) { a, s ->
             a.patchSecret(s.id, mapOf("disabled" to disabled.toString()))
             if (disabled && s.online) a.kick(s.username)
         }
 
     fun bulkProfile(list: List<Subscriber>, profile: String, onDone: () -> Unit) =
-        bulk(list, "Speed set to $profile", onDone) { a, s ->
+        bulk(list, tr("Speed set to %s", profile), onDone) { a, s ->
             a.patchSecret(s.id, mapOf("profile" to profile))
             if (s.online) a.kick(s.username)
         }
 
     fun bulkPaid(list: List<Subscriber>, year: Int, month: Int, paid: Boolean, onDone: () -> Unit) =
-        bulk(list, if (paid) "Marked paid" else "Marked unpaid", onDone) { a, s ->
+        bulk(list, if (paid) tr("Marked paid") else tr("Marked unpaid"), onDone) { a, s ->
             a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
         }
 
     fun bulkSector(list: List<Subscriber>, sector: Int, onDone: () -> Unit) =
-        bulk(list, "Moved to Sector $sector", onDone) { a, s ->
+        bulk(list, tr("Moved to Sector %s", sector), onDone) { a, s ->
             a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.copy(sector = sector))))
         }
 
@@ -285,20 +328,141 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 failed++
             }
         }
-        message.value = "Import: $created added, $duplicate already existed, $failed failed, $skippedLines lines skipped."
+        message.value = tr("Import: %s added, %s already existed, %s failed, %s lines skipped.", created, duplicate, failed, skippedLines)
         load(a)
     }
 
-    // ---- ping from the router ----------------------------------------------
+    // ---- ping from the router: the IP the subscriber is connected with ---------
 
+    fun pingAccount(s: Subscriber, onResult: (PingResult?, String?) -> Unit) {
+        val a = api() ?: return onResult(null, tr("No router selected."))
+        if (s.address.isBlank()) return onResult(null, tr("The subscriber is offline, so there is no address to ping."))
+        viewModelScope.launch {
+            try {
+                onResult(a.ping(s.address), null)
+            } catch (e: Exception) {
+                onResult(null, e.message ?: tr("Ping failed"))
+            }
+        }
+    }
+
+    /** Ping of the subscriber's dish IP (still used by the dish card). */
     fun ping(host: String, onResult: (PingResult?, String?) -> Unit) {
-        val a = api() ?: return onResult(null, "No router selected.")
+        val a = api() ?: return onResult(null, tr("No router selected."))
         viewModelScope.launch {
             try {
                 onResult(a.ping(host), null)
             } catch (e: Exception) {
-                onResult(null, e.message ?: "Ping failed")
+                onResult(null, e.message ?: tr("Ping failed"))
             }
+        }
+    }
+
+    // ---- profiles ----------------------------------------------------------
+
+    fun saveProfile(p: Profile) = exec(tr("Profile saved")) { a ->
+        if (p.id.isBlank()) a.addProfile(p) else a.updateProfile(p)
+        load(a)
+    }
+
+    fun deleteProfile(p: Profile) = exec(tr("Profile deleted")) { a ->
+        a.deleteProfile(p.id)
+        load(a)
+    }
+
+    // ---- sectors -----------------------------------------------------------
+
+    fun saveSector(
+        id: String?, num: Int, host: String, name: String, location: String,
+        band: String, brand: String, az: Int?, max: Int, interval: String,
+        onDone: () -> Unit
+    ) = exec(tr("Sector saved"), onDone) { a ->
+        val comment = SectorCodec.encode(num, name, location, band, brand, az, max)
+        if (id == null) a.addSector(host, interval, comment)
+        else a.updateSector(id, host, interval, comment)
+        load(a)
+    }
+
+    fun deleteSector(sector: Sector, onDone: () -> Unit) = exec(tr("Sector deleted"), onDone) { a ->
+        a.deleteSector(sector.id)
+        load(a)
+    }
+
+    // ---- dashboard: router health, WAN graph, top users -------------------------
+
+    private suspend fun resolveWan(a: RouterApi): String? {
+        val chosen = appPrefs.wanPort
+        if (chosen.isNotBlank()) return chosen
+        return try { a.defaultRouteInterface() } catch (e: Exception) { null }
+            ?: try { a.listPorts().firstOrNull { it.type == "ether" && it.running }?.name } catch (e: Exception) { null }
+    }
+
+    fun chosenWan(): String = appPrefs.wanPort
+
+    fun setWanPort(name: String) {
+        appPrefs.wanPort = name
+        wanName.value = null
+        wanHistory.value = emptyList()
+    }
+
+    /** First load of the dashboard; after that call [tickDashboard] every couple of seconds. */
+    suspend fun loadDashboard() {
+        wanHistory.value = emptyList()
+        wanName.value = null
+        dashTick = 0
+        tickDashboard()
+    }
+
+    suspend fun tickDashboard() {
+        val a = api() ?: return
+        try {
+            if (wanName.value == null) wanName.value = resolveWan(a)
+            val wan = wanName.value
+            if (wan != null) {
+                val t = a.trafficNow(listOf(wan))[wan]
+                // On the WAN port, rx is what comes in from the provider (download).
+                if (t != null) wanHistory.value = (wanHistory.value + (t.first to t.second)).takeLast(40)
+            }
+            if (dashTick % 5 == 0) {
+                resource.value = a.resources()
+                updateTopUsers(a)
+            }
+            dashError.value = null
+        } catch (e: Exception) {
+            dashError.value = e.message ?: tr("Request failed")
+        }
+        dashTick++
+    }
+
+    private suspend fun updateTopUsers(a: RouterApi) {
+        val online = subscribers.value.filter { it.online }
+        if (online.isEmpty()) { topUsers.value = emptyList(); return }
+        try {
+            val traffic = a.trafficNow(online.map { "<pppoe-${it.username}>" })
+            topUsers.value = online.mapNotNull { s ->
+                val t = traffic["<pppoe-${s.username}>"] ?: return@mapNotNull null
+                // On a PPPoE server interface, tx goes to the subscriber (their download).
+                TopUser(s.id, s.label, down = t.second, up = t.first)
+            }.sortedByDescending { it.down + it.up }.filter { it.down + it.up > 0 }.take(5)
+        } catch (e: Exception) {
+            topUsers.value = emptyList()
+        }
+    }
+
+    // ---- live traffic of one subscriber --------------------------------------
+
+    fun clearSubTraffic() {
+        subTraffic.value = emptyList()
+    }
+
+    suspend fun tickSubTraffic(username: String) {
+        val a = api() ?: return
+        val name = "<pppoe-$username>"
+        try {
+            val t = a.trafficNow(listOf(name))[name] ?: return
+            subTraffic.value = (subTraffic.value + (t.second to t.first)).takeLast(40)
+        } catch (e: Exception) {
+            // The session may have just ended; the next tick shows it.
         }
     }
 
@@ -313,7 +477,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             resource.value = a.resources()
             portError.value = null
         } catch (e: Exception) {
-            portError.value = e.message ?: "Cannot read ports"
+            portError.value = e.message ?: tr("Cannot read ports")
         }
         tickPorts()
     }
@@ -342,13 +506,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (++portTick % 5 == 0) resource.value = a.resources()
             portError.value = null
         } catch (e: Exception) {
-            portError.value = e.message ?: "Cannot read ports"
+            portError.value = e.message ?: tr("Cannot read ports")
         }
     }
 
     // ---- backup, events ------------------------------------------------------
 
-    fun createBackup() = exec("Backup saved on the router") { a ->
+    fun createBackup() = exec(tr("Backup saved on the router")) { a ->
         val name = "isp-app-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
         a.createBackup(name)
         backups.value = a.listBackupFiles()
@@ -365,36 +529,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         events.value = emptyList()
     }
 
-    // ---- profiles ----------------------------------------------------------
-
-    fun saveProfile(p: Profile) = exec("Profile saved") { a ->
-        if (p.id.isBlank()) a.addProfile(p) else a.updateProfile(p)
-        load(a)
-    }
-
-    fun deleteProfile(p: Profile) = exec("Profile deleted") { a ->
-        a.deleteProfile(p.id)
-        load(a)
-    }
-
-    // ---- sectors -----------------------------------------------------------
-
-    fun saveSector(
-        id: String?, num: Int, host: String, name: String, location: String,
-        band: String, brand: String, az: Int?, max: Int, interval: String,
-        onDone: () -> Unit
-    ) = exec("Sector saved", onDone) { a ->
-        val comment = SectorCodec.encode(num, name, location, band, brand, az, max)
-        if (id == null) a.addSector(host, interval, comment)
-        else a.updateSector(id, host, interval, comment)
-        load(a)
-    }
-
-    fun deleteSector(sector: Sector, onDone: () -> Unit) = exec("Sector deleted", onDone) { a ->
-        a.deleteSector(sector.id)
-        load(a)
-    }
-
     // ---- router connections ------------------------------------------------
 
     fun testConnection(draft: RouterConn, onResult: (ok: Boolean, text: String, fingerprint: String?) -> Unit) {
@@ -405,9 +539,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val info = api.systemSummary()
                 onResult(true, info, api.seenFingerprint)
             } catch (e: Exception) {
-                onResult(false, e.message ?: "Connection failed", null)
+                onResult(false, e.message ?: tr("Connection failed"), null)
             }
         }
+    }
+
+    private fun clearRouterData() {
+        apiCache = null
+        subscribers.value = emptyList()
+        profiles.value = emptyList()
+        sectors.value = emptyList()
+        dishes.value = emptyList()
+        resource.value = null
+        wanName.value = null
+        wanHistory.value = emptyList()
+        topUsers.value = emptyList()
     }
 
     fun saveConnection(c: RouterConn) {
@@ -427,10 +573,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setActive(id: String) {
         activeId.value = id
         store.saveActiveId(id)
-        apiCache = null
-        subscribers.value = emptyList()
-        profiles.value = emptyList()
-        sectors.value = emptyList()
+        clearRouterData()
         refresh()
     }
 
@@ -442,10 +585,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val next = list.firstOrNull()?.id
             activeId.value = next
             store.saveActiveId(next)
-            apiCache = null
-            subscribers.value = emptyList()
-            profiles.value = emptyList()
-            sectors.value = emptyList()
+            clearRouterData()
             if (next != null) refresh()
         }
     }

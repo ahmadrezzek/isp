@@ -27,11 +27,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import com.ispmanager.app.data.Lang
+import com.ispmanager.app.data.translate
+import com.ispmanager.app.data.tr
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -242,9 +249,40 @@ fun Sparkline(down: List<Long>, up: List<Long>, modifier: Modifier = Modifier) {
 fun ago(timeMs: Long, now: Long = System.currentTimeMillis()): String {
     val sec = ((now - timeMs) / 1000).coerceAtLeast(0)
     return when {
-        sec < 60 -> "just now"
-        sec < 3600 -> "${sec / 60} min ago"
-        sec < 86400 -> "${sec / 3600} h ago"
-        else -> "${sec / 86400} d ago"
+        sec < 60 -> tr("just now")
+        sec < 3600 -> tr("%s min ago", sec / 60)
+        sec < 86400 -> tr("%s h ago", sec / 3600)
+        else -> tr("%s d ago", sec / 86400)
     }
+}
+
+fun sectorTitle(num: Int, name: String): String =
+    tr("Sector %s", num) + if (name.isNotBlank() && name != "-") " · $name" else ""
+
+val LocalLang = compositionLocalOf { Lang.EN }
+
+/** Translating replacement for material3 Text: literal English texts are looked up in the Arabic map. */
+@Composable
+fun Text(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+    fontSize: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified,
+    fontWeight: FontWeight? = null,
+    fontFamily: FontFamily? = null,
+    textAlign: TextAlign? = null,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip
+) {
+    androidx.compose.material3.Text(
+        text = translate(LocalLang.current, text),
+        modifier = modifier,
+        color = color,
+        fontSize = fontSize,
+        fontWeight = fontWeight,
+        fontFamily = fontFamily,
+        textAlign = textAlign,
+        maxLines = maxLines,
+        overflow = overflow
+    )
 }

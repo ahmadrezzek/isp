@@ -42,12 +42,12 @@ object Monitor {
 
         for (s in cur.sectors) {
             val before = prevSectors[s.num] ?: continue
-            val title = "Sector ${s.num}" + if (s.name.isNotBlank() && s.name != "-") " · ${s.name}" else ""
-            val affected = cur.subs.values.count { it.second == s.num }
+            val suffix = if (s.name.isNotBlank() && s.name != "-") " · ${s.name}" else ""
+            val affected = cur.subs.values.count { it.second == s.num }.toString()
             if (s.isDown && !before.isDown) {
-                out += AlertEvent(now, "sector_down", "$title is down", "$affected subscribers affected · ${s.host}")
+                out += AlertEvent(now, "sector_down", listOf(s.num.toString(), suffix, affected, s.host))
             } else if (s.isUp && before.isDown) {
-                out += AlertEvent(now, "sector_up", "$title is back", "$affected subscribers should reconnect")
+                out += AlertEvent(now, "sector_up", listOf(s.num.toString(), suffix, affected, s.host))
             }
         }
 
@@ -58,11 +58,11 @@ object Monitor {
             if (d.isDown && !before.isDown) {
                 // Hidden when the whole sector is down: that is already one alert.
                 if (sector == null || sector !in downNow) {
-                    out += AlertEvent(now, "dish_down", "$label: dish stopped replying", d.host)
+                    out += AlertEvent(now, "dish_down", listOf(label, d.host))
                 }
             } else if (d.isUp && before.isDown) {
                 if (sector == null || sector !in downBefore) {
-                    out += AlertEvent(now, "dish_up", "$label: dish is replying again", d.host)
+                    out += AlertEvent(now, "dish_up", listOf(label, d.host))
                 }
             }
         }
@@ -72,13 +72,13 @@ object Monitor {
             val before = prevPorts[p.name] ?: continue
             if (p.disabled) continue
             if (!p.running && before.running) {
-                out += AlertEvent(now, "port_down", "${p.name} lost link", p.comment)
+                out += AlertEvent(now, "port_down", listOf(p.name, p.comment))
             } else if (p.running && !before.running) {
-                out += AlertEvent(now, "port_up", "${p.name} is up again", p.rate)
+                out += AlertEvent(now, "port_up", listOf(p.name, p.rate))
             } else if (p.running && before.rate.isNotBlank() && p.rate.isNotBlank() && p.rate != before.rate &&
                 speedValue(p.rate) < speedValue(before.rate)
             ) {
-                out += AlertEvent(now, "port_rate", "${p.name} slowed down", "${before.rate} -> ${p.rate}")
+                out += AlertEvent(now, "port_rate", listOf(p.name, before.rate, p.rate))
             }
         }
         return out

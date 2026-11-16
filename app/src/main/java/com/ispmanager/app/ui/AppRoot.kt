@@ -6,8 +6,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -15,29 +16,35 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ispmanager.app.data.Lang
 
 sealed interface Screen {
+    data object Home : Screen
     data object List : Screen
     data class Detail(val id: String) : Screen
-    data class Form(val id: String?, val sector: Int? = null) : Screen
+    data class Form(val id: String?) : Screen
     data object Sectors : Screen
     data class SectorDetail(val id: String) : Screen
     data class SectorForm(val id: String?) : Screen
     data object Alerts : Screen
     data object Payments : Screen
-    data object More : Screen
     data object Ports : Screen
-    data object Tools : Screen
+    data object Settings : Screen
     data object Speeds : Screen
     data object RouterSettings : Screen
 }
@@ -46,8 +53,9 @@ sealed interface Screen {
 fun AppRoot(vm: AppViewModel = viewModel()) {
     val connections by vm.connections.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
+    val language by vm.language.collectAsStateWithLifecycle()
     var screen by remember {
-        mutableStateOf<Screen>(if (connections.isEmpty()) Screen.RouterSettings else Screen.List)
+        mutableStateOf<Screen>(if (connections.isEmpty()) Screen.RouterSettings else Screen.Home)
     }
     val snackbar = remember { SnackbarHostState() }
 
@@ -58,21 +66,29 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         }
     }
 
-    val isTab = screen is Screen.List || screen is Screen.Sectors || screen is Screen.Alerts ||
-        screen is Screen.Payments || screen is Screen.More
+    val direction = if (language == Lang.AR) LayoutDirection.Rtl else LayoutDirection.Ltr
+    CompositionLocalProvider(LocalLang provides language, LocalLayoutDirection provides direction) {
+        // Re-create the screens when the language changes so every text is read again.
+        key(language) { Content(vm, screen, { screen = it }, snackbar) }
+    }
+}
 
-    BackHandler(enabled = !isTab) {
-        screen = when (val s = screen) {
-            is Screen.Form -> when {
-                s.id != null -> Screen.Detail(s.id)
-                s.sector != null -> Screen.Sectors
-                else -> Screen.List
+@Composable
+private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, snackbar: SnackbarHostState) {
+    val isTab = screen is Screen.Home || screen is Screen.List || screen is Screen.Sectors ||
+        screen is Screen.Ports || screen is Screen.Alerts || screen is Screen.Payments
+
+    BackHandler(enabled = screen !is Screen.Home) {
+        go(
+            when (val s = screen) {
+                is Screen.Form -> if (s.id != null) Screen.Detail(s.id) else Screen.List
+                is Screen.SectorForm -> if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors
+                is Screen.SectorDetail -> Screen.Sectors
+                is Screen.Detail -> Screen.List
+                Screen.Speeds, Screen.RouterSettings -> Screen.Settings
+                else -> Screen.Home
             }
-            is Screen.SectorForm -> if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors
-            is Screen.SectorDetail -> Screen.Sectors
-            Screen.Ports, Screen.Tools, Screen.Speeds, Screen.RouterSettings -> Screen.More
-            else -> Screen.List
-        }
+        )
     }
 
     Scaffold(
@@ -80,112 +96,101 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         bottomBar = {
             if (isTab) {
                 NavigationBar {
-                    NavigationBarItem(
-                        selected = screen is Screen.List,
-                        onClick = { screen = Screen.List },
-                        icon = { Icon(Icons.Filled.Home, contentDescription = null) },
-                        label = { Text("Clients") }
-                    )
-                    NavigationBarItem(
-                        selected = screen is Screen.Sectors,
-                        onClick = { screen = Screen.Sectors },
-                        icon = { Icon(Icons.Filled.Wifi, contentDescription = null) },
-                        label = { Text("Sectors") }
-                    )
-                    NavigationBarItem(
-                        selected = screen is Screen.Alerts,
-                        onClick = {
-                            vm.refreshEvents()
-                            screen = Screen.Alerts
-                        },
-                        icon = { Icon(Icons.Filled.Notifications, contentDescription = null) },
-                        label = { Text("Alerts") }
-                    )
-                    NavigationBarItem(
-                        selected = screen is Screen.Payments,
-                        onClick = { screen = Screen.Payments },
-                        icon = { Icon(Icons.Filled.AttachMoney, contentDescription = null) },
-                        label = { Text("Payments") }
-                    )
-                    NavigationBarItem(
-                        selected = screen is Screen.More,
-                        onClick = { screen = Screen.More },
-                        icon = { Icon(Icons.Filled.MoreHoriz, contentDescription = null) },
-                        label = { Text("More") }
-                    )
+                    TabItem(screen is Screen.Home, Icons.Filled.Home, "Home") { go(Screen.Home) }
+                    TabItem(screen is Screen.List, Icons.Filled.People, "Clients") { go(Screen.List) }
+                    TabItem(screen is Screen.Sectors, Icons.Filled.Wifi, "Sectors") { go(Screen.Sectors) }
+                    TabItem(screen is Screen.Ports, Icons.Filled.SettingsEthernet, "Ports") { go(Screen.Ports) }
+                    TabItem(screen is Screen.Alerts, Icons.Filled.Notifications, "Alerts") {
+                        vm.refreshEvents()
+                        go(Screen.Alerts)
+                    }
+                    TabItem(screen is Screen.Payments, Icons.Filled.AttachMoney, "Payments") { go(Screen.Payments) }
                 }
             }
         }
     ) { padding ->
         Box(Modifier.padding(padding)) {
             when (val s = screen) {
+                Screen.Home -> DashboardScreen(
+                    vm,
+                    onOpenClients = { go(Screen.List) },
+                    onOpenSub = { go(Screen.Detail(it)) },
+                    onOpenSector = { go(Screen.SectorDetail(it)) },
+                    onAdd = { go(Screen.Form(null)) },
+                    onOpenAlerts = { go(Screen.Alerts) },
+                    onOpenSettings = { go(Screen.Settings) }
+                )
                 Screen.List -> SubscribersScreen(
                     vm,
-                    onOpen = { screen = Screen.Detail(it) },
-                    onAdd = { screen = Screen.Form(null) }
+                    onOpen = { go(Screen.Detail(it)) },
+                    onAdd = { go(Screen.Form(null)) }
                 )
                 is Screen.Detail -> DetailScreen(
                     vm, s.id,
-                    onBack = { screen = Screen.List },
-                    onEdit = { screen = Screen.Form(s.id) }
+                    onBack = { go(Screen.List) },
+                    onEdit = { go(Screen.Form(s.id)) }
                 )
                 is Screen.Form -> FormScreen(
                     vm, s.id,
-                    onBack = {
-                        screen = when {
-                            s.id != null -> Screen.Detail(s.id)
-                            s.sector != null -> Screen.Sectors
-                            else -> Screen.List
-                        }
-                    },
-                    onSaved = {
-                        screen = when {
-                            s.id != null -> Screen.Detail(s.id)
-                            s.sector != null -> Screen.Sectors
-                            else -> Screen.List
-                        }
-                    },
-                    presetSector = s.sector
+                    onBack = { go(if (s.id != null) Screen.Detail(s.id) else Screen.List) },
+                    onSaved = { go(if (s.id != null) Screen.Detail(s.id) else Screen.List) },
+                    presetSector = null
                 )
                 Screen.Sectors -> SectorsScreen(
                     vm,
-                    onOpen = { screen = Screen.SectorDetail(it) },
-                    onAdd = { screen = Screen.SectorForm(null) }
+                    onOpen = { go(Screen.SectorDetail(it)) },
+                    onAdd = { go(Screen.SectorForm(null)) }
                 )
                 is Screen.SectorDetail -> SectorDetailScreen(
                     vm, s.id,
-                    onBack = { screen = Screen.Sectors },
-                    onEdit = { screen = Screen.SectorForm(s.id) },
-                    onOpenSub = { screen = Screen.Detail(it) },
-                    onAddSub = { screen = Screen.Form(null, it) }
+                    onBack = { go(Screen.Sectors) },
+                    onEdit = { go(Screen.SectorForm(s.id)) },
+                    onOpenSub = { go(Screen.Detail(it)) }
                 )
                 is Screen.SectorForm -> SectorFormScreen(
                     vm, s.id,
-                    onBack = { screen = if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors },
-                    onSaved = { screen = if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors }
+                    onBack = { go(if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors) },
+                    onSaved = { go(if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors) }
                 )
                 Screen.Alerts -> AlertsScreen(
                     vm,
-                    onOpenSector = { screen = Screen.SectorDetail(it) },
-                    onOpenSub = { screen = Screen.Detail(it) },
-                    onOpenTools = { screen = Screen.Tools }
+                    onOpenSector = { go(Screen.SectorDetail(it)) },
+                    onOpenSub = { go(Screen.Detail(it)) },
+                    onOpenTools = { go(Screen.Settings) }
                 )
-                Screen.Payments -> PaymentsScreen(vm, onOpenSub = { screen = Screen.Detail(it) })
-                Screen.More -> MoreScreen(
-                    onPorts = { screen = Screen.Ports },
-                    onSpeeds = { screen = Screen.Speeds },
-                    onRouter = { screen = Screen.RouterSettings },
-                    onTools = { screen = Screen.Tools }
-                )
-                Screen.Ports -> PortsScreen(vm, onBack = { screen = Screen.More })
-                Screen.Tools -> ToolsScreen(vm, onBack = { screen = Screen.More })
-                Screen.Speeds -> SpeedsScreen(vm, onBack = { screen = Screen.More })
+                Screen.Payments -> PaymentsScreen(vm, onOpenSub = { go(Screen.Detail(it)) })
+                Screen.Ports -> PortsScreen(vm)
+                Screen.Settings -> Column2(vm, go)
+                Screen.Speeds -> SpeedsScreen(vm, onBack = { go(Screen.Settings) })
                 Screen.RouterSettings -> RouterScreen(
                     vm,
-                    onConnected = { screen = Screen.List },
-                    onBack = { screen = Screen.More }
+                    onConnected = { go(Screen.Home) },
+                    onBack = { go(Screen.Settings) }
                 )
             }
         }
     }
+}
+
+@Composable
+private fun Column2(vm: AppViewModel, go: (Screen) -> Unit) {
+    androidx.compose.foundation.layout.Column {
+        Bar("Settings", onBack = { go(Screen.Home) })
+        SettingsScreen(vm, onRouter = { go(Screen.RouterSettings) }, onSpeeds = { go(Screen.Speeds) })
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.TabItem(
+    selected: Boolean,
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    NavigationBarItem(
+        selected = selected,
+        onClick = onClick,
+        icon = { Icon(icon, contentDescription = null) },
+        label = { Text(label, fontSize = 10.sp, maxLines = 1) }
+    )
 }

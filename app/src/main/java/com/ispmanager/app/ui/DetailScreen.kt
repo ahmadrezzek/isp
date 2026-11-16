@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -16,13 +17,19 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import kotlinx.coroutines.delay
+import com.ispmanager.app.data.tr
+import com.ispmanager.app.data.formatBps
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -54,6 +61,23 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
     var confirmDelete by remember { mutableStateOf(false) }
     var pingText by remember { mutableStateOf<String?>(null) }
     var pinging by remember { mutableStateOf(false) }
+    var dishPingText by remember { mutableStateOf<String?>(null) }
+    var dishPinging by remember { mutableStateOf(false) }
+    val traffic by vm.subTraffic.collectAsStateWithLifecycle()
+
+    // Live traffic of this subscriber's PPPoE session, refreshed every 2 seconds while the page is open.
+    val username = s?.username
+    val online = s?.online == true
+    LaunchedEffect(username, online) {
+        vm.clearSubTraffic()
+        if (username != null && online) {
+            while (true) {
+                vm.tickSubTraffic(username)
+                delay(2000)
+            }
+        }
+    }
+    DisposableEffect(Unit) { onDispose { vm.clearSubTraffic() } }
 
     Column(Modifier.fillMaxSize()) {
         Bar(
@@ -82,7 +106,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 Column(Modifier.weight(1f)) {
                     Text(s.label, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        listOf(s.info.phone, s.info.day?.let { "pays on day $it" }.orEmpty())
+                        listOf(s.info.phone, s.info.day?.let { tr("pays on day %s", it) }.orEmpty())
                             .filter { it.isNotBlank() }.joinToString(" · "),
                         color = Ui.Muted,
                         fontSize = 13.sp
@@ -91,19 +115,75 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 StatusDot(statusText, statusColor)
             }
 
+            if (s.info.phone.isNotBlank()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = {
+                            try { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + s.info.phone.filter { it.isDigit() || it == '+' }))) }
+                            catch (e: Exception) { vm.message.value = tr("No app can make calls.") }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Call") }
+                    OutlinedButton(
+                        onClick = {
+                            try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + whatsappNumber(s.info.phone)))) }
+                            catch (e: Exception) { vm.message.value = tr("No app can open WhatsApp links.") }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("WhatsApp") }
+                }
+            }
+
             SectionCard("Account") {
                 KeyValue("Username", s.username)
                 KeyValue("Address", s.address)
                 KeyValue("Uptime", s.uptime)
                 KeyValue("Sector", s.info.sector?.toString() ?: "")
-                KeyValue("Dish IP", s.info.dishIp)
+                if (s.online) {
+                    val last = traffic.lastOrNull()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Live traffic", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Text("↓ " + formatBps(last?.first ?: 0L), color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text("   ↑ " + formatBps(last?.second ?: 0L), color = Color(0xFFB45309), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                    Sparkline(
+                        down = traffic.map { it.first }, up = traffic.map { it.second },
+                        modifier = Modifier.fillMaxWidth().height(70.dp)
+                    )
+                } else {
+                    Text("Live traffic appears when the subscriber is online.", color = Ui.Muted, fontSize = 12.sp)
+                }
+                pingText?.let { KeyValue("Ping now", it) }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        enabled = s.online && !pinging,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            pinging = true
+                            pingText = null
+                            vm.pingAccount(s) { r, err ->
+                                pinging = false
+                                pingText = when {
+                                    err != null -> err
+                                    r == null || r.avgMs == null -> tr("No reply (%s%% loss)", r?.lossPercent ?: 100)
+                                    else -> String.format(java.util.Locale.US, "%.1f ms · %d%%", r.avgMs, r.lossPercent) + " " + tr("loss")
+                                }
+                            }
+                        }
+                    ) { Text(if (pinging) "Pinging..." else "Ping account") }
+                    OutlinedButton(
+                        enabled = s.online,
+                        modifier = Modifier.weight(1f),
+                        onClick = { vm.restartConnection(s) }
+                    ) { Text("Restart connection") }
+                }
             }
 
             val dish = dishes.firstOrNull { it.user == s.username }
             val diag = diagnose(s, dish, sectors.firstOrNull { it.num == s.info.sector })
             Surface(color = diag.bg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp)) {
-                    Text("Diagnosis: ${diag.title}", fontWeight = FontWeight.Bold, color = diag.fg, fontSize = 14.sp)
+                    Text(tr("Diagnosis: %s", diag.title), fontWeight = FontWeight.Bold, color = diag.fg, fontSize = 14.sp)
                     Text(diag.text, fontSize = 13.sp)
                 }
             }
@@ -114,28 +194,28 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                     "Router check",
                     when {
                         dish == null -> "Not monitored"
-                        dish.isUp -> "Replying" + if (dish.since.isNotBlank()) " since ${dish.since}" else ""
-                        dish.isDown -> "Not replying" + if (dish.since.isNotBlank()) " since ${dish.since}" else ""
+                        dish.isUp -> if (dish.since.isNotBlank()) tr("Replying since %s", dish.since) else tr("Replying")
+                        dish.isDown -> if (dish.since.isNotBlank()) tr("Not replying since %s", dish.since) else tr("Not replying")
                         else -> "Waiting for first check"
                     }
                 )
-                pingText?.let { KeyValue("Ping now", it) }
+                dishPingText?.let { KeyValue("Ping now", it) }
                 OutlinedButton(
-                    enabled = s.info.dishIp.isNotBlank() && !pinging,
+                    enabled = s.info.dishIp.isNotBlank() && !dishPinging,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        pinging = true
-                        pingText = null
+                        dishPinging = true
+                        dishPingText = null
                         vm.ping(s.info.dishIp) { r, err ->
-                            pinging = false
-                            pingText = when {
+                            dishPinging = false
+                            dishPingText = when {
                                 err != null -> err
-                                r == null || r.avgMs == null -> "No reply (${r?.lossPercent ?: 100}% loss)"
-                                else -> String.format(java.util.Locale.US, "%.1f ms · %d%% loss", r.avgMs, r.lossPercent)
+                                r == null || r.avgMs == null -> tr("No reply (%s%% loss)", r?.lossPercent ?: 100)
+                                else -> String.format(java.util.Locale.US, "%.1f ms · %d%%", r.avgMs, r.lossPercent) + " " + tr("loss")
                             }
                         }
                     }
-                ) { Text(if (pinging) "Pinging..." else "Ping from the router") }
+                ) { Text(if (dishPinging) "Pinging..." else "Ping the dish") }
             }
 
             SectionCard("Speed") {
@@ -149,10 +229,10 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 Text("The connection restarts for a moment after changing the speed.", color = Ui.Muted, fontSize = 12.sp)
             }
 
-            SectionCard("Payments ${today.year}") {
+            SectionCard(tr("Payments %s", today.year)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        s.info.fee?.let { "$${CommentCodec.fmtFee(it)} per month" } ?: "No monthly fee set",
+                        s.info.fee?.let { tr("$%s per month", CommentCodec.fmtFee(it)) } ?: tr("No monthly fee set"),
                         color = Ui.Muted,
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f)
@@ -210,7 +290,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 Button(
                     onClick = { vm.setPaid(s, today.year, today.monthValue, true) },
                     modifier = Modifier.weight(1.4f)
-                ) { Text("Mark ${MONTHS[today.monthValue - 1]} as paid") }
+                ) { Text(tr("Mark %s as paid", tr(MONTHS[today.monthValue - 1]))) }
                 OutlinedButton(
                     onClick = { vm.setDisabled(s, !s.disabled) },
                     modifier = Modifier.weight(1f)
@@ -220,7 +300,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 onClick = { shareReceipt(context, s, today.year, today.monthValue) },
                 enabled = s.info.isPaid(today.year, today.monthValue) == true,
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Share payment receipt (${MONTHS[today.monthValue - 1]})") }
+            ) { Text(tr("Share payment receipt (%s)", tr(MONTHS[today.monthValue - 1]))) }
             OutlinedButton(
                 onClick = { confirmDelete = true },
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Ui.Bad),
@@ -231,7 +311,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
         if (confirmDelete) {
             AlertDialog(
                 onDismissRequest = { confirmDelete = false },
-                title = { Text("Delete ${s.label}?") },
+                title = { Text(tr("Delete %s?", s.label)) },
                 text = { Text("The PPP secret is removed from the router. This cannot be undone.") },
                 confirmButton = {
                     TextButton(onClick = {
@@ -255,17 +335,17 @@ private fun diagnose(s: Subscriber, dish: DishWatch?, sector: Sector?): Diag {
         else -> null
     }
     return when {
-        s.disabled -> Diag("account is disabled", "This subscriber is switched off on purpose.", Ui.Off, Ui.OffBg)
+        s.disabled -> Diag(tr("account is disabled"), tr("This subscriber is switched off on purpose."), Ui.Off, Ui.OffBg)
         sector != null && sector.isDown -> Diag(
-            "Sector ${sector.num} is down",
-            "The transmitter dish does not reply, so every receiver behind it is offline.", Ui.Bad, Ui.BadBg
+            tr("Sector %s is down", sector.num),
+            tr("The transmitter dish does not reply, so every receiver behind it is offline."), Ui.Bad, Ui.BadBg
         )
-        dish == null && s.online -> Diag("account is online", "No dish is monitored for this subscriber. Add the dish IP and sync from More > Tools.", Ui.Good, Ui.GoodBg)
-        dish == null -> Diag("account is offline", "No dish is monitored, so the cause is unknown. Add the dish IP and sync from More > Tools.", Ui.Warn, Ui.WarnBg)
-        dishUp == true && s.online -> Diag("all healthy", "The dish replies to ping and the PPPoE account is connected.", Ui.Good, Ui.GoodBg)
-        dishUp == true -> Diag("problem at the subscriber", "The dish replies but the account is offline. Check the customer's router, cable or password.", Ui.Warn, Ui.WarnBg)
-        dishUp == false && !s.online -> Diag("dish is not replying", "Check the dish, its power or the link to the sector.", Ui.Bad, Ui.BadBg)
-        dishUp == false -> Diag("dish does not answer ping", "The account is online, so check that the dish IP saved here is correct.", Ui.Warn, Ui.WarnBg)
-        else -> Diag("waiting for the first check", "The router has not tested this dish yet.", Ui.Off, Ui.OffBg)
+        dish == null && s.online -> Diag(tr("account is online"), tr("No dish is monitored for this subscriber. Add the dish IP and sync from Settings."), Ui.Good, Ui.GoodBg)
+        dish == null -> Diag(tr("account is offline"), tr("No dish is monitored, so the cause is unknown. Add the dish IP and sync from Settings."), Ui.Warn, Ui.WarnBg)
+        dishUp == true && s.online -> Diag(tr("all healthy"), tr("The dish replies to ping and the PPPoE account is connected."), Ui.Good, Ui.GoodBg)
+        dishUp == true -> Diag(tr("problem at the subscriber"), tr("The dish replies but the account is offline. Check the customer's router, cable or password."), Ui.Warn, Ui.WarnBg)
+        dishUp == false && !s.online -> Diag(tr("dish is not replying"), tr("Check the dish, its power or the link to the sector."), Ui.Bad, Ui.BadBg)
+        dishUp == false -> Diag(tr("dish does not answer ping"), tr("The account is online, so check that the dish IP saved here is correct."), Ui.Warn, Ui.WarnBg)
+        else -> Diag(tr("waiting for the first check"), tr("The router has not tested this dish yet."), Ui.Off, Ui.OffBg)
     }
 }

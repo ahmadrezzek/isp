@@ -26,8 +26,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.ispmanager.app.data.tr
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,7 +100,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             Bar(
-                title = if (selecting) "${selected.size} selected" else "Clients",
+                title = if (selecting) tr("%s selected", selected.size) else tr("Clients"),
                 actions = {
                     if (selecting) {
                         TextButton(onClick = { selected = subs.filter { matches(it) }.map { it.id }.toSet() }) { Text("All") }
@@ -119,7 +119,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
 
             if (conn == null) {
                 Text(
-                    "No router yet. Open the Router tab and add one.",
+                    "No router yet. Open Settings and add one.",
                     color = Ui.Muted,
                     modifier = Modifier.padding(20.dp)
                 )
@@ -141,7 +141,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
                     FilterChip(
                         selected = filter == f,
                         onClick = { filter = f },
-                        label = { Text("${f.label} ${count(f)}") }
+                        label = { Text(tr(f.label) + " " + count(f)) }
                     )
                 }
             }
@@ -204,28 +204,28 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
         val today = LocalDate.now()
         when (dialog) {
             "speed" -> ChoiceDialog(
-                title = "Change speed of ${chosen.size} subscribers",
+                title = tr("Change speed of %s subscribers", chosen.size),
                 options = profiles,
                 optionLabel = { p -> if (p.rateLimit.isBlank()) p.name else "${p.name}  (${p.rateLimit})" },
                 onPick = { vm.bulkProfile(chosen, it.name, finish) },
                 onDismiss = { dialog = null }
             )
             "pay" -> ChoiceDialog(
-                title = "Payment for ${chosen.size} subscribers",
+                title = tr("Payment for %s subscribers", chosen.size),
                 options = listOf("Mark this month as paid" to true, "Mark this month as unpaid" to false),
                 optionLabel = { it.first },
                 onPick = { vm.bulkPaid(chosen, today.year, today.monthValue, it.second, finish) },
                 onDismiss = { dialog = null }
             )
             "sector" -> ChoiceDialog(
-                title = "Move ${chosen.size} subscribers to a sector",
+                title = tr("Move %s subscribers to a sector", chosen.size),
                 options = sectors,
-                optionLabel = { sc -> "Sector ${sc.num}" + if (sc.name.isNotBlank() && sc.name != "-") " · ${sc.name}" else "" },
+                optionLabel = { sc -> sectorTitle(sc.num, sc.name) },
                 onPick = { vm.bulkSector(chosen, it.num, finish) },
                 onDismiss = { dialog = null }
             )
             "status" -> ChoiceDialog(
-                title = "Account status of ${chosen.size} subscribers",
+                title = tr("Account status of %s subscribers", chosen.size),
                 options = listOf("Disable accounts" to true, "Enable accounts" to false),
                 optionLabel = { it.first },
                 onPick = { vm.bulkDisable(chosen, it.second, finish) },

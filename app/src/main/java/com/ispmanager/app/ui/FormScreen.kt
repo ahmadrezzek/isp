@@ -13,8 +13,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.ispmanager.app.data.tr
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -108,13 +108,13 @@ fun FormScreen(
                     val chosen = sectors.firstOrNull { it.num.toString() == sector.trim() }
                     PickerField(
                         label = "Connected to sector",
-                        value = chosen?.let { "Sector ${it.num}" + if (it.name.isNotBlank() && it.name != "-") " · ${it.name}" else "" }
-                            ?: sector.trim().let { if (it.isEmpty()) "" else "Sector $it (not defined)" },
+                        value = chosen?.let { sectorTitle(it.num, it.name) }
+                            ?: sector.trim().let { if (it.isEmpty()) "" else tr("Sector %s (not defined)", it) },
                         options = sectors,
                         optionLabel = { sc ->
                             val used = subs.count { it.info.sector == sc.num && it.id != existing?.id }
-                            val full = if (used >= sc.max) " · full" else ""
-                            "Sector ${sc.num}" + (if (sc.name.isNotBlank() && sc.name != "-") " · ${sc.name}" else "") + "  ($used/${sc.max}$full)"
+                            val full = if (used >= sc.max) " · " + tr("full") else ""
+                            sectorTitle(sc.num, sc.name) + "  ($used/${sc.max}$full)"
                         },
                         onPick = { sector = it.num.toString() }
                     )
@@ -138,15 +138,18 @@ fun FormScreen(
                     Switch(checked = enabled, onCheckedChange = { enabled = it })
                 }
             }
+            CommentPreview(
+                CommentCodec.encode(SubForm(name, phone, username, password, profile, sector, dish, day, fee, paid, enabled).toInfo(existing?.info))
+            )
             error?.let { Text(it, color = Ui.Bad) }
             Button(
                 enabled = !loading,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     error = when {
-                        username.isBlank() -> "Enter a username."
-                        isNew && password.isBlank() -> "Enter a password."
-                        profile.isBlank() -> "Choose a speed profile."
+                        username.isBlank() -> tr("Enter a username.")
+                        isNew && password.isBlank() -> tr("Enter a password.")
+                        profile.isBlank() -> tr("Choose a speed profile.")
                         else -> null
                     }
                     if (error == null) {
@@ -159,6 +162,26 @@ fun FormScreen(
                     }
                 }
             ) { Text(if (loading) "Saving..." else "Save to router") }
+        }
+    }
+}
+
+/** Dark box that shows exactly what will be written into the router comment. */
+@Composable
+internal fun CommentPreview(text: String) {
+    androidx.compose.material3.Surface(
+        color = androidx.compose.ui.graphics.Color(0xFF0F1B2D),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Will be saved in the router comment", color = androidx.compose.ui.graphics.Color(0xFF9FB3C8), fontSize = 11.sp)
+            Text(
+                text.ifBlank { "-" },
+                color = androidx.compose.ui.graphics.Color.White,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                fontSize = 12.sp
+            )
         }
     }
 }

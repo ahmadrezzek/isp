@@ -19,8 +19,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.ispmanager.app.data.tr
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +42,7 @@ import java.util.Locale
 /** Country code added to local numbers that start with 0 (Syria). Change it for another country. */
 private const val COUNTRY_CODE = "963"
 
-private fun whatsappNumber(phone: String): String {
+internal fun whatsappNumber(phone: String): String {
     val digits = phone.filter { it.isDigit() }
     return when {
         digits.startsWith("00") -> digits.drop(2)
@@ -78,16 +78,16 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
     fun remind(s: Subscriber) {
         val number = whatsappNumber(s.info.phone)
         if (number.isEmpty()) {
-            vm.message.value = "${s.label} has no phone number."
+            vm.message.value = tr("%s has no phone number.", s.label)
             return
         }
-        val feeText = s.info.fee?.let { " of ${money(it)}" }.orEmpty()
-        val text = "Hello ${s.label}, this is a friendly reminder that your internet payment$feeText is due. Thank you."
+        val feeText = s.info.fee?.let { " " + tr("of %s", money(it)) }.orEmpty()
+        val text = tr("Hello %s, this is a friendly reminder that your internet payment%s is due. Thank you.", s.label, feeText)
         val uri = Uri.parse("https://wa.me/$number?text=" + Uri.encode(text))
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, uri))
         } catch (e: ActivityNotFoundException) {
-            vm.message.value = "No app can open WhatsApp links."
+            vm.message.value = tr("No app can open WhatsApp links.")
         }
     }
 
@@ -99,13 +99,13 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
         ) {
             SectionCard {
                 Text(
-                    "Collected in ${today.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)}",
+                    tr("Collected in %s", tr(today.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH))),
                     color = Ui.Muted,
                     fontSize = 13.sp
                 )
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(money(collected), fontSize = 32.sp, fontWeight = FontWeight.Bold)
-                    Text("of ${money(expected)} expected", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
+                    Text(tr("of %s expected", money(expected)), color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
                 }
                 Box(Modifier.fillMaxWidth().height(8.dp).background(Color(0xFFEEF1F5), RoundedCornerShape(4.dp))) {
                     Box(Modifier.fillMaxWidth(progress).height(8.dp).background(Ui.Primary, RoundedCornerShape(4.dp)))
@@ -118,7 +118,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
                 }
                 if (noFee > 0) {
                     Text(
-                        "$noFee subscribers have no monthly fee set, so they count as $0.",
+                        tr("%s subscribers have no monthly fee set, so they count as $0.", noFee),
                         color = Ui.Warn,
                         fontSize = 12.sp
                     )
@@ -149,7 +149,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
                                     )
                             )
                             Text(
-                                d.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH),
+                                tr(d.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)),
                                 color = Ui.Muted,
                                 fontSize = 11.sp,
                                 modifier = Modifier.padding(top = 3.dp)
@@ -182,7 +182,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
                             Text(s.label, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                             Text(
                                 listOf(
-                                    s.info.day?.let { "pays on day $it" }.orEmpty(),
+                                    s.info.day?.let { tr("pays on day %s", it) }.orEmpty(),
                                     s.info.fee?.let { money(it) }.orEmpty()
                                 ).filter { it.isNotBlank() }.joinToString(" · "),
                                 color = Ui.Warn,

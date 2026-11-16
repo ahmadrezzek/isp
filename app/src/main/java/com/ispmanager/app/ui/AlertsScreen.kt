@@ -16,9 +16,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import com.ispmanager.app.data.tr
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,6 +28,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ispmanager.app.data.AlertEvent
+import com.ispmanager.app.data.eventDetail
+import com.ispmanager.app.data.eventIsBad
+import com.ispmanager.app.data.eventTitle
 import com.ispmanager.app.data.MonitorPrefs
 
 @Composable
@@ -64,7 +67,7 @@ fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (S
                 Surface(color = Ui.WarnBg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable { onOpenTools() }) {
                     Column(Modifier.padding(14.dp)) {
                         Text("Background alerts are off", fontWeight = FontWeight.Bold, color = Ui.Warn)
-                        Text("Turn them on in More > Tools to get a notification when a sector goes down.", fontSize = 13.sp)
+                        Text("Turn them on in Settings to get a notification when a sector goes down.", fontSize = 13.sp)
                     }
                 }
             }
@@ -73,7 +76,7 @@ fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (S
                 Surface(color = Ui.GoodBg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp)) {
                         Text("Everything is replying", fontWeight = FontWeight.Bold, color = Ui.Good)
-                        Text("${sectors.count { it.isUp }} sectors up · ${dishes.count { it.isUp }} dishes up", fontSize = 13.sp)
+                        Text(tr("%s sectors up · %s dishes up", sectors.count { it.isUp }, dishes.count { it.isUp }), fontSize = 13.sp)
                     }
                 }
             }
@@ -86,13 +89,13 @@ fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (S
                     modifier = Modifier.fillMaxWidth().clickable { onOpenSector(s.id) }
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("ACTIVE INCIDENT" + if (s.since.isNotBlank()) " · since ${s.since}" else "", color = Ui.Bad, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(tr("ACTIVE INCIDENT") + if (s.since.isNotBlank()) " · " + tr("since %s", s.since) else "", color = Ui.Bad, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            "Sector ${s.num}" + (if (s.name.isNotBlank() && s.name != "-") " · ${s.name}" else "") + " is not replying",
+                            tr("%s is not replying", sectorTitle(s.num, s.name)),
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        Text("${s.host} · ${affected.size} subscribers affected (${affected.count { !it.online }} offline)", fontSize = 13.sp)
+                        Text(tr("%s · %s subscribers affected (%s offline)", s.host, affected.size, affected.count { !it.online }), fontSize = 13.sp)
                     }
                 }
             }
@@ -113,7 +116,7 @@ fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (S
                             Column(Modifier.weight(1f)) {
                                 Text(sub?.label ?: d.user, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                                 Text(
-                                    listOf(d.host, sub?.info?.sector?.let { "Sector $it" }.orEmpty())
+                                    listOf(d.host, sub?.info?.sector?.let { tr("Sector %s", it) }.orEmpty())
                                         .filter { it.isNotBlank() }.joinToString(" · "),
                                     color = Ui.Muted,
                                     fontSize = 12.sp
@@ -129,7 +132,7 @@ fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (S
                 Text("Sectors almost full", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 almostFull.forEach { s ->
                     val used = subs.count { it.info.sector == s.num }
-                    Text("Sector ${s.num}: $used / ${s.max} receivers", color = Ui.Warn, fontSize = 13.sp)
+                    Text(tr("Sector %s: %s / %s receivers", s.num, used, s.max), color = Ui.Warn, fontSize = 13.sp)
                 }
             }
 
@@ -154,16 +157,16 @@ fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (S
 
 @Composable
 private fun EventRow(e: AlertEvent) {
-    val color = when (e.kind) {
-        "sector_down", "dish_down", "port_down", "router_down" -> Ui.Bad
-        "port_rate" -> Ui.Warn
+    val color = when {
+        e.kind == "port_rate" -> Ui.Warn
+        eventIsBad(e.kind) -> Ui.Bad
         else -> Ui.Good
     }
     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(ago(e.time), color = Ui.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp).fillMaxWidth(0.22f))
         Column {
-            Text(e.title, color = color, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-            if (e.detail.isNotBlank()) Text(e.detail, color = Ui.Muted, fontSize = 12.sp)
+            Text(eventTitle(e), color = color, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            eventDetail(e).let { d -> if (d.isNotBlank()) Text(d, color = Ui.Muted, fontSize = 12.sp) }
         }
     }
 }

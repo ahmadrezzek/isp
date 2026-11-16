@@ -67,7 +67,7 @@ fun payStatus(info: PayInfo, today: LocalDate = LocalDate.now()): PayStatus {
     if (day != null) {
         val left = day - today.dayOfMonth
         if (left == 0) return PayStatus(PayKind.SOON, "Due today")
-        if (left > 0) return PayStatus(PayKind.SOON, "Due in ${left}d")
+        if (left > 0) return PayStatus(PayKind.SOON, tr("Due in %sd", left))
     }
     return PayStatus(PayKind.UNPAID, "Unpaid")
 }
@@ -122,17 +122,24 @@ data class Port(
 data class PingResult(val avgMs: Double?, val lossPercent: Int, val sent: Int, val received: Int)
 
 data class ResourceInfo(
+    val identity: String,
     val board: String,
     val version: String,
     val cpu: Int,
     val memUsedPercent: Int,
     val uptime: String,
-    val temperature: String?
+    val temperature: String?,
+    val voltage: String?,
+    val storageUsedPercent: Int
 )
 
 data class RouterFile(val name: String, val sizeBytes: Long, val created: String)
 
-data class AlertEvent(val time: Long, val kind: String, val title: String, val detail: String)
+/**
+ * One thing the monitor saw. It keeps the kind and the raw values, not a sentence, so the
+ * text can be shown in whichever language is selected (see EventText.kt).
+ */
+data class AlertEvent(val time: Long, val kind: String, val args: List<String>)
 
 fun formatBps(bps: Long): String = when {
     bps >= 1_000_000_000L -> String.format(Locale.US, "%.2f Gbps", bps / 1e9)

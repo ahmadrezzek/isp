@@ -15,6 +15,12 @@ import androidx.core.content.ContextCompat
 import com.ispmanager.app.MainActivity
 import com.ispmanager.app.R
 import com.ispmanager.app.data.AlertEvent
+import com.ispmanager.app.data.AppPrefs
+import com.ispmanager.app.data.I18n
+import com.ispmanager.app.data.NOTIFY_KINDS
+import com.ispmanager.app.data.eventDetail
+import com.ispmanager.app.data.eventTitle
+import com.ispmanager.app.data.tr
 import com.ispmanager.app.data.ConnectionStore
 import com.ispmanager.app.data.EventLog
 import com.ispmanager.app.data.Monitor
@@ -43,11 +49,12 @@ class MonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        I18n.current = AppPrefs(this).language
         createChannels(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val note = ongoing("Starting...")
+        val note = ongoing(tr("Starting..."))
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(ONGOING_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -74,7 +81,7 @@ class MonitorService : Service() {
             val store = ConnectionStore(this)
             val conn = store.loadAll().firstOrNull { it.id == store.loadActiveId() }
             if (conn == null) {
-                updateOngoing("No router configured")
+                updateOngoing(tr("No router configured"))
             } else {
                 if (conn.id != prevConnId) {
                     prev = null
@@ -87,23 +94,20 @@ class MonitorService : Service() {
                     events.filter { it.kind in NOTIFY_KINDS }.forEach { notifyEvent(it) }
                     prev = snap
                     if (unreachableSent) {
-                        log.add(listOf(AlertEvent(System.currentTimeMillis(), "router_up", "Router reachable again", conn.host)))
+                        log.add(listOf(AlertEvent(System.currentTimeMillis(), "router_up", listOf(conn.host))))
                     }
                     failures = 0
                     unreachableSent = false
                     val down = snap.sectors.count { it.isDown }
                     updateOngoing(
-                        if (down > 0) "$down sector(s) down" else "All good · ${snap.sectors.size} sectors up"
+                        if (down > 0) tr("%s sector(s) down", down) else tr("All good · %s sectors up", snap.sectors.size)
                     )
                 } catch (e: Exception) {
                     failures++
-                    updateOngoing("Cannot reach the router")
+                    updateOngoing(tr("Cannot reach the router"))
                     if (failures >= 3 && !unreachableSent) {
                         unreachableSent = true
-                        val ev = AlertEvent(
-                            System.currentTimeMillis(), "router_down",
-                            "Cannot reach the router", e.message.orEmpty().take(120)
-                        )
+                        val ev = AlertEvent(System.currentTimeMillis(), "router_down", listOf(e.message.orEmpty().take(120)))
                         log.add(listOf(ev))
                         notifyEvent(ev)
                     }
@@ -135,9 +139,9 @@ class MonitorService : Service() {
     private fun notifyEvent(e: AlertEvent) {
         val n = NotificationCompat.Builder(this, CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle(e.title)
-            .setContentText(e.detail)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(e.detail))
+            .setContentTitle(eventTitle(e))
+            .setContentText(eventDetail(e))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(eventDetail(e)))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(contentIntent())
@@ -154,16 +158,15 @@ class MonitorService : Service() {
         const val CHANNEL_ALERTS = "alerts"
         const val CHANNEL_MONITOR = "monitor"
         private const val ONGOING_ID = 1
-        private val NOTIFY_KINDS = setOf("sector_down", "sector_up", "dish_down", "port_down", "port_rate", "router_down")
 
         fun createChannels(context: Context) {
             if (Build.VERSION.SDK_INT < 26) return
             val nm = context.getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ALERTS, "Network alerts", NotificationManager.IMPORTANCE_HIGH)
+                NotificationChannel(CHANNEL_ALERTS, tr("Network alerts"), NotificationManager.IMPORTANCE_HIGH)
             )
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_MONITOR, "Monitoring status", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_MONITOR, tr("Monitoring status"), NotificationManager.IMPORTANCE_LOW)
             )
         }
 

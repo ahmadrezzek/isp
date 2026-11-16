@@ -21,9 +21,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import com.ispmanager.app.data.Lang
+import com.ispmanager.app.data.tr
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,19 +45,6 @@ import com.ispmanager.app.data.MonitorPrefs
 import com.ispmanager.app.service.MonitorService
 
 @Composable
-fun MoreScreen(onPorts: () -> Unit, onSpeeds: () -> Unit, onRouter: () -> Unit, onTools: () -> Unit) {
-    Column(Modifier.fillMaxSize()) {
-        Bar("More")
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            MenuItem("Router ports", "Link state, speed, live upload and download, CPU and temperature", onPorts)
-            MenuItem("Speeds", "PPP profiles: add, edit or remove packages", onSpeeds)
-            MenuItem("Router connection", "Address, port, username and password. Switch between routers", onRouter)
-            MenuItem("Tools", "Background alerts, import and export, backup, dish monitoring", onTools)
-        }
-    }
-}
-
-@Composable
 private fun MenuItem(title: String, subtitle: String, onClick: () -> Unit) {
     Surface(
         color = Color.White,
@@ -71,20 +59,26 @@ private fun MenuItem(title: String, subtitle: String, onClick: () -> Unit) {
 }
 
 @Composable
-fun ToolsScreen(vm: AppViewModel, onBack: () -> Unit) {
+fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { MonitorPrefs(context) }
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val dishes by vm.dishes.collectAsStateWithLifecycle()
     val backups by vm.backups.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
+    val language by vm.language.collectAsStateWithLifecycle()
+    val ports by vm.ports.collectAsStateWithLifecycle()
+    var wan by remember { mutableStateOf(vm.chosenWan()) }
 
     var alertsOn by remember { mutableStateOf(prefs.enabled) }
     var interval by remember { mutableStateOf(prefs.intervalSec) }
     var pickInterval by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<Pair<List<ImportRow>, List<String>>?>(null) }
 
-    LaunchedEffect(Unit) { vm.loadBackups() }
+    LaunchedEffect(Unit) {
+        vm.loadBackups()
+        if (vm.ports.value.isEmpty()) vm.loadPorts()
+    }
 
     fun startAlerts() {
         prefs.enabled = true
@@ -93,7 +87,7 @@ fun ToolsScreen(vm: AppViewModel, onBack: () -> Unit) {
     }
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted) vm.message.value = "Notifications are blocked. Alerts will be recorded but not shown."
+        if (!granted) vm.message.value = tr("Notifications are blocked. Alerts will be recorded but not shown.")
         startAlerts()
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -102,7 +96,7 @@ fun ToolsScreen(vm: AppViewModel, onBack: () -> Unit) {
                 val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
                 pending = Csv.parse(text)
             } catch (e: Exception) {
-                vm.message.value = "Cannot read that file: ${e.message}"
+                vm.message.value = tr("Cannot read that file: %s", e.message ?: "")
             }
         }
     }
@@ -111,11 +105,37 @@ fun ToolsScreen(vm: AppViewModel, onBack: () -> Unit) {
     val monitored = subs.count { s -> dishes.any { it.user == s.username } }
 
     Column(Modifier.fillMaxSize()) {
-        Bar("Tools", onBack = onBack)
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            SectionCard("Language") {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (language == Lang.AR) {
+                        Button(onClick = { vm.setLanguage(Lang.AR) }, modifier = Modifier.weight(1f)) { Text("العربية") }
+                        OutlinedButton(onClick = { vm.setLanguage(Lang.EN) }, modifier = Modifier.weight(1f)) { Text("English") }
+                    } else {
+                        OutlinedButton(onClick = { vm.setLanguage(Lang.AR) }, modifier = Modifier.weight(1f)) { Text("العربية") }
+                        Button(onClick = { vm.setLanguage(Lang.EN) }, modifier = Modifier.weight(1f)) { Text("English") }
+                    }
+                }
+            }
+
+            MenuItem("Router connection", "Address, port, username and password. Switch between routers", onRouter)
+            MenuItem("Speeds", "PPP profiles: add, edit or remove packages", onSpeeds)
+
+            SectionCard("WAN port (dashboard graph)") {
+                val autoLabel = tr("Automatic (default route)")
+                PickerField(
+                    label = tr("WAN port"),
+                    value = if (wan.isBlank()) autoLabel else wan,
+                    options = listOf("") + ports.map { it.name },
+                    optionLabel = { if (it.isBlank()) autoLabel else it },
+                    onPick = { wan = it; vm.setWanPort(it) }
+                )
+                Text("The dashboard graph shows the traffic of this port.", color = Ui.Muted, fontSize = 12.sp)
+            }
+
             SectionCard("Background alerts") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -135,7 +155,7 @@ fun ToolsScreen(vm: AppViewModel, onBack: () -> Unit) {
                     })
                 }
                 OutlinedButton(onClick = { pickInterval = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Check every " + if (interval >= 60) "${interval / 60} min" else "$interval s")
+                    Text(tr("Check every") + " " + if (interval >= 60) tr("%s min", interval / 60) else tr("%s s", interval))
                 }
                 Text(
                     "A small notification stays visible while this is on, so Android keeps the app running. " +
@@ -146,7 +166,7 @@ fun ToolsScreen(vm: AppViewModel, onBack: () -> Unit) {
             }
 
             SectionCard("Dish monitoring") {
-                Text("$monitored of $withDish subscribers with a dish IP are watched by the router (Netwatch).", fontSize = 14.sp)
+                Text(tr("%s of %s subscribers with a dish IP are watched by the router (Netwatch).", monitored, withDish), fontSize = 14.sp)
                 OutlinedButton(onClick = { vm.syncAllDishes() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
                     Text("Sync dish monitoring")
                 }
@@ -189,7 +209,7 @@ fun ToolsScreen(vm: AppViewModel, onBack: () -> Unit) {
         ChoiceDialog(
             title = "Check every",
             options = listOf(30, 60, 120, 300),
-            optionLabel = { if (it >= 60) "${it / 60} min" else "$it seconds" },
+            optionLabel = { if (it >= 60) tr("%s min", it / 60) else tr("%s seconds", it) },
             onPick = {
                 interval = it
                 prefs.intervalSec = it
@@ -201,12 +221,12 @@ fun ToolsScreen(vm: AppViewModel, onBack: () -> Unit) {
     pending?.let { (rows, errors) ->
         AlertDialog(
             onDismissRequest = { pending = null },
-            title = { Text("Import ${rows.size} subscribers?") },
+            title = { Text(tr("Import %s subscribers?", rows.size)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Existing usernames are skipped. They are created enabled, on the profile named in the file.")
                     if (errors.isNotEmpty()) {
-                        Text("${errors.size} lines will be skipped:", color = Ui.Warn, fontWeight = FontWeight.SemiBold)
+                        Text(tr("%s lines will be skipped:", errors.size), color = Ui.Warn, fontWeight = FontWeight.SemiBold)
                         errors.take(5).forEach { Text(it, fontSize = 12.sp, color = Ui.Muted) }
                     }
                 }

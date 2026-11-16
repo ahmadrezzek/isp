@@ -30,9 +30,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import com.ispmanager.app.data.tr
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,7 +93,7 @@ fun SectorsScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> Unit)
                 item {
                     val down = sectors.count { it.isDown }
                     Text(
-                        "${sectors.size} sectors · ${sectors.size - down} up · $down down",
+                        tr("%s sectors · %s up · %s down", sectors.size, sectors.size - down, down),
                         color = Ui.Muted,
                         fontSize = 13.sp
                     )
@@ -114,7 +114,7 @@ fun SectorsScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> Unit)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        "Sector ${s.num}" + if (s.name.isNotBlank() && s.name != "-") " · ${s.name}" else "",
+                                        sectorTitle(s.num, s.name),
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 16.sp
                                     )
@@ -127,9 +127,9 @@ fun SectorsScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> Unit)
                                 StatusDot(statusText, statusColor)
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${members.size} / ${s.max} receivers", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                Text(tr("%s / %s receivers", members.size, s.max), fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                                 Text(
-                                    "$online online" + if (members.size >= s.max) " · full" else if (s.max > 0 && members.size.toFloat() / s.max >= 0.9f) " · almost full" else "",
+                                    tr("%s online", online) + if (members.size >= s.max) " · " + tr("full") else if (s.max > 0 && members.size.toFloat() / s.max >= 0.9f) " · " + tr("almost full") else "",
                                     color = if (members.size >= s.max) Ui.Bad else Ui.Muted,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -151,7 +151,7 @@ fun SectorsScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> Unit)
                 if (noSector > 0 && sectors.isNotEmpty()) {
                     item {
                         Text(
-                            "$noSector subscribers are not linked to any sector.",
+                            tr("%s subscribers are not linked to any sector.", noSector),
                             color = Ui.Warn,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(top = 4.dp)
@@ -175,8 +175,7 @@ fun SectorDetailScreen(
     id: String,
     onBack: () -> Unit,
     onEdit: () -> Unit,
-    onOpenSub: (String) -> Unit,
-    onAddSub: (Int) -> Unit
+    onOpenSub: (String) -> Unit
 ) {
     val sectors by vm.sectors.collectAsStateWithLifecycle()
     val subs by vm.subscribers.collectAsStateWithLifecycle()
@@ -185,7 +184,7 @@ fun SectorDetailScreen(
 
     Column(Modifier.fillMaxSize()) {
         Bar(
-            title = if (s != null) "Sector ${s.num}" else "Sector",
+            title = if (s != null) tr("Sector %s", s.num) else tr("Sector"),
             onBack = onBack,
             actions = { TextButton(onClick = onEdit, enabled = s != null) { Text("Edit") } }
         )
@@ -203,12 +202,12 @@ fun SectorDetailScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        s.name.takeIf { it.isNotBlank() && it != "-" } ?: "Sector ${s.num}",
+                        s.name.takeIf { it.isNotBlank() && it != "-" } ?: tr("Sector %s", s.num),
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        listOf(s.host, s.band, s.azimuth?.let { "azimuth $it°" }.orEmpty())
+                        listOf(s.host, s.band, s.azimuth?.let { tr("azimuth %s°", it) }.orEmpty())
                             .filter { it.isNotBlank() }.joinToString(" · "),
                         color = Ui.Muted,
                         fontSize = 13.sp
@@ -222,7 +221,7 @@ fun SectorDetailScreen(
                     Column(Modifier.padding(14.dp)) {
                         Text("Not replying to ping", fontWeight = FontWeight.Bold, color = Ui.Bad)
                         Text(
-                            "${members.size} subscribers on this sector are affected.",
+                            tr("%s subscribers on this sector are affected.", members.size),
                             fontSize = 13.sp
                         )
                     }
@@ -245,7 +244,7 @@ fun SectorDetailScreen(
                     fontSize = 14.sp,
                     modifier = Modifier.weight(1f)
                 )
-                Text("${members.count { it.online }} online of ${members.size}", color = Ui.Muted, fontSize = 12.sp)
+                Text(tr("%s online of %s", members.count { it.online }, members.size), color = Ui.Muted, fontSize = 12.sp)
             }
             if (members.isEmpty()) Text("No subscribers are linked to this sector yet.", color = Ui.Muted)
             members.forEach { m ->
@@ -276,9 +275,11 @@ fun SectorDetailScreen(
                 }
             }
 
-            Button(onClick = { onAddSub(s.num) }, modifier = Modifier.fillMaxWidth()) {
-                Text("Add subscriber to Sector ${s.num}")
-            }
+            Text(
+                "Subscribers are added from the Clients tab. Pick this sector in the subscriber form.",
+                color = Ui.Muted,
+                fontSize = 12.sp
+            )
             OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.fillMaxWidth()) {
                 Text("Delete sector", color = Ui.Bad)
             }
@@ -287,11 +288,11 @@ fun SectorDetailScreen(
         if (confirmDelete) {
             AlertDialog(
                 onDismissRequest = { confirmDelete = false },
-                title = { Text("Delete Sector ${s.num}?") },
+                title = { Text(tr("Delete Sector %s?", s.num)) },
                 text = {
                     Text(
                         if (members.isEmpty()) "The Netwatch entry is removed from the router."
-                        else "${members.size} subscribers still point to this sector. They stay in the router, but will show no sector."
+                        else tr("%s subscribers still point to this sector. They stay in the router, but will show no sector.", members.size)
                     )
                 },
                 confirmButton = {
@@ -344,7 +345,7 @@ fun SectorFormScreen(vm: AppViewModel, id: String?, onBack: () -> Unit, onSaved:
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             SectionCard("Sector") {
-                field(num, { num = it }, "Sector number", KeyboardType.Number, "Shown as Sector $num across the app.")
+                field(num, { num = it }, "Sector number", KeyboardType.Number, tr("Shown as Sector %s across the app.", num))
                 field(name, { name = it }, "AP name", hint = "A short name you recognize.")
                 field(location, { location = it }, "Tower or location")
             }
@@ -366,7 +367,7 @@ fun SectorFormScreen(vm: AppViewModel, id: String?, onBack: () -> Unit, onSaved:
                     val n = num.trim().toIntOrNull()
                     error = when {
                         n == null || n < 1 -> "Enter a sector number."
-                        sectors.any { it.num == n && it.id != existing?.id } -> "Sector $n already exists."
+                        sectors.any { it.num == n && it.id != existing?.id } -> tr("Sector %s already exists.", n)
                         host.isBlank() -> "Enter the AP IP address."
                         else -> null
                     }

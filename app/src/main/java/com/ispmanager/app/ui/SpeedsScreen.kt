@@ -20,9 +20,9 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import com.ispmanager.app.data.tr
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,17 +64,17 @@ fun SpeedsScreen(vm: AppViewModel, onBack: (() -> Unit)? = null) {
                             Column(Modifier.weight(1f)) {
                                 Text(p.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                                 Text(
-                                    "Rate limit: ${p.rateLimit.ifBlank { "unlimited" }}",
+                                    tr("Rate limit: %s", p.rateLimit.ifBlank { tr("unlimited") }),
                                     color = Ui.Muted,
                                     fontSize = 12.sp
                                 )
                             }
-                            Text("$users users", color = Ui.Muted, fontSize = 13.sp)
+                            Text(tr("%s users", users), color = Ui.Muted, fontSize = 13.sp)
                         }
                     }
                 }
                 if (profiles.isEmpty()) {
-                    item { Text("No profiles loaded. Add a router first, then pull to refresh from Clients.", color = Ui.Muted) }
+                    item { Text("No profiles loaded. Add a router first in Settings.", color = Ui.Muted) }
                 }
             }
         }
@@ -113,7 +113,7 @@ private fun ProfileDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (isNew) "New speed profile" else "Edit ${initial.name}") },
+        title = { Text(if (isNew) tr("New speed profile") else tr("Edit %s", initial.name)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
@@ -126,7 +126,7 @@ private fun ProfileDialog(
                 OutlinedTextField(local, { local = it }, label = { Text("Local address (optional)") }, singleLine = true)
                 OutlinedTextField(remote, { remote = it }, label = { Text("Remote address or pool (optional)") }, singleLine = true)
                 if (!isNew && usersOnProfile > 0) {
-                    Text("$usersOnProfile subscribers use this profile.", color = Ui.Warn, fontSize = 12.sp)
+                    Text(tr("%s subscribers use this profile.", usersOnProfile), color = Ui.Warn, fontSize = 12.sp)
                 }
             }
         },
