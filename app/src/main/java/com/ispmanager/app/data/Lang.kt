@@ -43,4 +43,36 @@ class AppPrefs(context: android.content.Context) {
     var wanPort: String
         get() = prefs.getString("wan", "") ?: ""
         set(v) = prefs.edit().putString("wan", v).apply()
+
+    /** 0 = follow the phone, 1 = light, 2 = dark. */
+    var theme: Int
+        get() = prefs.getInt("theme", 0)
+        set(v) = prefs.edit().putInt("theme", v).apply()
+
+    /** Text size: 0 = small, 1 = normal, 2 = large. */
+    var fontSize: Int
+        get() = prefs.getInt("font", 1)
+        set(v) = prefs.edit().putInt("font", v).apply()
+
+    var lockEnabled: Boolean
+        get() = prefs.getBoolean("lock", false)
+        set(v) = prefs.edit().putBoolean("lock", v).apply()
+
+    var autoBackup: Boolean
+        get() = prefs.getBoolean("auto_backup", false)
+        set(v) = prefs.edit().putBoolean("auto_backup", v).apply()
+
+    var lastBackup: Long
+        get() = prefs.getLong("last_backup", 0L)
+        set(v) = prefs.edit().putLong("last_backup", v).apply()
+
+    /** Days after the payment day before a subscriber appears in the "to cut off" list. */
+    var cutoffDays: Int
+        get() = prefs.getInt("cutoff", 5)
+        set(v) = prefs.edit().putInt("cutoff", v).apply()
+
+    /** Reminder text with {name}, {amount} and {day}. Empty means the built-in text. */
+    var reminder: String
+        get() = prefs.getString("reminder", "") ?: ""
+        set(v) = prefs.edit().putString("reminder", v).apply()
 }

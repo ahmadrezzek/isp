@@ -65,6 +65,9 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
     val s = subs.firstOrNull { it.id == id }
 
     var confirmDelete by remember { mutableStateOf(false) }
+    var extendDialog by remember { mutableStateOf(false) }
+    var qualityTick by remember { mutableStateOf(0) }
+    var testing by remember { mutableStateOf(false) }
     var pingText by remember { mutableStateOf<String?>(null) }
     var pinging by remember { mutableStateOf(false) }
     var dishPingText by remember { mutableStateOf<String?>(null) }
@@ -150,7 +153,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Live traffic", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
                         Text("↓ " + formatBps(last?.first ?: 0L), color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Text("   ↑ " + formatBps(last?.second ?: 0L), color = Color(0xFFB45309), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text("   ↑ " + formatBps(last?.second ?: 0L), color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                     Sparkline(
                         down = traffic.map { it.first }, up = traffic.map { it.second },
@@ -244,6 +247,79 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 ) { Text("Open dish") }
             }
 
+            SectionCard("Data usage") {
+                if (!vm.hasUsage()) {
+                    Text("Usage is collected by the background service. Turn on background alerts in Settings and check again later.", color = Ui.Muted, fontSize = 12.sp)
+                } else {
+                    val days = remember(s.username, traffic.size / 10) { vm.usageDays(s.username, 14) }
+                    val month = remember(s.username) { vm.monthUsage()[s.username] }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("This month", color = Ui.Muted, fontSize = 13.sp)
+                        Text(
+                            "↓ " + formatBytes(month?.first ?: 0L) + "   ↑ " + formatBytes(month?.second ?: 0L),
+                            fontWeight = FontWeight.Bold, fontSize = 13.sp
+                        )
+                    }
+                    UsageBars(days, Modifier.fillMaxWidth().height(70.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Last 14 days", color = Ui.Muted, fontSize = 11.sp)
+                        Text("Download", color = Ui.Primary, fontSize = 11.sp)
+                        Text("Upload", color = Ui.Orange, fontSize = 11.sp)
+                    }
+                }
+            }
+
+            SectionCard("Connection quality") {
+                val acct = remember(s.username, qualityTick) { vm.quality(s.username + ":acct") }
+                val dishQ = remember(s.username, qualityTick) { vm.quality(s.username + ":dish") }
+                @Composable
+                fun line(title: String, list: List<com.ispmanager.app.data.QualitySample>) {
+                    val last = list.lastOrNull()
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(title, color = Ui.Muted, fontSize = 13.sp)
+                        Text(
+                            if (last == null) "-" else (last.avgMs?.let { String.format(java.util.Locale.US, "%.1f ms", it) } ?: tr("no reply")) + " · " + tr("%s%% loss", last.lossPercent),
+                            fontWeight = FontWeight.SemiBold, fontSize = 13.sp
+                        )
+                    }
+                    if (list.size >= 2) {
+                        Sparkline(
+                            down = list.map { ((it.avgMs ?: 0.0) * 1_000_000).toLong() }, up = emptyList(),
+                            modifier = Modifier.fillMaxWidth().height(36.dp)
+                        )
+                    }
+                }
+                line(tr("Account"), acct)
+                if (s.info.dishIp.isNotBlank()) line(tr("Dish"), dishQ)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        enabled = s.online && !testing,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            testing = true
+                            vm.runQuality(s.username + ":acct", s.address) { err ->
+                                testing = false
+                                qualityTick++
+                                if (err.isNotBlank()) vm.message.value = err
+                            }
+                        }
+                    ) { Text(if (testing) "Testing..." else "Test account") }
+                    OutlinedButton(
+                        enabled = s.info.dishIp.isNotBlank() && !testing,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            testing = true
+                            vm.runQuality(s.username + ":dish", s.info.dishIp) { err ->
+                                testing = false
+                                qualityTick++
+                                if (err.isNotBlank()) vm.message.value = err
+                            }
+                        }
+                    ) { Text(if (testing) "Testing..." else "Test dish") }
+                }
+                Text("Each test sends 10 pings from the router. Results are kept to show the trend.", color = Ui.Muted, fontSize = 11.sp)
+            }
+
             SectionCard("Speed") {
                 PickerField(
                     label = "PPP profile",
@@ -302,6 +378,8 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                     }
                 }
                 Text("Tap a month to switch it between paid and unpaid.", color = Ui.Muted, fontSize = 12.sp)
+                s.info.until?.let { KeyValue("Extended until", it.toString()) }
+                OutlinedButton(onClick = { extendDialog = true }, modifier = Modifier.fillMaxWidth()) { Text("Extend payment deadline") }
             }
 
             SectionCard("Stored in the router comment") {
@@ -332,6 +410,16 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Ui.Bad),
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Delete subscriber") }
+        }
+
+        if (extendDialog) {
+            ChoiceDialog(
+                title = tr("Extend payment deadline"),
+                options = listOf(3, 7, 14, 30, 0),
+                optionLabel = { if (it == 0) tr("Remove the extension") else tr("%s days from today", it) },
+                onPick = { vm.extend(s, if (it == 0) null else it) },
+                onDismiss = { extendDialog = false }
+            )
         }
 
         if (confirmDelete) {

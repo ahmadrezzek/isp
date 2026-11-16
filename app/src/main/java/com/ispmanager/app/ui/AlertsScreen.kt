@@ -34,12 +34,14 @@ import com.ispmanager.app.data.eventTitle
 import com.ispmanager.app.data.MonitorPrefs
 
 @Composable
-fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (String) -> Unit, onOpenTools: () -> Unit) {
+fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (String) -> Unit, onOpenTools: () -> Unit, embedded: Boolean = false) {
     val sectors by vm.sectors.collectAsStateWithLifecycle()
     val dishes by vm.dishes.collectAsStateWithLifecycle()
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val events by vm.events.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val security by vm.security.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(Unit) { vm.loadSecurity() }
     val alertsOn = MonitorPrefs(context).enabled
 
     val downSectors = sectors.filter { it.isDown }
@@ -56,7 +58,7 @@ fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (S
     val clear = downSectors.isEmpty() && lonelyDishes.isEmpty()
 
     Column(Modifier.fillMaxSize()) {
-        Bar("Alerts", actions = {
+        if (!embedded) Bar("Alerts", actions = {
             IconButton(onClick = { vm.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
         })
         Column(
@@ -105,11 +107,11 @@ fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (S
                 lonelyDishes.forEach { d ->
                     val sub = subsByUser[d.user]
                     Surface(
-                        color = Color.White,
+                        color = Ui.Card,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, Color(0xFFF3B7B2), RoundedCornerShape(14.dp))
+                            .border(1.dp, Ui.BadLine, RoundedCornerShape(14.dp))
                             .clickable { sub?.let { onOpenSub(it.id) } }
                     ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -133,6 +135,31 @@ fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (S
                 almostFull.forEach { s ->
                     val used = subs.count { it.info.sector == s.num }
                     Text(tr("Sector %s: %s / %s receivers", s.num, used, s.max), color = Ui.Warn, fontSize = 13.sp)
+                }
+            }
+
+            security?.let { sec ->
+                if (sec.pppFailures.isNotEmpty() || sec.routerFailures.isNotEmpty()) {
+                    SectionCard("Security") {
+                        if (sec.pppFailures.isNotEmpty()) {
+                            Text("Failed subscriber logins (router log)", color = Ui.Muted, fontSize = 12.sp)
+                            sec.pppFailures.take(5).forEach { (u, n) ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(u, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    Pill(tr("%s times", n), Ui.Warn, Ui.WarnBg)
+                                }
+                            }
+                        }
+                        if (sec.routerFailures.isNotEmpty()) {
+                            Text("Failed logins to the router itself", color = Ui.Bad, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            sec.routerFailures.take(5).forEach { (u, n) ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(u, fontSize = 13.sp)
+                                    Pill(tr("%s times", n), Ui.Bad, Ui.BadBg)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

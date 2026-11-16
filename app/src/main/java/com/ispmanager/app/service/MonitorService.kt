@@ -27,6 +27,10 @@ import com.ispmanager.app.data.Monitor
 import com.ispmanager.app.data.MonitorPrefs
 import com.ispmanager.app.data.RouterApi
 import com.ispmanager.app.data.Snapshot
+import com.ispmanager.app.data.UsageStore
+import com.ispmanager.app.data.WidgetState
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,6 +80,8 @@ class MonitorService : Service() {
         var prevConnId: String? = null
         var failures = 0
         var unreachableSent = false
+        val usage = UsageStore(this)
+        var prevCounters: Map<String, Pair<Long, Long>>? = null
 
         while (scope.isActive) {
             val store = ConnectionStore(this)
@@ -85,6 +91,7 @@ class MonitorService : Service() {
             } else {
                 if (conn.id != prevConnId) {
                     prev = null
+                    prevCounters = null
                     prevConnId = conn.id
                 }
                 try {
@@ -93,6 +100,12 @@ class MonitorService : Service() {
                     log.add(events)
                     events.filter { it.kind in NOTIFY_KINDS }.forEach { notifyEvent(it) }
                     prev = snap
+                    val api = RouterApi(conn)
+                    val total = snap.subs.size
+                    WidgetState(this).save(snap.activeNames.distinct().size, total, snap.sectors.count { it.isDown })
+                    StatusWidget.refresh(this)
+                    prevCounters = sampleUsage(api, usage, prevCounters)
+                    maybeBackup(api)
                     if (unreachableSent) {
                         log.add(listOf(AlertEvent(System.currentTimeMillis(), "router_up", listOf(conn.host))))
                     }
@@ -114,6 +127,46 @@ class MonitorService : Service() {
                 }
             }
             delay(prefs.intervalSec.coerceAtLeast(15) * 1000L)
+        }
+    }
+
+    /** Adds the bytes each subscriber moved since the previous check to today's usage. */
+    private suspend fun sampleUsage(
+        api: RouterApi, usage: UsageStore, before: Map<String, Pair<Long, Long>>?
+    ): Map<String, Pair<Long, Long>>? {
+        return try {
+            val now = api.pppCounters()
+            if (before != null) {
+                val deltas = mutableMapOf<String, Pair<Long, Long>>()
+                for ((u, c) in now) {
+                    val p = before[u]
+                    // A counter that went down means a new session started: count it from zero.
+                    val d = if (p == null || c.first < p.first) c.first else c.first - p.first
+                    val up = if (p == null || c.second < p.second) c.second else c.second - p.second
+                    if (d > 0 || up > 0) deltas[u] = d to up
+                }
+                usage.add(deltas)
+            }
+            now
+        } catch (e: Exception) {
+            before
+        }
+    }
+
+    /** Once a day, when the user turned it on: save a backup on the router and keep the last 7. */
+    private suspend fun maybeBackup(api: RouterApi) {
+        val prefs = AppPrefs(this)
+        if (!prefs.autoBackup) return
+        if (System.currentTimeMillis() - prefs.lastBackup < 23 * 3600_000L) return
+        try {
+            api.createBackup("isp-auto-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm")))
+            prefs.lastBackup = System.currentTimeMillis()
+            val autos = api.listBackupFiles().filter { it.name.startsWith("isp-auto-") }
+                .sortedByDescending { it.name }
+            // Each backup is two files (.backup and .rsc), so 14 files = 7 days.
+            autos.drop(14).forEach { try { api.deleteFile(it.id) } catch (e: Exception) { /* keep going */ } }
+        } catch (e: Exception) {
+            // Try again at the next check.
         }
     }
 

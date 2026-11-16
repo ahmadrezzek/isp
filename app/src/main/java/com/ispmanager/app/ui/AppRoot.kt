@@ -1,23 +1,29 @@
 package com.ispmanager.app.ui
 
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
-import androidx.compose.material.icons.filled.SettingsEthernet
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -26,85 +32,145 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ispmanager.app.data.Lang
+import com.ispmanager.app.data.tr
 
 sealed interface Screen {
     data object Home : Screen
     data object List : Screen
+    data object Network : Screen
+    data object Billing : Screen
+    data object Settings : Screen
     data class Detail(val id: String) : Screen
     data class Form(val id: String?) : Screen
-    data object Sectors : Screen
     data class SectorDetail(val id: String) : Screen
     data class SectorForm(val id: String?) : Screen
-    data object Alerts : Screen
-    data object Payments : Screen
-    data object Ports : Screen
-    data object Settings : Screen
     data object Speeds : Screen
     data object RouterSettings : Screen
+    data object Activity : Screen
+    data object ApiGuide : Screen
 }
 
 @Composable
 fun AppRoot(vm: AppViewModel = viewModel()) {
     val connections by vm.connections.collectAsStateWithLifecycle()
-    val message by vm.message.collectAsStateWithLifecycle()
     val language by vm.language.collectAsStateWithLifecycle()
+    val themeSetting by vm.theme.collectAsStateWithLifecycle()
+    val fontSetting by vm.fontSize.collectAsStateWithLifecycle()
+    val lockEnabled by vm.lockEnabled.collectAsStateWithLifecycle()
     var screen by remember {
         mutableStateOf<Screen>(if (connections.isEmpty()) Screen.RouterSettings else Screen.Home)
     }
-    val snackbar = remember { SnackbarHostState() }
+    var netTab by remember { mutableStateOf(0) }
+    var locked by remember { mutableStateOf(lockEnabled) }
 
-    LaunchedEffect(message) {
-        message?.let {
-            snackbar.showSnackbar(it)
-            vm.message.value = null
+    // Lock again when the app was in the background for a while.
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner, lockEnabled) {
+        var stoppedAt = 0L
+        val obs = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_STOP) stoppedAt = System.currentTimeMillis()
+            if (e == Lifecycle.Event.ON_START && lockEnabled && stoppedAt > 0 &&
+                System.currentTimeMillis() - stoppedAt > 30_000
+            ) locked = true
         }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    // Hide the app in the recent-apps list while the lock is on.
+    val context = LocalContext.current
+    DisposableEffect(lockEnabled) {
+        val window = (context as? android.app.Activity)?.window
+        if (lockEnabled) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { }
     }
 
+    val dark = when (themeSetting) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
+    val factor = when (fontSetting) { 0 -> 0.9f; 2 -> 1.15f; else -> 1f }
     val direction = if (language == Lang.AR) LayoutDirection.Rtl else LayoutDirection.Ltr
-    CompositionLocalProvider(LocalLang provides language, LocalLayoutDirection provides direction) {
-        // Re-create the screens when the language changes so every text is read again.
-        key(language) { Content(vm, screen, { screen = it }, snackbar) }
+    val base = LocalDensity.current
+
+    CompositionLocalProvider(
+        LocalLang provides language,
+        LocalLayoutDirection provides direction,
+        LocalDensity provides Density(base.density, base.fontScale * factor)
+    ) {
+        // Re-create the screens when language or theme change so every text and color is read again.
+        key(language, dark, fontSetting) {
+            IspTheme(dark) {
+                if (locked && lockEnabled) {
+                    LockScreen(onUnlocked = { locked = false })
+                } else {
+                    Content(vm, screen, { screen = it }, netTab, { netTab = it })
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, snackbar: SnackbarHostState) {
-    val isTab = screen is Screen.Home || screen is Screen.List || screen is Screen.Sectors ||
-        screen is Screen.Ports || screen is Screen.Alerts || screen is Screen.Payments
+private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netTab: Int, setNetTab: (Int) -> Unit) {
+    val snackbar = remember { SnackbarHostState() }
+    val message by vm.message.collectAsStateWithLifecycle()
+    val sectors by vm.sectors.collectAsStateWithLifecycle()
+    val dishes by vm.dishes.collectAsStateWithLifecycle()
+
+    LaunchedEffect(message) {
+        message?.let {
+            val canUndo = vm.undo.value != null
+            vm.message.value = null
+            val result = snackbar.showSnackbar(
+                it,
+                actionLabel = if (canUndo) tr("Undo") else null,
+                duration = if (canUndo) SnackbarDuration.Long else SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) vm.undoLast() else vm.dismissUndo()
+        }
+    }
+
+    val isTab = screen is Screen.Home || screen is Screen.List || screen is Screen.Network ||
+        screen is Screen.Billing || screen is Screen.Settings
+    val incidents = sectors.count { it.isDown } + dishes.count { it.isDown }
 
     BackHandler(enabled = screen !is Screen.Home) {
         go(
             when (val s = screen) {
                 is Screen.Form -> if (s.id != null) Screen.Detail(s.id) else Screen.List
-                is Screen.SectorForm -> if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors
-                is Screen.SectorDetail -> Screen.Sectors
+                is Screen.SectorForm -> if (s.id != null) Screen.SectorDetail(s.id) else Screen.Network
+                is Screen.SectorDetail -> Screen.Network
                 is Screen.Detail -> Screen.List
-                Screen.Speeds, Screen.RouterSettings -> Screen.Settings
+                Screen.Speeds, Screen.RouterSettings, Screen.Activity, Screen.ApiGuide -> Screen.Settings
                 else -> Screen.Home
             }
         )
     }
 
     Scaffold(
+        containerColor = Ui.Page,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             if (isTab) {
-                NavigationBar {
+                NavigationBar(containerColor = Ui.Card) {
                     TabItem(screen is Screen.Home, Icons.Filled.Home, "Home") { go(Screen.Home) }
                     TabItem(screen is Screen.List, Icons.Filled.People, "Clients") { go(Screen.List) }
-                    TabItem(screen is Screen.Sectors, Icons.Filled.Wifi, "Sectors") { go(Screen.Sectors) }
-                    TabItem(screen is Screen.Ports, Icons.Filled.SettingsEthernet, "Ports") { go(Screen.Ports) }
-                    TabItem(screen is Screen.Alerts, Icons.Filled.Notifications, "Alerts") {
+                    TabItem(screen is Screen.Network, Icons.Filled.Wifi, "Network", incidents) {
                         vm.refreshEvents()
-                        go(Screen.Alerts)
+                        go(Screen.Network)
                     }
-                    TabItem(screen is Screen.Payments, Icons.Filled.AttachMoney, "Payments") { go(Screen.Payments) }
+                    TabItem(screen is Screen.Billing, Icons.Filled.AttachMoney, "Billing") { go(Screen.Billing) }
+                    TabItem(screen is Screen.Settings, Icons.Filled.Settings, "Settings") { go(Screen.Settings) }
                 }
             }
         }
@@ -117,7 +183,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, snac
                     onOpenSub = { go(Screen.Detail(it)) },
                     onOpenSector = { go(Screen.SectorDetail(it)) },
                     onAdd = { go(Screen.Form(null)) },
-                    onOpenAlerts = { go(Screen.Alerts) },
+                    onOpenAlerts = { setNetTab(2); go(Screen.Network) },
                     onOpenSettings = { go(Screen.Settings) }
                 )
                 Screen.List -> SubscribersScreen(
@@ -125,6 +191,24 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, snac
                     onOpen = { go(Screen.Detail(it)) },
                     onAdd = { go(Screen.Form(null)) }
                 )
+                Screen.Network -> NetworkScreen(
+                    vm, netTab, setNetTab, incidents,
+                    onOpenSector = { go(Screen.SectorDetail(it)) },
+                    onOpenSub = { go(Screen.Detail(it)) },
+                    onAddSector = { go(Screen.SectorForm(null)) },
+                    onOpenSettings = { go(Screen.Settings) }
+                )
+                Screen.Billing -> PaymentsScreen(vm, onOpenSub = { go(Screen.Detail(it)) })
+                Screen.Settings -> androidx.compose.foundation.layout.Column {
+                    Bar("Settings")
+                    SettingsScreen(
+                        vm,
+                        onRouter = { go(Screen.RouterSettings) },
+                        onSpeeds = { go(Screen.Speeds) },
+                        onActivity = { go(Screen.Activity) },
+                        onApiGuide = { go(Screen.ApiGuide) }
+                    )
+                }
                 is Screen.Detail -> DetailScreen(
                     vm, s.id,
                     onBack = { go(Screen.List) },
@@ -136,47 +220,27 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, snac
                     onSaved = { go(if (s.id != null) Screen.Detail(s.id) else Screen.List) },
                     presetSector = null
                 )
-                Screen.Sectors -> SectorsScreen(
-                    vm,
-                    onOpen = { go(Screen.SectorDetail(it)) },
-                    onAdd = { go(Screen.SectorForm(null)) }
-                )
                 is Screen.SectorDetail -> SectorDetailScreen(
                     vm, s.id,
-                    onBack = { go(Screen.Sectors) },
+                    onBack = { go(Screen.Network) },
                     onEdit = { go(Screen.SectorForm(s.id)) },
                     onOpenSub = { go(Screen.Detail(it)) }
                 )
                 is Screen.SectorForm -> SectorFormScreen(
                     vm, s.id,
-                    onBack = { go(if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors) },
-                    onSaved = { go(if (s.id != null) Screen.SectorDetail(s.id) else Screen.Sectors) }
+                    onBack = { go(if (s.id != null) Screen.SectorDetail(s.id) else Screen.Network) },
+                    onSaved = { go(if (s.id != null) Screen.SectorDetail(s.id) else Screen.Network) }
                 )
-                Screen.Alerts -> AlertsScreen(
-                    vm,
-                    onOpenSector = { go(Screen.SectorDetail(it)) },
-                    onOpenSub = { go(Screen.Detail(it)) },
-                    onOpenTools = { go(Screen.Settings) }
-                )
-                Screen.Payments -> PaymentsScreen(vm, onOpenSub = { go(Screen.Detail(it)) })
-                Screen.Ports -> PortsScreen(vm)
-                Screen.Settings -> Column2(vm, go)
                 Screen.Speeds -> SpeedsScreen(vm, onBack = { go(Screen.Settings) })
                 Screen.RouterSettings -> RouterScreen(
                     vm,
                     onConnected = { go(Screen.Home) },
                     onBack = { go(Screen.Settings) }
                 )
+                Screen.Activity -> ActivityScreen(vm, onBack = { go(Screen.Settings) })
+                Screen.ApiGuide -> ApiGuideScreen(onBack = { go(Screen.Settings) })
             }
         }
-    }
-}
-
-@Composable
-private fun Column2(vm: AppViewModel, go: (Screen) -> Unit) {
-    androidx.compose.foundation.layout.Column {
-        Bar("Settings", onBack = { go(Screen.Home) })
-        SettingsScreen(vm, onRouter = { go(Screen.RouterSettings) }, onSpeeds = { go(Screen.Speeds) })
     }
 }
 
@@ -185,12 +249,16 @@ private fun androidx.compose.foundation.layout.RowScope.TabItem(
     selected: Boolean,
     icon: ImageVector,
     label: String,
+    badge: Int = 0,
     onClick: () -> Unit
 ) {
     NavigationBarItem(
         selected = selected,
         onClick = onClick,
-        icon = { Icon(icon, contentDescription = null) },
-        label = { Text(label, fontSize = 10.sp, maxLines = 1) }
+        icon = {
+            if (badge > 0) BadgedBox(badge = { Badge { androidx.compose.material3.Text(badge.toString()) } }) { Icon(icon, contentDescription = null) }
+            else Icon(icon, contentDescription = null)
+        },
+        label = { Text(label, fontSize = 11.sp, maxLines = 1) }
     )
 }

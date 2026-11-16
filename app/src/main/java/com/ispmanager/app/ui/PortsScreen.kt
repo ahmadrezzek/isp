@@ -32,7 +32,7 @@ import com.ispmanager.app.data.formatBps
 import kotlinx.coroutines.delay
 
 @Composable
-fun PortsScreen(vm: AppViewModel) {
+fun PortsScreen(vm: AppViewModel, embedded: Boolean = false) {
     val ports by vm.ports.collectAsStateWithLifecycle()
     val history by vm.portHistory.collectAsStateWithLifecycle()
     val res by vm.resource.collectAsStateWithLifecycle()
@@ -51,7 +51,7 @@ fun PortsScreen(vm: AppViewModel) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Bar("Ports")
+        if (!embedded) Bar("Ports")
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -104,11 +104,11 @@ private fun PortCard(p: Port, samples: List<Pair<Long, Long>>) {
         else -> Triple(tr("UP"), Ui.Good, Ui.GoodBg)
     }
     Surface(
-        color = Color.White,
+        color = Ui.Card,
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, if (slow) Color(0xFFF0B866) else Ui.Line, RoundedCornerShape(14.dp))
+            .border(1.dp, if (slow) Ui.WarnLine else Ui.Line, RoundedCornerShape(14.dp))
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -126,7 +126,7 @@ private fun PortCard(p: Port, samples: List<Pair<Long, Long>>) {
             if (p.running && !p.disabled) {
                 Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     Text("↓ ${formatBps(p.rxBps)}", color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Text("↑ ${formatBps(p.txBps)}", color = Color(0xFFB45309), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("↑ ${formatBps(p.txBps)}", color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     p.fullDuplex?.let {
                         Text(if (it) "Full duplex" else "Half duplex", color = if (it) Ui.Muted else Ui.Bad, fontSize = 12.sp)
                     }

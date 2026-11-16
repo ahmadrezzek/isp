@@ -381,10 +381,59 @@ class RouterApi(private val conn: RouterConn) {
             RouterFile(
                 it.optString("name"),
                 it.optString("size").toLongOrNull() ?: 0L,
-                it.optString("creation-time")
+                it.optString("creation-time"),
+                it.optString(".id")
             )
         }
         .sortedByDescending { it.created }
+
+    suspend fun deleteFile(id: String) {
+        call("DELETE", "/file/" + enc(id))
+    }
+
+    // ---- Usage counters, logs ------------------------------------------------
+
+    /** PPPoE session byte counters: username -> (downloaded by subscriber, uploaded by subscriber). */
+    suspend fun pppCounters(): Map<String, Pair<Long, Long>> {
+        val out = mutableMapOf<String, Pair<Long, Long>>()
+        for (o in objects(call("GET", "/interface?.proplist=name,rx-byte,tx-byte"))) {
+            val name = o.optString("name")
+            if (!name.startsWith("<pppoe-") || !name.endsWith(">")) continue
+            val rx = o.optString("rx-byte").toLongOrNull() ?: 0L
+            val tx = o.optString("tx-byte").toLongOrNull() ?: 0L
+            // On the server side rx is what the subscriber uploads and tx what he downloads.
+            out[name.removePrefix("<pppoe-").removeSuffix(">")] = tx to rx
+        }
+        return out
+    }
+
+    /** Names in /ppp/active (one per session, so a repeated name means two sessions). */
+    suspend fun activeNames(): List<String> =
+        objects(call("GET", "/ppp/active?.proplist=name")).map { it.optString("name") }
+
+    /** Reads the router log and counts failed PPP logins and failed router logins. */
+    suspend fun securityInfo(): SecurityInfo {
+        val lines = objects(call("GET", "/log?.proplist=time,topics,message")).map { it.optString("message") }
+        val ppp = mutableMapOf<String, Int>()
+        val login = mutableMapOf<String, Int>()
+        val userRe = Regex("user\\s+(\\S+)\\s+authentication failed", RegexOption.IGNORE_CASE)
+        val ifaceRe = Regex("<pppoe-([^>]+)>.*authentication failed", RegexOption.IGNORE_CASE)
+        val loginRe = Regex("login failure for user\\s+(\\S+)\\s+from\\s+(\\S+)\\s+via\\s+(\\S+)", RegexOption.IGNORE_CASE)
+        for (m in lines) {
+            val l = loginRe.find(m)
+            if (l != null) {
+                val key = l.groupValues[1] + " · " + l.groupValues[2] + " · " + l.groupValues[3]
+                login[key] = (login[key] ?: 0) + 1
+                continue
+            }
+            val u = userRe.find(m)?.groupValues?.get(1) ?: ifaceRe.find(m)?.groupValues?.get(1) ?: continue
+            ppp[u] = (ppp[u] ?: 0) + 1
+        }
+        return SecurityInfo(
+            ppp.entries.sortedByDescending { it.value }.map { it.key to it.value },
+            login.entries.sortedByDescending { it.value }.map { it.key to it.value }
+        )
+    }
 
     // ---- PPP profiles ------------------------------------------------------
 

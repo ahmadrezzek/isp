@@ -30,6 +30,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.text.TextStyle
@@ -55,47 +57,158 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 object Ui {
-    val Primary = Color(0xFF0B5FFF)
-    val Good = Color(0xFF0E6B3F)
-    val GoodBg = Color(0xFFE2F4EA)
-    val Bad = Color(0xFFA3201A)
-    val BadBg = Color(0xFFFCE8E6)
-    val Warn = Color(0xFF8A4B00)
-    val WarnBg = Color(0xFFFFEFD6)
-    val Off = Color(0xFF4A5668)
-    val OffBg = Color(0xFFE8ECF1)
-    val Muted = Color(0xFF5B6B7F)
-    val Page = Color(0xFFF4F6F8)
-    val Line = Color(0xFFE3E8EF)
+    /** Set from the theme setting before the screens are composed. */
+    @Volatile var dark = false
+
+    val Primary get() = if (dark) Color(0xFF6FA0FF) else Color(0xFF0B5FFF)
+    val Good get() = if (dark) Color(0xFF5FD393) else Color(0xFF0E6B3F)
+    val GoodBg get() = if (dark) Color(0xFF123324) else Color(0xFFE2F4EA)
+    val Bad get() = if (dark) Color(0xFFFF8D86) else Color(0xFFA3201A)
+    val BadBg get() = if (dark) Color(0xFF3A1B1A) else Color(0xFFFCE8E6)
+    val Warn get() = if (dark) Color(0xFFFFB454) else Color(0xFF8A4B00)
+    val WarnBg get() = if (dark) Color(0xFF3A2A10) else Color(0xFFFFEFD6)
+    val Off get() = if (dark) Color(0xFFB4C0CF) else Color(0xFF4A5668)
+    val OffBg get() = if (dark) Color(0xFF243142) else Color(0xFFE8ECF1)
+    val Muted get() = if (dark) Color(0xFF9AA9BB) else Color(0xFF5B6B7F)
+    val Page get() = if (dark) Color(0xFF0D141D) else Color(0xFFF4F6F8)
+    val Card get() = if (dark) Color(0xFF16202D) else Color.White
+    val Line get() = if (dark) Color(0xFF2A3748) else Color(0xFFE3E8EF)
+    val Track get() = if (dark) Color(0xFF263444) else Ui.Track
+    val TrackBar get() = if (dark) Color(0xFF3B5A99) else Ui.TrackBar
+    val BadLine get() = if (dark) Color(0xFF7A3A37) else Ui.BadLine
+    val WarnLine get() = if (dark) Color(0xFF8A6A2E) else Ui.WarnLine
+    val Orange get() = if (dark) Color(0xFFFFA24D) else Ui.Orange
+    val Text get() = if (dark) Color(0xFFE8EEF5) else Color(0xFF0F1B2D)
 }
 
 @Composable
-fun IspTheme(content: @Composable () -> Unit) {
+fun IspTheme(dark: Boolean, content: @Composable () -> Unit) {
+    Ui.dark = dark
     MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Ui.Primary,
-            background = Ui.Page,
-            surface = Color.White
+        colorScheme = if (dark) darkColorScheme(
+            primary = Ui.Primary, background = Ui.Page, surface = Ui.Card,
+            onSurface = Ui.Text, onBackground = Ui.Text, onSurfaceVariant = Ui.Muted,
+            surfaceVariant = Ui.Track, outline = Ui.Line, outlineVariant = Ui.Line,
+            surfaceContainer = Ui.Card, surfaceContainerHigh = Ui.Card, onPrimary = Color(0xFF0D141D),
+            secondaryContainer = Color(0xFF263B63), onSecondaryContainer = Ui.Text
+        ) else lightColorScheme(
+            primary = Ui.Primary, background = Ui.Page, surface = Color.White,
+            onSurface = Ui.Text, onBackground = Ui.Text, surfaceContainer = Color.White,
+            surfaceContainerHigh = Color.White
         ),
         content = content
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Page header: optional back arrow, big bold title, optional subtitle and actions. */
 @Composable
-fun Bar(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
-    TopAppBar(
-        title = { Text(title, fontWeight = FontWeight.Bold) },
-        navigationIcon = {
-            if (onBack != null) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+fun Bar(
+    title: String,
+    onBack: (() -> Unit)? = null,
+    subtitle: String? = null,
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    Row(
+        Modifier.fillMaxWidth().background(Ui.Page).padding(start = if (onBack != null) 4.dp else 16.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (onBack != null) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            if (subtitle != null) Text(subtitle, fontSize = 12.sp, color = Ui.Muted)
+        }
+        actions()
+    }
+}
+
+/** Round avatar with the initials of a name; the ring shows the state. */
+@Composable
+fun Avatar(name: String, ring: Color, size: Dp = 42.dp) {
+    val initials = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.take(2)
+        .joinToString("") { it.first().uppercase() }.ifEmpty { "?" }
+    Box(
+        Modifier.size(size).border(2.dp, ring, CircleShape).padding(3.dp).background(Ui.OffBg, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        androidx.compose.material3.Text(initials, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Ui.Text)
+    }
+}
+
+/** Row of pill tabs used inside a section (for example Sectors | Ports | Alerts). */
+@Composable
+fun SegmentTabs(labels: List<String>, selected: Int, badges: Map<Int, Int> = emptyMap(), onSelect: (Int) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+            .background(Ui.Track, RoundedCornerShape(14.dp)).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        labels.forEachIndexed { i, label ->
+            val on = i == selected
+            Box(
+                Modifier.weight(1f)
+                    .background(if (on) Ui.Card else Color.Transparent, RoundedCornerShape(11.dp))
+                    .clickable { onSelect(i) }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(label, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, color = if (on) Ui.Text else Ui.Muted)
+                    val n = badges[i] ?: 0
+                    if (n > 0) Pill(n.toString(), Color.White, Ui.Bad)
                 }
             }
+        }
+    }
+}
+
+/** Small grey label above a group of settings. */
+@Composable
+fun GroupLabel(text: String) {
+    Text(text.uppercase(), color = Ui.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+}
+
+/** Asks before a risky action. */
+@Composable
+fun ConfirmDialog(title: String, text: String, confirm: String, danger: Boolean = false, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(onClick = { onDismiss(); onConfirm() }) { Text(confirm, color = if (danger) Ui.Bad else Ui.Primary) }
         },
-        actions = actions,
-        windowInsets = WindowInsets(0, 0, 0, 0)
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
+}
+
+/** Bars for the last days of usage: download (blue) with upload (orange) side by side. */
+@Composable
+fun UsageBars(days: List<Triple<java.time.LocalDate, Long, Long>>, modifier: Modifier = Modifier) {
+    val top = days.maxOfOrNull { maxOf(it.second, it.third) }?.coerceAtLeast(1L) ?: 1L
+    Canvas(modifier) {
+        val n = days.size.coerceAtLeast(1)
+        val slot = size.width / n
+        val bar = slot * 0.34f
+        days.forEachIndexed { i, d ->
+            val x = i * slot + slot * 0.12f
+            val h1 = (size.height - 4f) * (d.second.toFloat() / top)
+            val h2 = (size.height - 4f) * (d.third.toFloat() / top)
+            drawRect(Ui.Primary, Offset(x, size.height - h1.coerceAtLeast(2f)), androidx.compose.ui.geometry.Size(bar, h1.coerceAtLeast(2f)))
+            drawRect(Ui.Orange, Offset(x + bar + 2f, size.height - h2.coerceAtLeast(2f)), androidx.compose.ui.geometry.Size(bar, h2.coerceAtLeast(2f)))
+        }
+    }
+}
+
+fun formatBytes(b: Long): String = when {
+    b >= 1_000_000_000_000L -> String.format(java.util.Locale.US, "%.2f TB", b / 1e12)
+    b >= 1_000_000_000L -> String.format(java.util.Locale.US, "%.1f GB", b / 1e9)
+    b >= 1_000_000L -> String.format(java.util.Locale.US, "%.0f MB", b / 1e6)
+    b >= 1_000L -> String.format(java.util.Locale.US, "%.0f KB", b / 1e3)
+    else -> "$b B"
 }
 
 @Composable
@@ -128,7 +241,7 @@ fun StatusDot(text: String, color: Color) {
 @Composable
 fun SectionCard(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        color = Color.White,
+        color = Ui.Card,
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth().border(1.dp, Ui.Line, RoundedCornerShape(16.dp))
     ) {
@@ -242,7 +355,7 @@ fun Sparkline(down: List<Long>, up: List<Long>, modifier: Modifier = Modifier) {
             drawPath(path, color, style = Stroke(width = 4f, cap = StrokeCap.Round))
         }
         draw(down, Ui.Primary)
-        draw(up, Color(0xFFB45309))
+        draw(up, Ui.Orange)
     }
 }
 

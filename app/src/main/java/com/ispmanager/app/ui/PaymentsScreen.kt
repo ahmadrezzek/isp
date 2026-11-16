@@ -82,7 +82,13 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
             return
         }
         val feeText = s.info.fee?.let { " " + tr("of %s", money(it)) }.orEmpty()
-        val text = tr("Hello %s, this is a friendly reminder that your internet payment%s is due. Thank you.", s.label, feeText)
+        val template = vm.reminder.value
+        val text = if (template.isBlank()) {
+            tr("Hello %s, this is a friendly reminder that your internet payment%s is due. Thank you.", s.label, feeText)
+        } else {
+            template.replace("{name}", s.label).replace("{amount}", s.info.fee?.let { money(it) }.orEmpty())
+                .replace("{day}", s.info.day?.toString().orEmpty())
+        }
         val uri = Uri.parse("https://wa.me/$number?text=" + Uri.encode(text))
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -92,11 +98,44 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Bar("Payments")
+        Bar("Billing")
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            val cutoff = vm.cutoffList()
+            var confirmCut by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+            if (cutoff.isNotEmpty()) {
+                SectionCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("To cut off soon", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Ui.Bad)
+                            Text(tr("Late by %s days or more", vm.cutoffDays.value), color = Ui.Muted, fontSize = 12.sp)
+                        }
+                        Pill(cutoff.size.toString(), Ui.Bad, Ui.BadBg)
+                    }
+                    cutoff.take(6).forEach { (s, late) ->
+                        Row(Modifier.fillMaxWidth().clickable { onOpenSub(s.id) }, verticalAlignment = Alignment.CenterVertically) {
+                            Text(s.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1)
+                            Text(tr("%s days late", late), color = Ui.Warn, fontSize = 12.sp)
+                        }
+                    }
+                    if (cutoff.size > 6) Text(tr("and %s more", cutoff.size - 6), color = Ui.Muted, fontSize = 12.sp)
+                    OutlinedButton(onClick = { confirmCut = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(tr("Disable these %s accounts", cutoff.size), color = Ui.Bad)
+                    }
+                }
+            }
+            if (confirmCut) {
+                ConfirmDialog(
+                    title = tr("Disable %s accounts?", cutoff.size),
+                    text = tr("They are switched off and disconnected. You can undo this right after, or enable them one by one."),
+                    confirm = tr("Disable"), danger = true,
+                    onConfirm = { vm.bulkDisable(cutoff.map { it.first }, true) {} },
+                    onDismiss = { confirmCut = false }
+                )
+            }
+
             SectionCard {
                 Text(
                     tr("Collected in %s", tr(today.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH))),
@@ -107,7 +146,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
                     Text(money(collected), fontSize = 32.sp, fontWeight = FontWeight.Bold)
                     Text(tr("of %s expected", money(expected)), color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
                 }
-                Box(Modifier.fillMaxWidth().height(8.dp).background(Color(0xFFEEF1F5), RoundedCornerShape(4.dp))) {
+                Box(Modifier.fillMaxWidth().height(8.dp).background(Ui.Track, RoundedCornerShape(4.dp))) {
                     Box(Modifier.fillMaxWidth(progress).height(8.dp).background(Ui.Primary, RoundedCornerShape(4.dp)))
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -144,7 +183,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
                                     .fillMaxWidth()
                                     .height((80 * (totals[i] / top)).coerceAtLeast(2.0).dp)
                                     .background(
-                                        if (current) Ui.Primary else Color(0xFFC9D6F2),
+                                        if (current) Ui.Primary else Ui.TrackBar,
                                         RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)
                                     )
                             )
@@ -164,13 +203,34 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
                 )
             }
 
+            val sectorsList by vm.sectors.collectAsStateWithLifecycle()
+            OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    shareMonthlyReport(
+                        context,
+                        ReportData(
+                            title = tr(today.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)) + " " + today.year,
+                            total = subs.size,
+                            online = subs.count { it.online },
+                            paid = paidCount,
+                            unpaid = unpaid.size,
+                            collected = collected,
+                            expected = expected,
+                            sectors = sectorsList.map { sc -> sectorTitle(sc.num, sc.name) to subs.count { it.info.sector == sc.num } },
+                            months = months.mapIndexed { i, d -> tr(d.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)) to totals[i] }
+                        )
+                    )
+                }
+            ) { Text("Share monthly report (image)") }
+
             Text("Unpaid · send a reminder", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             if (unpaid.isEmpty()) {
                 Text("Nobody is late this month.", color = Ui.Muted)
             }
             unpaid.sortedBy { it.info.day ?: 99 }.forEach { s ->
                 Surface(
-                    color = Color.White,
+                    color = Ui.Card,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()

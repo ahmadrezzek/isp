@@ -68,6 +68,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var dialog by remember { mutableStateOf<String?>(null) }
+    var pending by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
 
     fun matches(s: Subscriber): Boolean {
         val q = query.trim().lowercase()
@@ -183,7 +184,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
 
         if (selecting && selected.isNotEmpty()) {
             Surface(
-                color = Color.White,
+                color = Ui.Card,
                 shadowElevation = 8.dp,
                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
             ) {
@@ -202,33 +203,41 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
             selecting = false
         }
         val today = LocalDate.now()
-        when (dialog) {
-            "speed" -> ChoiceDialog(
+        pending?.let { (what, act) ->
+            ConfirmDialog(
+                title = tr("Apply to %s subscribers?", chosen.size),
+                text = what + "\n" + tr("You can undo this right after."),
+                confirm = tr("Apply"),
+                onConfirm = act,
+                onDismiss = { pending = null }
+            )
+        }
+        when (dialog) { -> ChoiceDialog(
                 title = tr("Change speed of %s subscribers", chosen.size),
                 options = profiles,
                 optionLabel = { p -> if (p.rateLimit.isBlank()) p.name else "${p.name}  (${p.rateLimit})" },
-                onPick = { vm.bulkProfile(chosen, it.name, finish) },
+                onPick = { p -> pending = tr("Set speed %s", p.name) to { vm.bulkProfile(chosen, p.name, finish) } },
                 onDismiss = { dialog = null }
             )
             "pay" -> ChoiceDialog(
                 title = tr("Payment for %s subscribers", chosen.size),
                 options = listOf("Mark this month as paid" to true, "Mark this month as unpaid" to false),
                 optionLabel = { it.first },
-                onPick = { vm.bulkPaid(chosen, today.year, today.monthValue, it.second, finish) },
+                onPick = { o -> pending = o.first to { vm.bulkPaid(chosen, today.year, today.monthValue, o.second, finish) } },
                 onDismiss = { dialog = null }
             )
             "sector" -> ChoiceDialog(
                 title = tr("Move %s subscribers to a sector", chosen.size),
                 options = sectors,
                 optionLabel = { sc -> sectorTitle(sc.num, sc.name) },
-                onPick = { vm.bulkSector(chosen, it.num, finish) },
+                onPick = { sc -> pending = tr("Move to Sector %s", sc.num) to { vm.bulkSector(chosen, sc.num, finish) } },
                 onDismiss = { dialog = null }
             )
             "status" -> ChoiceDialog(
                 title = tr("Account status of %s subscribers", chosen.size),
                 options = listOf("Disable accounts" to true, "Enable accounts" to false),
                 optionLabel = { it.first },
-                onPick = { vm.bulkDisable(chosen, it.second, finish) },
+                onPick = { o -> pending = o.first to { vm.bulkDisable(chosen, o.second, finish) } },
                 onDismiss = { dialog = null }
             )
         }
@@ -240,29 +249,30 @@ private fun SubscriberRow(s: Subscriber, selecting: Boolean = false, checked: Bo
     val pay = payStatus(s.info)
     val (payFg, payBg) = payColors(pay.kind)
     val (statusText, statusColor) = when {
-        s.disabled -> "Disabled" to Ui.Off
-        s.online -> "Online" to Ui.Good
-        else -> "Offline" to Ui.Bad
+        s.disabled -> tr("Disabled") to Ui.Off
+        s.online -> tr("Online") to Ui.Good
+        else -> tr("Offline") to Ui.Bad
     }
     Surface(
-        color = Color.White,
-        shape = RoundedCornerShape(14.dp),
+        color = Ui.Card,
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, Ui.Line, RoundedCornerShape(14.dp))
+            .border(1.dp, Ui.Line, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
-            Modifier.padding(12.dp),
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (selecting) Checkbox(checked = checked, onCheckedChange = null)
+            Avatar(s.label, statusColor)
             Column(Modifier.weight(1f)) {
-                Text(s.label, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text(s.label, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1)
                 val meta = listOf(s.profile, s.address.ifBlank { s.info.dishIp })
                     .filter { it.isNotBlank() }.joinToString(" · ")
-                Text(meta, color = Ui.Muted, fontSize = 12.sp)
+                Text(meta, color = Ui.Muted, fontSize = 12.sp, maxLines = 1)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 StatusDot(statusText, statusColor)

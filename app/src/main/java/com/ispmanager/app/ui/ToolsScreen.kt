@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
@@ -47,7 +48,7 @@ import com.ispmanager.app.service.MonitorService
 @Composable
 private fun MenuItem(title: String, subtitle: String, onClick: () -> Unit) {
     Surface(
-        color = Color.White,
+        color = Ui.Card,
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
     ) {
@@ -59,7 +60,7 @@ private fun MenuItem(title: String, subtitle: String, onClick: () -> Unit) {
 }
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit) {
+fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { MonitorPrefs(context) }
     val subs by vm.subscribers.collectAsStateWithLifecycle()
@@ -67,6 +68,14 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit)
     val backups by vm.backups.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val language by vm.language.collectAsStateWithLifecycle()
+    val theme by vm.theme.collectAsStateWithLifecycle()
+    val fontSize by vm.fontSize.collectAsStateWithLifecycle()
+    val lockOn by vm.lockEnabled.collectAsStateWithLifecycle()
+    val autoBackup by vm.autoBackup.collectAsStateWithLifecycle()
+    val cutoff by vm.cutoffDays.collectAsStateWithLifecycle()
+    val reminder by vm.reminder.collectAsStateWithLifecycle()
+    var reminderText by remember { mutableStateOf(reminder) }
+    var pickCutoff by remember { mutableStateOf(false) }
     val ports by vm.ports.collectAsStateWithLifecycle()
     var wan by remember { mutableStateOf(vm.chosenWan()) }
 
@@ -109,6 +118,11 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit)
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            GroupLabel("Connection")
+            MenuItem("Router connection", "Address, port, username and password. Switch between routers", onRouter)
+            MenuItem("Speeds", "PPP profiles: add, edit or remove packages", onSpeeds)
+
+            GroupLabel("Appearance")
             SectionCard("Language") {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     if (language == Lang.AR) {
@@ -121,9 +135,24 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit)
                 }
             }
 
-            MenuItem("Router connection", "Address, port, username and password. Switch between routers", onRouter)
-            MenuItem("Speeds", "PPP profiles: add, edit or remove packages", onSpeeds)
+            SectionCard("Theme") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(0 to "Phone", 1 to "Light", 2 to "Dark").forEach { (v, label) ->
+                        if (theme == v) Button(onClick = { vm.setTheme(v) }, modifier = Modifier.weight(1f)) { Text(label, fontSize = 13.sp) }
+                        else OutlinedButton(onClick = { vm.setTheme(v) }, modifier = Modifier.weight(1f)) { Text(label, fontSize = 13.sp) }
+                    }
+                }
+            }
+            SectionCard("Text size") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(0 to "Small", 1 to "Normal", 2 to "Large").forEach { (v, label) ->
+                        if (fontSize == v) Button(onClick = { vm.setFontSize(v) }, modifier = Modifier.weight(1f)) { Text(label, fontSize = 13.sp) }
+                        else OutlinedButton(onClick = { vm.setFontSize(v) }, modifier = Modifier.weight(1f)) { Text(label, fontSize = 13.sp) }
+                    }
+                }
+            }
 
+            GroupLabel("Dashboard")
             SectionCard("WAN port (dashboard graph)") {
                 val autoLabel = tr("Automatic (default route)")
                 PickerField(
@@ -136,6 +165,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit)
                 Text("The dashboard graph shows the traffic of this port.", color = Ui.Muted, fontSize = 12.sp)
             }
 
+            GroupLabel("Notifications")
             SectionCard("Background alerts") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -165,6 +195,25 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit)
                 )
             }
 
+            GroupLabel("Billing")
+            SectionCard("Late subscribers") {
+                OutlinedButton(onClick = { pickCutoff = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(tr("Show in the cut-off list after %s days late", cutoff))
+                }
+                OutlinedTextField(
+                    value = reminderText,
+                    onValueChange = { reminderText = it },
+                    label = { Text("Reminder message") },
+                    supportingText = { Text("Use {name}, {amount} and {day}. Leave empty for the default text.") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(onClick = { vm.setReminder(reminderText.trim()); vm.message.value = tr("Saved") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Save reminder message")
+                }
+            }
+
+            GroupLabel("Data")
             SectionCard("Dish monitoring") {
                 Text(tr("%s of %s subscribers with a dish IP are watched by the router (Netwatch).", monitored, withDish), fontSize = 14.sp)
                 OutlinedButton(onClick = { vm.syncAllDishes() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
@@ -190,6 +239,13 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit)
                 Button(onClick = { vm.createBackup() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
                     Text("Create backup on the router")
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Daily automatic backup", fontSize = 15.sp)
+                        Text("Needs background alerts on. Keeps the last 7 days.", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                    Switch(checked = autoBackup, onCheckedChange = { vm.setAutoBackup(it) })
+                }
                 Text(
                     "Creates a .backup and a .rsc export file inside the router. Download them with WinBox or FTP when you need them.",
                     color = Ui.Muted,
@@ -202,7 +258,41 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit)
                     }
                 }
             }
+
+            GroupLabel("Security")
+            SectionCard("App lock") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Lock the app", fontSize = 15.sp)
+                        Text("Asks for your fingerprint, face or phone PIN when you open the app.", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                    Switch(checked = lockOn, onCheckedChange = { on ->
+                        if (!on) vm.setLock(false)
+                        else {
+                            val ok = androidx.biometric.BiometricManager.from(context).canAuthenticate(
+                                androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                                    androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                            ) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
+                            if (ok) vm.setLock(true) else vm.message.value = tr("Set a screen lock or fingerprint on the phone first.")
+                        }
+                    })
+                }
+            }
+            MenuItem("Limited router user", "Create a safer user for this app instead of admin", onApiGuide)
+
+            GroupLabel("History")
+            MenuItem("Activity log", "What you changed in the app and when", onActivity)
         }
+    }
+
+    if (pickCutoff) {
+        ChoiceDialog(
+            title = tr("Cut-off list"),
+            options = listOf(1, 3, 5, 7, 10, 15),
+            optionLabel = { tr("%s days late", it) },
+            onPick = { vm.setCutoffDays(it) },
+            onDismiss = { pickCutoff = false }
+        )
     }
 
     if (pickInterval) {

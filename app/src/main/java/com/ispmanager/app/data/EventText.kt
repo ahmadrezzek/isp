@@ -11,6 +11,8 @@ fun eventTitle(e: AlertEvent): String = when (e.kind) {
     "port_down" -> tr("%s lost link", e.arg(0))
     "port_up" -> tr("%s is up again", e.arg(0))
     "port_rate" -> tr("%s slowed down", e.arg(0))
+    "mass_drop" -> tr("%s subscribers disconnected at once", e.arg(0))
+    "dup_session" -> tr("%s is connected from two places", e.arg(0))
     "router_down" -> tr("Cannot reach the router")
     "router_up" -> tr("Router reachable again")
     else -> e.kind
@@ -23,12 +25,14 @@ fun eventDetail(e: AlertEvent): String = when (e.kind) {
     "port_down" -> e.arg(1)
     "port_up" -> e.arg(1)
     "port_rate" -> "${e.arg(1)} -> ${e.arg(2)}"
+    "mass_drop" -> tr("%s online now, %s before", e.arg(1), e.arg(2))
+    "dup_session" -> tr("The same account has two sessions. Check for a shared password.")
     "router_down", "router_up" -> e.arg(0)
     else -> ""
 }
 
 /** Events that deserve a phone notification (the rest only go to the log). */
-val NOTIFY_KINDS = setOf("sector_down", "sector_up", "dish_down", "port_down", "port_rate", "router_down")
+val NOTIFY_KINDS = setOf("sector_down", "sector_up", "dish_down", "port_down", "port_rate", "router_down", "mass_drop", "dup_session")
 
 /** True for events that are bad news (red), false for recoveries (green). */
-fun eventIsBad(kind: String) = kind in setOf("sector_down", "dish_down", "port_down", "router_down", "port_rate")
+fun eventIsBad(kind: String) = kind in setOf("sector_down", "dish_down", "port_down", "router_down", "port_rate", "mass_drop", "dup_session")

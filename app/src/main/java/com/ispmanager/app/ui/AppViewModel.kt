@@ -25,6 +25,16 @@ import com.ispmanager.app.data.Sector
 import com.ispmanager.app.data.SectorCodec
 import com.ispmanager.app.data.Subscriber
 import com.ispmanager.app.data.tr
+import com.ispmanager.app.data.ActivityEntry
+import com.ispmanager.app.data.ActivityLog
+import com.ispmanager.app.data.QualitySample
+import com.ispmanager.app.data.QualityStore
+import com.ispmanager.app.data.SecurityInfo
+import com.ispmanager.app.data.UsageStore
+import com.ispmanager.app.data.WidgetState
+import com.ispmanager.app.data.PayKind
+import com.ispmanager.app.data.payStatus
+import com.ispmanager.app.service.StatusWidget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -61,6 +71,11 @@ data class SubForm(
     }
 }
 
+/** What a subscriber looked like before an action, so the action can be undone. */
+data class SubSnap(val id: String, val username: String, val disabled: Boolean, val profile: String, val comment: String, val online: Boolean)
+
+data class UndoAction(val label: String, val snaps: List<SubSnap>)
+
 /** One subscriber in the "top users right now" card. Speeds are bits per second. */
 data class TopUser(val id: String, val label: String, val down: Long, val up: Long)
 
@@ -68,8 +83,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ConnectionStore(app)
     private val appPrefs = AppPrefs(app)
     private val eventLog = EventLog(app)
+    private val activityLog = ActivityLog(app)
+    private val usageStore = UsageStore(app)
+    private val qualityStore = QualityStore(app)
+    private val widget = WidgetState(app)
+    private val application = app
 
     val language = MutableStateFlow(appPrefs.language)
+    val theme = MutableStateFlow(appPrefs.theme)
+    val fontSize = MutableStateFlow(appPrefs.fontSize)
+    val lockEnabled = MutableStateFlow(appPrefs.lockEnabled)
+    val autoBackup = MutableStateFlow(appPrefs.autoBackup)
+    val cutoffDays = MutableStateFlow(appPrefs.cutoffDays)
+    val reminder = MutableStateFlow(appPrefs.reminder)
+    val undo = MutableStateFlow<UndoAction?>(null)
+    val activity = MutableStateFlow<List<ActivityEntry>>(activityLog.all())
+    val security = MutableStateFlow<SecurityInfo?>(null)
     val connections = MutableStateFlow(store.loadAll())
     val activeId = MutableStateFlow(store.loadActiveId())
     val subscribers = MutableStateFlow<List<Subscriber>>(emptyList())
@@ -111,6 +140,94 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         appPrefs.language = l
         language.value = l
     }
+
+    fun setTheme(v: Int) { appPrefs.theme = v; theme.value = v }
+    fun setFontSize(v: Int) { appPrefs.fontSize = v; fontSize.value = v }
+    fun setLock(v: Boolean) { appPrefs.lockEnabled = v; lockEnabled.value = v }
+    fun setAutoBackup(v: Boolean) { appPrefs.autoBackup = v; autoBackup.value = v }
+    fun setCutoffDays(v: Int) { appPrefs.cutoffDays = v; cutoffDays.value = v }
+    fun setReminder(v: String) { appPrefs.reminder = v; reminder.value = v }
+
+    // ---- activity log and undo ------------------------------------------------
+
+    fun logAct(text: String) {
+        activityLog.add(text)
+        activity.value = activityLog.all()
+    }
+
+    fun clearActivity() {
+        activityLog.clear()
+        activity.value = emptyList()
+    }
+
+    private fun snap(list: List<Subscriber>) =
+        list.map { SubSnap(it.id, it.username, it.disabled, it.profile, it.rawComment, it.online) }
+
+    private fun offerUndo(label: String, before: List<Subscriber>) {
+        undo.value = UndoAction(label, snap(before))
+    }
+
+    fun dismissUndo() { undo.value = null }
+
+    /** Puts the subscribers back as they were before the last action. */
+    fun undoLast() {
+        val u = undo.value ?: return
+        undo.value = null
+        exec(tr("Undone")) { a ->
+            for (s in u.snaps) {
+                try {
+                    a.patchSecret(s.id, mapOf("disabled" to s.disabled.toString(), "profile" to s.profile, "comment" to s.comment))
+                    if (s.online) a.kick(s.username)
+                } catch (e: Exception) { /* skip this one */ }
+            }
+            logAct(tr("Undone: %s", u.label))
+            load(a)
+        }
+    }
+
+    // ---- grace period, overdue list --------------------------------------------
+
+    fun extend(s: Subscriber, days: Int?) = exec(
+        if (days == null) tr("Extension removed") else tr("Extended by %s days", days)
+    ) { a ->
+        offerUndo(tr("Extension for %s", s.label), listOf(s))
+        val info = s.info.copy(until = days?.let { LocalDate.now().plusDays(it.toLong()) })
+        a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(info)))
+        logAct(if (days == null) tr("%s: extension removed", s.label) else tr("%s: extended by %s days", s.label, days))
+        load(a)
+    }
+
+    /** Subscribers who are late by more than the chosen days, with how many days late they are. */
+    fun cutoffList(): List<Pair<Subscriber, Int>> {
+        val today = LocalDate.now()
+        val grace = cutoffDays.value
+        return subscribers.value.filter { !it.disabled && payStatus(it.info).kind == PayKind.UNPAID }.mapNotNull { s ->
+            val late = s.info.day?.let { today.dayOfMonth - it } ?: return@mapNotNull null
+            if (late >= grace) s to late else null
+        }.sortedByDescending { it.second }
+    }
+
+    // ---- usage, quality, security -----------------------------------------------
+
+    fun usageDays(user: String, days: Int = 14) = usageStore.userDays(user, days)
+    fun monthUsage() = usageStore.monthTotals()
+    fun hasUsage() = usageStore.hasData()
+    fun quality(key: String) = qualityStore.get(key)
+
+    fun runQuality(key: String, address: String, onDone: (String) -> Unit) {
+        val a = api() ?: return onDone(tr("No router selected."))
+        viewModelScope.launch {
+            try {
+                val r = a.ping(address, 10)
+                qualityStore.add(key, QualitySample(System.currentTimeMillis(), r.avgMs, r.lossPercent))
+                onDone("")
+            } catch (e: Exception) {
+                onDone(e.message ?: tr("Ping failed"))
+            }
+        }
+    }
+
+    fun loadSecurity() = exec { a -> security.value = a.securityInfo() }
 
     // ---- plumbing --------------------------------------------------------------
 
@@ -170,6 +287,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 uptime = act?.optString("uptime").orEmpty()
             )
         }.sortedBy { it.label.lowercase() }
+        widget.save(subscribers.value.count { it.online }, subscribers.value.size, sectors.value.count { it.isDown })
+        StatusWidget.refresh(application)
     }
 
     fun refresh() = exec { a -> load(a) }
@@ -185,6 +304,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- subscribers -------------------------------------------------------
 
     fun addSubscriber(f: SubForm, onDone: () -> Unit) = exec(tr("Subscriber added"), onDone) { a ->
+        logAct(tr("%s: added", f.name.ifBlank { f.username }))
         a.addSecret(
             f.username.trim(), f.password, f.profile,
             CommentCodec.encode(f.toInfo(null)), !f.enabled
@@ -209,19 +329,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         load(a)
     }
 
-    fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean) = exec { a ->
+    fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean) = exec(tr("Payment updated")) { a ->
+        offerUndo(tr("Payment of %s", s.label), listOf(s))
+        logAct(if (paid) tr("%s: month %s marked paid", s.label, month) else tr("%s: month %s marked unpaid", s.label, month))
         a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
         load(a)
     }
 
     fun setDisabled(s: Subscriber, disabled: Boolean) =
         exec(if (disabled) tr("Subscriber disabled") else tr("Subscriber enabled")) { a ->
+            offerUndo(tr("Account of %s", s.label), listOf(s))
+            logAct(if (disabled) tr("%s: disabled", s.label) else tr("%s: enabled", s.label))
             a.patchSecret(s.id, mapOf("disabled" to disabled.toString()))
             if (disabled && s.online) a.kick(s.username)
             load(a)
         }
 
     fun changeProfile(s: Subscriber, profile: String) = exec(tr("Speed changed to %s", profile)) { a ->
+        offerUndo(tr("Speed of %s", s.label), listOf(s))
+        logAct(tr("%s: speed %s -> %s", s.label, s.profile, profile))
         a.patchSecret(s.id, mapOf("profile" to profile))
         if (s.online) a.kick(s.username)
         load(a)
@@ -233,6 +359,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteSubscriber(s: Subscriber, onDone: () -> Unit) = exec(tr("Subscriber deleted"), onDone) { a ->
+        logAct(tr("%s: deleted", s.label))
         if (s.online) a.kick(s.username)
         a.deleteSecret(s.id)
         syncDish(a, s.username, s.username, "")
@@ -274,6 +401,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         exec(null, onDone) { a ->
             var done = 0
             var failed = 0
+            offerUndo(label, list)
+            logAct(tr("%s: %s subscribers", label, list.size))
             for (s in list) {
                 try { step(a, s); done++ } catch (e: Exception) { failed++ }
             }

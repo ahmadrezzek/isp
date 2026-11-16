@@ -31,7 +31,9 @@ data class PayInfo(
     val sector: Int? = null,
     val dishIp: String = "",
     /** year -> (month -> paid) */
-    val months: Map<Int, Map<Int, Boolean>> = emptyMap()
+    val months: Map<Int, Map<Int, Boolean>> = emptyMap(),
+    /** Grace date: the subscriber may stay unpaid until this day. */
+    val until: LocalDate? = null
 ) {
     fun isPaid(year: Int, month: Int): Boolean? = months[year]?.get(month)
 
@@ -62,6 +64,10 @@ data class PayStatus(val kind: PayKind, val label: String)
 fun payStatus(info: PayInfo, today: LocalDate = LocalDate.now()): PayStatus {
     if (info.isPaid(today.year, today.monthValue) == true) {
         return PayStatus(PayKind.PAID, "Paid")
+    }
+    val until = info.until
+    if (until != null && !until.isBefore(today)) {
+        return PayStatus(PayKind.SOON, tr("Extended to %s", until.monthValue.toString() + "/" + until.dayOfMonth))
     }
     val day = info.day
     if (day != null) {
@@ -133,7 +139,7 @@ data class ResourceInfo(
     val storageUsedPercent: Int
 )
 
-data class RouterFile(val name: String, val sizeBytes: Long, val created: String)
+data class RouterFile(val name: String, val sizeBytes: Long, val created: String, val id: String = "")
 
 /**
  * One thing the monitor saw. It keeps the kind and the raw values, not a sentence, so the
@@ -147,3 +153,6 @@ fun formatBps(bps: Long): String = when {
     bps >= 1_000L -> String.format(Locale.US, "%.0f Kbps", bps / 1e3)
     else -> "$bps bps"
 }
+
+/** Failed logins found in the router log: PPP users (name, count) and router logins (text, count). */
+data class SecurityInfo(val pppFailures: List<Pair<String, Int>>, val routerFailures: List<Pair<String, Int>>)

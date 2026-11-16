@@ -55,7 +55,7 @@ fun RouterScreen(vm: AppViewModel, onConnected: () -> Unit, onBack: (() -> Unit)
             ) {
                 conns.forEach { c ->
                     Surface(
-                        color = Color.White,
+                        color = Ui.Card,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()

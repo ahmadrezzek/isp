@@ -62,13 +62,13 @@ private fun CapacityBar(used: Int, max: Int) {
         max > 0 && used.toFloat() / max >= 0.9f -> Ui.Warn
         else -> Ui.Primary
     }
-    Box(Modifier.fillMaxWidth().height(6.dp).background(Color(0xFFEEF1F5), RoundedCornerShape(3.dp))) {
+    Box(Modifier.fillMaxWidth().height(6.dp).background(Ui.Track, RoundedCornerShape(3.dp))) {
         Box(Modifier.fillMaxWidth(fraction).height(6.dp).background(color, RoundedCornerShape(3.dp)))
     }
 }
 
 @Composable
-fun SectorsScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> Unit) {
+fun SectorsScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> Unit, embedded: Boolean = false) {
     val sectors by vm.sectors.collectAsStateWithLifecycle()
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
@@ -76,7 +76,7 @@ fun SectorsScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> Unit)
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Bar(
+            if (!embedded) Bar(
                 title = "Sectors",
                 actions = {
                     IconButton(onClick = { vm.refresh() }) {
@@ -103,11 +103,11 @@ fun SectorsScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> Unit)
                     val online = members.count { it.online }
                     val (statusText, statusColor) = sectorStatus(s)
                     Surface(
-                        color = Color.White,
+                        color = Ui.Card,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, if (s.isDown) Color(0xFFF3B7B2) else Ui.Line, RoundedCornerShape(16.dp))
+                            .border(1.dp, if (s.isDown) Ui.BadLine else Ui.Line, RoundedCornerShape(16.dp))
                             .clickable { onOpen(s.id) }
                     ) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -254,7 +254,7 @@ fun SectorDetailScreen(
                     else -> "Offline" to Ui.Bad
                 }
                 Surface(
-                    color = Color.White,
+                    color = Ui.Card,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()

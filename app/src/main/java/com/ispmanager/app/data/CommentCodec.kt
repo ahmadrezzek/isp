@@ -12,7 +12,7 @@ import java.util.TreeMap
  */
 object CommentCodec {
     private val yearRe = Regex("^(\\d{4})\\s*:\\s*(.*)$")
-    private val kvRe = Regex("^(day|fee|sec|ap)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
+    private val kvRe = Regex("^(day|fee|sec|ap|until)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
     private val monthRe = Regex("^(paid|unpaid)(\\d{1,2})$", RegexOption.IGNORE_CASE)
 
     private const val MAX_LENGTH = 250
@@ -27,6 +27,7 @@ object CommentCodec {
         var fee: Double? = null
         var sector: Int? = null
         var ap = ""
+        var until: java.time.LocalDate? = null
         val months = TreeMap<Int, Map<Int, Boolean>>()
         var plainIndex = 0
 
@@ -47,6 +48,7 @@ object CommentCodec {
                     "fee" -> fee = value.toDoubleOrNull()
                     "sec" -> sector = value.toIntOrNull()
                     "ap" -> ap = value
+                    "until" -> until = try { java.time.LocalDate.parse(value) } catch (e: Exception) { null }
                 }
                 continue
             }
@@ -56,7 +58,7 @@ object CommentCodec {
             }
             plainIndex++
         }
-        return PayInfo(name, phone, day, fee, sector, ap, months.toMap())
+        return PayInfo(name, phone, day, fee, sector, ap, months.toMap(), until)
     }
 
     private fun parseMonths(s: String): Map<Int, Boolean> {
@@ -85,6 +87,7 @@ object CommentCodec {
             i.fee?.let { parts += "fee:${fmtFee(it)}" }
             i.sector?.let { parts += "sec:$it" }
             if (i.dishIp.isNotBlank()) parts += "ap:${i.dishIp.replace("|", "").trim()}"
+            i.until?.let { parts += "until:$it" }
             for (y in ys) {
                 val monthsText = i.months[y].orEmpty().toSortedMap().entries
                     .joinToString(" ") { (month, paid) -> (if (paid) "paid" else "unpaid") + month }

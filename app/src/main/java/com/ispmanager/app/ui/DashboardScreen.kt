@@ -45,7 +45,6 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val Orange = Color(0xFFB45309)
 
 @Composable
 fun DashboardScreen(
@@ -123,7 +122,7 @@ fun DashboardScreen(
                 Box(
                     Modifier
                         .padding(start = 8.dp)
-                        .background(Color.White, RoundedCornerShape(50))
+                        .background(Ui.Card, RoundedCornerShape(50))
                         .border(1.dp, Ui.Line, RoundedCornerShape(50))
                         .clickable { vm.setLanguage(if (language == Lang.AR) Lang.EN else Lang.AR) }
                         .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -172,7 +171,7 @@ fun DashboardScreen(
                     val last = wanHistory.lastOrNull()
                     Column(horizontalAlignment = Alignment.End) {
                         Text("↓ " + formatBps(last?.first ?: 0L), color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("↑ " + formatBps(last?.second ?: 0L), color = Orange, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("↑ " + formatBps(last?.second ?: 0L), color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
                 Sparkline(
@@ -182,7 +181,7 @@ fun DashboardScreen(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     LegendDot("Download", Ui.Primary)
-                    LegendDot("Upload", Orange)
+                    LegendDot("Upload", Ui.Orange)
                 }
             }
 
@@ -248,7 +247,7 @@ fun DashboardScreen(
                         ) {
                             Text(u.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1)
                             Text("↓ " + formatBps(u.down), color = Ui.Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            Text("   ↑ " + formatBps(u.up), color = Orange, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("   ↑ " + formatBps(u.up), color = Ui.Orange, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -265,7 +264,7 @@ fun DashboardScreen(
 @Composable
 private fun StatCard(label: String, value: String, sub: String, color: Color, modifier: Modifier, onClick: () -> Unit) {
     Surface(
-        color = Color.White,
+        color = Ui.Card,
         shape = RoundedCornerShape(16.dp),
         modifier = modifier.border(1.dp, Ui.Line, RoundedCornerShape(16.dp)).clickable(onClick = onClick)
     ) {
@@ -294,7 +293,7 @@ private fun Meter(label: String, percent: Int, warnAt: Int) {
             Text(label, color = Ui.Muted, fontSize = 12.sp)
             Text("$percent%", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (percent >= warnAt) Ui.Bad else Color.Unspecified)
         }
-        Box(Modifier.fillMaxWidth().height(6.dp).background(Color(0xFFEEF1F5), RoundedCornerShape(3.dp))) {
+        Box(Modifier.fillMaxWidth().height(6.dp).background(Ui.Track, RoundedCornerShape(3.dp))) {
             Box(Modifier.fillMaxWidth(shown / 100f).height(6.dp).background(color, RoundedCornerShape(3.dp)))
         }
     }

@@ -53,7 +53,7 @@ fun SpeedsScreen(vm: AppViewModel, onBack: (() -> Unit)? = null) {
                 items(profiles, key = { it.id }) { p ->
                     val users = subs.count { it.profile == p.name }
                     Surface(
-                        color = Color.White,
+                        color = Ui.Card,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
