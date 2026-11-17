@@ -200,7 +200,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
                     value = reminderText,
                     onValueChange = { reminderText = it },
                     label = { Text("Reminder message") },
-                    supportingText = { Text("Use {name}, {amount} and {day}. Leave empty for the default text.") },
+                    supportingText = { Text("Use {name}, {months}, {count}, {total} and {day}. Leave empty for the default text.") },
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )

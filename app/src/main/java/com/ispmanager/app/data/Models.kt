@@ -85,6 +85,28 @@ fun payStatus(info: PayInfo, today: LocalDate = LocalDate.now()): PayStatus {
 }
 
 /**
+ * Every month the subscriber still owes, oldest first, as (year, month).
+ * It starts at the earliest month recorded for him; any month after that without a "paid"
+ * mark counts as owed. The current month counts only when his status is Unpaid.
+ */
+fun unpaidMonths(info: PayInfo, today: LocalDate = LocalDate.now()): List<Pair<Int, Int>> {
+    val recorded = info.months.flatMap { (y, m) -> m.keys.map { y to it } }
+    val currentOwed = payStatus(info, today).kind == PayKind.UNPAID
+    val start = recorded.minWithOrNull(compareBy({ it.first }, { it.second }))
+        ?: return if (currentOwed) listOf(today.year to today.monthValue) else emptyList()
+    val out = mutableListOf<Pair<Int, Int>>()
+    var d = LocalDate.of(start.first, start.second, 1)
+    val end = LocalDate.of(today.year, today.monthValue, 1)
+    while (!d.isAfter(end)) {
+        val isCurrent = d == end
+        val paid = info.isPaid(d.year, d.monthValue) == true
+        if (!paid && (!isCurrent || currentOwed)) out += d.year to d.monthValue
+        d = d.plusMonths(1)
+    }
+    return out
+}
+
+/**
  * A sector is one transmitter dish (AP). It lives in the router as a Netwatch
  * entry that pings the AP; its details are kept in the Netwatch comment.
  */

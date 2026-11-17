@@ -219,6 +219,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 }
             }
 
+            GroupLabel("Line and dish")
             SectionCard("Dish") {
                 KeyValue("Dish IP", s.info.dishIp)
                 KeyValue(
@@ -254,27 +255,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 ) { Text("Open dish") }
             }
 
-            SectionCard("Data usage") {
-                if (!vm.hasUsage()) {
-                    Text("Usage is collected by the background service. Turn on background alerts in Settings and check again later.", color = Ui.Muted, fontSize = 12.sp)
-                } else {
-                    val days = remember(s.username, traffic.size / 10) { vm.usageDays(s.username, 14) }
-                    val month = remember(s.username) { vm.monthUsage()[s.username] }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("This month", color = Ui.Muted, fontSize = 13.sp)
-                        Text(
-                            "↓ " + formatBytes(month?.first ?: 0L) + "   ↑ " + formatBytes(month?.second ?: 0L),
-                            fontWeight = FontWeight.Bold, fontSize = 13.sp
-                        )
-                    }
-                    UsageBars(days, Modifier.fillMaxWidth().height(70.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Last 14 days", color = Ui.Muted, fontSize = 11.sp)
-                        Text("Download", color = Ui.Primary, fontSize = 11.sp)
-                        Text("Upload", color = Ui.Orange, fontSize = 11.sp)
-                    }
-                }
-            }
+            DishFromSectorCard(vm, s, sectors)
 
             SectionCard("Connection quality") {
                 val acct = remember(s.username, qualityTick) { vm.quality(s.username + ":acct") }
@@ -327,17 +308,35 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 Text("Each test sends 10 pings from the router. Results are kept to show the trend.", color = Ui.Muted, fontSize = 11.sp)
             }
 
-            DishFromSectorCard(vm, s, sectors)
-
-            FreeSubCard(vm, s)
+            SectionCard("Data usage") {
+                if (!vm.hasUsage()) {
+                    Text("Usage is collected by the background service. Turn on background alerts in Settings and check again later.", color = Ui.Muted, fontSize = 12.sp)
+                } else {
+                    val days = remember(s.username, traffic.size / 10) { vm.usageDays(s.username, 14) }
+                    val month = remember(s.username) { vm.monthUsage()[s.username] }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("This month", color = Ui.Muted, fontSize = 13.sp)
+                        Text(
+                            "↓ " + formatBytes(month?.first ?: 0L) + "   ↑ " + formatBytes(month?.second ?: 0L),
+                            fontWeight = FontWeight.Bold, fontSize = 13.sp
+                        )
+                    }
+                    UsageBars(days, Modifier.fillMaxWidth().height(70.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Last 14 days", color = Ui.Muted, fontSize = 11.sp)
+                        Text("Download", color = Ui.Primary, fontSize = 11.sp)
+                        Text("Upload", color = Ui.Orange, fontSize = 11.sp)
+                    }
+                }
+            }
 
             SectionCard("Complaint report") {
-                Text("Measures the real traffic for 5 minutes, checks the line and writes an Arabic report you can send to the subscriber.", color = Ui.Muted, fontSize = 12.sp)
+                Text("Measures the real traffic for 2 minutes, checks the line and writes an Arabic report you can send to the subscriber.", color = Ui.Muted, fontSize = 12.sp)
                 Button(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = s.info.phone.isNotBlank(),
-                    onClick = { vm.runReport(s, if (s.online) 300 else 0) }
-                ) { Text(if (s.online) "Measure 5 min and prepare report" else "Prepare report") }
+                    onClick = { vm.runReport(s, if (s.online) 120 else 0) }
+                ) { Text(if (s.online) "Measure 2 min and prepare report" else "Prepare report") }
                 if (s.info.phone.isBlank()) Text("Add the subscriber's phone number to send the report.", color = Ui.Warn, fontSize = 12.sp)
             }
             val rep by vm.report.collectAsStateWithLifecycle()
@@ -374,6 +373,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 )
             }
 
+            GroupLabel("Speed")
             SectionCard("Speed") {
                 PickerField(
                     label = "PPP profile",
@@ -385,6 +385,9 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 Text("The connection restarts for a moment after changing the speed.", color = Ui.Muted, fontSize = 12.sp)
             }
 
+            FreeSubCard(vm, s)
+
+            GroupLabel("Billing")
             SectionCard(tr("Payments %s", today.year)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(

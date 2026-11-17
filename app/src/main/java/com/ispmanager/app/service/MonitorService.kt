@@ -82,6 +82,7 @@ class MonitorService : Service() {
         var unreachableSent = false
         val usage = UsageStore(this)
         var prevCounters: Map<String, Pair<Long, Long>>? = null
+        var lastSectorRead = 0L
 
         while (scope.isActive) {
             val store = ConnectionStore(this)
@@ -106,6 +107,14 @@ class MonitorService : Service() {
                     StatusWidget.refresh(this)
                     prevCounters = sampleUsage(api, usage, prevCounters)
                     maybeBackup(api)
+                    if (System.currentTimeMillis() - lastSectorRead > 120_000L && !readingSectors) {
+                        lastSectorRead = System.currentTimeMillis()
+                        readingSectors = true
+                        val sectors = snap.sectors.filter { it.isUp }
+                        scope.launch {
+                            try { readSectors(sectors) } finally { readingSectors = false }
+                        }
+                    }
                     if (unreachableSent) {
                         log.add(listOf(AlertEvent(System.currentTimeMillis(), "router_up", listOf(conn.host))))
                     }
@@ -127,6 +136,22 @@ class MonitorService : Service() {
                 }
             }
             delay(prefs.intervalSec.coerceAtLeast(15) * 1000L)
+        }
+    }
+
+    @Volatile private var readingSectors = false
+
+    /** Reads every sector radio that has a saved SSH login, so the saved report stays fresh without the app open. */
+    private suspend fun readSectors(sectors: List<com.ispmanager.app.data.Sector>) {
+        val secrets = com.ispmanager.app.data.SectorSecrets(this)
+        val store = com.ispmanager.app.data.SectorReportStore(this)
+        for (sec in sectors) {
+            val creds = secrets.get(sec.host) ?: continue
+            try {
+                store.save(sec.host, com.ispmanager.app.data.SectorSsh.fetch(sec.host, sec.brand, creds, secrets))
+            } catch (e: Exception) {
+                // The radio may be unreachable from this network; try again next round.
+            }
         }
     }
 

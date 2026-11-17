@@ -175,8 +175,20 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
             }
         }
     ) { padding ->
-        Box(Modifier.padding(padding)) {
-            when (val s = screen) {
+        val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+        androidx.compose.animation.AnimatedContent(
+            targetState = screen,
+            modifier = Modifier.padding(padding),
+            transitionSpec = {
+                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)).togetherWith(
+                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120))
+                )
+            },
+            label = "screen"
+        ) { target ->
+          // Each screen keeps its scroll position and typed text while you visit another one.
+          holder.SaveableStateProvider(target.toString()) {
+            when (val s = target) {
                 Screen.Home -> DashboardScreen(
                     vm,
                     onOpenClients = { go(Screen.List) },
@@ -240,6 +252,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                 Screen.Activity -> ActivityScreen(vm, onBack = { go(Screen.Settings) })
                 Screen.ApiGuide -> ApiGuideScreen(onBack = { go(Screen.Settings) })
             }
+          }
         }
     }
 }

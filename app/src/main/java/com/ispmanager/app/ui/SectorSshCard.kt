@@ -5,6 +5,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
@@ -48,6 +52,19 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
     var login by remember { mutableStateOf(false) }
     var showPw by remember { mutableStateOf(false) }
     val creds = vm.sshCreds(sector.host)
+    var linkFor by remember { mutableStateOf<Station?>(null) }
+    val allSubs by vm.subscribers.collectAsStateWithLifecycle()
+
+    // While this page is open the radio is read again every two minutes.
+    androidx.compose.runtime.LaunchedEffect(sector.host, creds != null) {
+        if (creds == null) return@LaunchedEffect
+        while (true) {
+            vm.reloadSectorReports()
+            val last = vm.sectorReports.value[sector.host]?.time ?: 0L
+            if (System.currentTimeMillis() - last > 100_000L) vm.fetchSectorReport(sector, quiet = true)
+            kotlinx.coroutines.delay(30_000)
+        }
+    }
 
     SectionCard("Sector report (SSH)") {
         if (creds == null) {
@@ -67,7 +84,10 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
                 tr("Updated %s", SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(rep.time))) + " · " + rep.vendor,
                 color = Ui.Muted, fontSize = 11.sp
             )
+            Text("Updates by itself every 2 minutes while this page is open.", color = Ui.Muted, fontSize = 11.sp)
             KeyValue("Identity", rep.deviceName)
+            KeyValue("Processor load", rep.cpu?.let { "$it%" } ?: "")
+            KeyValue("Running for", if (rep.uptimeSec > 0) durationText(rep.uptimeSec) else "")
             KeyValue("SSID", rep.ssid)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Wireless password", color = Ui.Muted, fontSize = 14.sp)
@@ -104,7 +124,10 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
                         ).joinToString(" · "),
                         color = if ((st.signal ?: 0) < -75 && st.signal != null) Ui.Warn else Ui.Muted, fontSize = 12.sp
                     )
-                    if (sub == null) Text("Not linked to a subscriber", color = Ui.Warn, fontSize = 11.sp)
+                    if (sub == null) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("Not linked to a subscriber", color = Ui.Warn, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { linkFor = st }) { Text("Link to subscriber") }
+                    }
                 }
             }
             val unseen = members.filter { m -> rep.stations.none { matchSub(it, listOf(m)) != null } }
@@ -112,6 +135,40 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
                 Text(tr("Subscribers not seen on this radio: %s", unseen.joinToString(", ") { it.label }), color = Ui.Muted, fontSize = 12.sp)
             }
         }
+    }
+
+    linkFor?.let { st ->
+        var q by remember { mutableStateOf("") }
+        val taken = members.map { it.id }.toSet()
+        val list = allSubs.filter {
+            q.isBlank() || it.label.contains(q, true) || it.username.contains(q, true)
+        }.sortedWith(compareBy({ it.info.dishIp.isNotBlank() }, { it.label.lowercase() })).take(40)
+        AlertDialog(
+            onDismissRequest = { linkFor = null },
+            title = { Text("Link this dish to a subscriber") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(listOfNotNull(st.name.ifBlank { null }, st.ip.ifBlank { null }, st.mac).joinToString(" · "), color = Ui.Muted, fontSize = 12.sp)
+                    OutlinedTextField(q, { q = it }, singleLine = true, label = { Text("Search") })
+                    Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                        list.forEach { m ->
+                            Column(Modifier.fillMaxWidth().clickable {
+                                vm.linkDish(m, st.ip, sector.num); linkFor = null
+                            }.padding(vertical = 8.dp)) {
+                                Text(m.label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(
+                                    listOfNotNull(m.username, m.profile, if (m.info.dishIp.isNotBlank()) tr("has dish %s", m.info.dishIp) else null).joinToString(" · "),
+                                    color = Ui.Muted, fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                    if (st.ip.isBlank()) Text("This dish has no address in the reading, so it cannot be linked.", color = Ui.Warn, fontSize = 12.sp)
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { linkFor = null }) { Text("Cancel") } }
+        )
     }
 
     if (login) {

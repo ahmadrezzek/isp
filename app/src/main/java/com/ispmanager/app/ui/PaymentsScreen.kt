@@ -82,12 +82,20 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
             vm.message.value = tr("%s has no phone number.", s.label)
             return
         }
-        val feeText = s.info.fee?.let { " " + tr("of %s", money(it)) }.orEmpty()
+        val owed = com.ispmanager.app.data.unpaidMonths(s.info, today)
+        val loc = if (com.ispmanager.app.data.I18n.current == com.ispmanager.app.data.Lang.AR) Locale("ar") else Locale.ENGLISH
+        val monthNames = owed.joinToString("، ".takeIf { loc.language == "ar" } ?: ", ") { (y, m) ->
+            java.time.Month.of(m).getDisplayName(TextStyle.FULL, loc) + if (y != today.year) " $y" else ""
+        }
+        val total = s.info.fee?.let { it * owed.size.coerceAtLeast(1) }
         val template = vm.reminder.value
         val text = if (template.isBlank()) {
-            tr("Hello %s, this is a friendly reminder that your internet payment%s is due. Thank you.", s.label, feeText)
+            val sum = total?.let { " (" + tr("total %s", money(it)) + ")" }.orEmpty()
+            tr("Hello %s, this is a friendly reminder that your internet subscription is unpaid for: %s%s. Thank you.", s.label, monthNames, sum)
         } else {
-            template.replace("{name}", s.label).replace("{amount}", s.info.fee?.let { money(it) }.orEmpty())
+            template.replace("{name}", s.label).replace("{amount}", total?.let { money(it) }.orEmpty())
+                .replace("{total}", total?.let { money(it) }.orEmpty())
+                .replace("{months}", monthNames).replace("{count}", owed.size.toString())
                 .replace("{day}", s.info.day?.toString().orEmpty())
         }
         val uri = Uri.parse("https://wa.me/$number?text=" + Uri.encode(text))

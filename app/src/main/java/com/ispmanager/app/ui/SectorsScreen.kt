@@ -237,8 +237,6 @@ fun SectorDetailScreen(
                 KeyValue("Since", s.since)
             }
 
-            SectorSshCard(vm, s, members)
-
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Receivers on this sector",
@@ -276,6 +274,8 @@ fun SectorDetailScreen(
                     }
                 }
             }
+
+            SectorSshCard(vm, s, members)
 
             Text(
                 "Subscribers are added from the Clients tab. Pick this sector in the subscriber form.",

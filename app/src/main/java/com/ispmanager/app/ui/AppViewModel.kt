@@ -276,10 +276,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     ping = try { a.ping(s.address, 10) } catch (e: Exception) { null }
                 }
                 val prof = profiles.value.firstOrNull { it.name == s.profile }
-                val month = monthUsage()[s.username]
+                // Bytes carried by the PPPoE interface since this session connected (reset on reconnect).
+                val session = if (s.online) try { a.pppCounters()[s.username] } catch (e: Exception) { null } else null
                 val dish = dishes.value.firstOrNull { it.user == s.username }
                 val sector = sectors.value.firstOrNull { it.num == s.info.sector }
-                report.value = ReportState(false, 1f, buildReportAr(s, prof, downs, ups, ping, month, dish, sector, seconds))
+                report.value = ReportState(false, 1f, buildReportAr(s, prof, downs, ups, ping, session, dish, sector, seconds))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -290,7 +291,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun buildReportAr(
         s: Subscriber, prof: Profile?, downs: List<Long>, ups: List<Long>, ping: PingResult?,
-        month: Pair<Long, Long>?, dish: DishWatch?, sector: Sector?, seconds: Int
+        session: Pair<Long, Long>?, dish: DishWatch?, sector: Sector?, seconds: Int
     ): String {
         val sb = StringBuilder()
         sb.append("مرحباً ").append(s.label).append("،\n")
@@ -313,8 +314,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             disconnectHint(s.lastReason)?.let { sb.append("• سبب آخر انقطاع: ").append(it.second).append("\n") }
         }
         if (downs.isNotEmpty()) {
-            val mins = seconds / 60
-            sb.append("\nقياس السرعة الفعلية لمدة ").append(mins).append(" دقائق:\n")
+            sb.append("\nقياس السرعة الفعلية لمدة ").append(durationAr(seconds.toLong())).append(":\n")
             sb.append("• متوسط التحميل: ").append(mbps(downs.average().toLong())).append(" ميغابت/ث\n")
             sb.append("• أعلى تحميل: ").append(mbps(downs.max())).append(" ميغابت/ث\n")
             sb.append("• متوسط الرفع: ").append(mbps(ups.average().toLong())).append(" ميغابت/ث\n")
@@ -328,8 +328,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 sb.append("• فقد الحزم: ").append(ping.lossPercent).append("%\n")
             }
         }
-        if (month != null && (month.first > 0 || month.second > 0)) {
-            sb.append("\nاستهلاك هذا الشهر: تحميل ").append(formatBytes(month.first)).append("، رفع ").append(formatBytes(month.second)).append("\n")
+        if (session != null) {
+            val up = rosSeconds(s.uptime)
+            sb.append("\nالاستهلاك منذ اتصال الحساب")
+            if (up > 0) sb.append(" (منذ ").append(durationAr(up)).append(")")
+            sb.append(":\n• تحميل: ").append(formatBytes(session.first)).append("\n• رفع: ").append(formatBytes(session.second)).append("\n")
         }
         val findings = mutableListOf<String>()
         if (sector != null && sector.isDown) findings += "السكتر الذي تتصل به متوقف حالياً وسنعالج العطل."
@@ -387,7 +390,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         sectorReports.value = sectorStore.all()
     }
 
-    fun fetchSectorReport(sec: Sector) {
+    fun fetchSectorReport(sec: Sector, quiet: Boolean = false) {
         val creds = sectorSecrets.get(sec.host) ?: return
         if (sectorBusy.value != null) return
         sectorBusy.value = sec.host
@@ -396,9 +399,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val r = com.ispmanager.app.data.SectorSsh.fetch(sec.host, sec.brand, creds, sectorSecrets)
                 sectorStore.save(sec.host, r)
                 sectorReports.value = sectorStore.all()
-                message.value = tr("Sector report updated")
+                if (!quiet) message.value = tr("Sector report updated")
             } catch (e: Exception) {
-                message.value = e.message ?: tr("Cannot read the sector")
+                if (!quiet) message.value = e.message ?: tr("Cannot read the sector")
             } finally {
                 sectorBusy.value = null
             }
@@ -514,6 +517,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         syncDish(a, f.username.trim(), s.username, f.dishIp.trim())
         load(a)
     }
+
+    /** Links a dish seen on a sector radio to a subscriber: saves its address and the sector, and starts watching it. */
+    fun linkDish(s: Subscriber, ip: String, sectorNum: Int) = exec(tr("Dish linked to %s", s.label)) { a ->
+        logAct(tr("%s: dish %s linked to sector %s", s.label, ip, sectorNum))
+        a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.copy(dishIp = ip, sector = sectorNum))))
+        syncDish(a, s.username, s.username, ip)
+        load(a)
+    }
+
+    fun reloadSectorReports() { sectorReports.value = sectorStore.all() }
 
     fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean) = exec(tr("Payment updated")) { a ->
         offerUndo(tr("Payment of %s", s.label), listOf(s))

@@ -62,6 +62,9 @@ data class SectorReport(
     val channelWidth: String,
     val mode: String,
     val stations: List<Station>,
+    /** Processor load of the radio in percent, when it could be read. */
+    val cpu: Int? = null,
+    val uptimeSec: Long = 0,
     /** How many stations were connected in the last readings: time to count. */
     val history: List<Pair<Long, Int>> = emptyList()
 )
@@ -101,6 +104,7 @@ class SectorReportStore(context: Context) {
     private fun toJson(r: SectorReport) = JSONObject()
         .put("t", r.time).put("v", r.vendor).put("dn", r.deviceName).put("ssid", r.ssid).put("pw", r.password)
         .put("f", r.frequency).put("w", r.channelWidth).put("m", r.mode)
+        .put("cpu", r.cpu ?: JSONObject.NULL).put("ut", r.uptimeSec)
         .put("h", JSONArray().also { a -> r.history.forEach { a.put(JSONArray().put(it.first).put(it.second)) } })
         .put("s", JSONArray().also { a ->
             r.stations.forEach {
@@ -114,9 +118,10 @@ class SectorReportStore(context: Context) {
         val st = o.optJSONArray("s") ?: JSONArray()
         val h = o.optJSONArray("h") ?: JSONArray()
         return SectorReport(
-            o.optLong("t"), o.optString("v"), o.optString("dn"), o.optString("ssid"), o.optString("pw"),
-            o.optString("f"), o.optString("w"), o.optString("m"),
-            (0 until st.length()).map {
+            time = o.optLong("t"), vendor = o.optString("v"), deviceName = o.optString("dn"),
+            ssid = o.optString("ssid"), password = o.optString("pw"),
+            frequency = o.optString("f"), channelWidth = o.optString("w"), mode = o.optString("m"),
+            stations = (0 until st.length()).map {
                 val s = st.getJSONObject(it)
                 Station(
                     s.optString("mac"), s.optString("n"), s.optString("ip"),
@@ -124,7 +129,9 @@ class SectorReportStore(context: Context) {
                     s.optString("tx"), s.optString("rx"), s.optLong("up"), s.optString("d"), s.optString("pf")
                 )
             },
-            (0 until h.length()).map { h.getJSONArray(it).let { p -> p.getLong(0) to p.getInt(1) } }
+            cpu = if (o.isNull("cpu")) null else o.optInt("cpu"),
+            uptimeSec = o.optLong("ut"),
+            history = (0 until h.length()).map { h.getJSONArray(it).let { p -> p.getLong(0) to p.getInt(1) } }
         )
     }
 }
@@ -196,10 +203,23 @@ object SectorSsh {
         return all.substring(s, e)
     }
 
+    /** Two "cpu ..." lines of /proc/stat taken a second apart give the busy share. */
+    private fun cpuPercent(text: String): Int? {
+        val rows = text.lines().filter { it.startsWith("cpu") }.map { l ->
+            l.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
+        }.filter { it.size >= 4 }
+        if (rows.size < 2) return null
+        val total = rows[1].sum() - rows[0].sum()
+        val idle = (rows[1][3] + rows[1].getOrElse(4) { 0 }) - (rows[0][3] + rows[0].getOrElse(4) { 0 })
+        if (total <= 0) return null
+        return (100.0 * (total - idle) / total).toInt().coerceIn(0, 100)
+    }
+
     private fun ubiquiti(host: String, c: SshCreds, secrets: SectorSecrets): SectorReport {
         val out = exec(
             host, c, secrets,
-            "echo '##MCA'; mca-status; echo '##STA'; wstalist; echo '##CFG'; cat /tmp/system.cfg"
+            "echo '##MCA'; mca-status; echo '##STA'; wstalist; echo '##CFG'; cat /tmp/system.cfg; " +
+                "echo '##UP'; cat /proc/uptime; echo '##CPU'; head -1 /proc/stat; sleep 1; head -1 /proc/stat"
         )
         val mca = kv(section(out, "MCA"))
         val cfg = kv(section(out, "CFG").replace('\n', ','))
@@ -236,7 +256,9 @@ object SectorSsh {
             frequency = freq,
             channelWidth = mca["channelWidth"] ?: mca["chanbw"] ?: cfg["radio.1.chanbw"] ?: "",
             mode = mca["wlanOpmode"] ?: cfg["radio.1.mode"] ?: "",
-            stations = stations
+            stations = stations,
+            cpu = cpuPercent(section(out, "CPU")),
+            uptimeSec = section(out, "UP").trim().substringBefore(" ").substringBefore(".").toLongOrNull() ?: 0
         )
     }
 
@@ -246,6 +268,7 @@ object SectorSsh {
             ":put \"##ID\"; /system identity print; " +
                 ":put \"##WL\"; :do { /interface wireless print detail without-paging } on-error={ :do { /interface wifi print detail without-paging } on-error={} }; " +
                 ":put \"##SEC\"; :do { /interface wireless security-profiles print detail without-paging } on-error={}; " +
+                ":put \"##RES\"; /system resource print; " +
                 ":put \"##REG\"; :do { /interface wireless registration-table print detail without-paging } on-error={ :do { /interface wifi registration-table print detail without-paging } on-error={} }"
         )
         val id = kv(section(out, "ID").replace("name:", "name="))
@@ -270,7 +293,9 @@ object SectorSsh {
             frequency = wl["frequency"] ?: wl["channel.frequency"] ?: "",
             channelWidth = wl["channel-width"] ?: wl["channel.width"] ?: "",
             mode = wl["mode"] ?: "",
-            stations = stations
+            stations = stations,
+            cpu = Regex("cpu-load:\\s*(\\d+)").find(section(out, "RES"))?.groupValues?.get(1)?.toIntOrNull(),
+            uptimeSec = rosSeconds(Regex("uptime:\\s*(\\S+)").find(section(out, "RES"))?.groupValues?.get(1).orEmpty())
         )
     }
 }
