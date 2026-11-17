@@ -1,5 +1,9 @@
 package com.ispmanager.app.ui
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -157,18 +161,15 @@ fun FreeSubCard(vm: AppViewModel, s: Subscriber) {
         Text("Adds a simple queue on his account address with max limit 1G at the top of the list.", color = Ui.Muted, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             if (!active || stale) {
-                OutlinedButton(
-                    enabled = target != null,
-                    modifier = Modifier.weight(1f),
-                    onClick = { vm.saveFree("free-u-" + s.username, target!!, "0s-1d,sun,mon,tue,wed,thu,fri,sat", true, tr("Open speed is on")) }
-                ) { Text(if (stale) "Update address" else "Open speed") }
+                IconAction(Icons.Filled.Speed, if (stale) "Update address" else "Open speed", Modifier.weight(1f), enabled = target != null, tint = Ui.Good) {
+                    vm.saveFree("free-u-" + s.username, target!!, "0s-1d,sun,mon,tue,wed,thu,fri,sat", true, tr("Open speed is on"))
+                }
             }
             if (q != null) {
-                if (active) OutlinedButton(
-                    modifier = Modifier.weight(1f),
-                    onClick = { vm.saveFree(q.name, q.target, q.time, false, tr("Stopped")) }
-                ) { Text("Stop") }
-                OutlinedButton(modifier = Modifier.weight(1f), onClick = { vm.removeFree(q) }) { Text("Remove") }
+                if (active) IconAction(Icons.Filled.StopCircle, "Stop", Modifier.weight(1f), tint = Ui.Warn) {
+                    vm.saveFree(q.name, q.target, q.time, false, tr("Stopped"))
+                }
+                IconAction(Icons.Filled.Delete, "Remove", Modifier.weight(1f), tint = Ui.Bad) { vm.removeFree(q) }
             }
         }
         if (target == null && q == null) Text("The subscriber must be online to open his speed.", color = Ui.Muted, fontSize = 12.sp)

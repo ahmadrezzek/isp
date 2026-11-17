@@ -37,7 +37,9 @@ data class PayInfo(
     /** year -> (month -> paid) */
     val months: Map<Int, Map<Int, Boolean>> = emptyMap(),
     /** Grace date: the subscriber may stay unpaid until this day. */
-    val until: LocalDate? = null
+    val until: LocalDate? = null,
+    /** MAC address of the dish. Some dishes show no address on the sector radio, so the MAC is the reliable key. */
+    val dishMac: String = ""
 ) {
     fun isPaid(year: Int, month: Int): Boolean? = months[year]?.get(month)
 

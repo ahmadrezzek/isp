@@ -47,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -398,4 +399,34 @@ fun Text(
         maxLines = maxLines,
         overflow = overflow
     )
+}
+
+
+/** A square action: the icon says what it does, a short caption sits under it. */
+@Composable
+fun IconAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+    tint: Color = Ui.Primary,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier
+            .clip(shape)
+            .border(1.dp, Ui.Line, shape)
+            .background(Ui.Card)
+            .clickable(enabled = enabled && !busy, onClick = onClick)
+            .padding(vertical = 10.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        val c = if (enabled) tint else Ui.Muted.copy(alpha = 0.5f)
+        if (busy) androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = c)
+        else androidx.compose.material3.Icon(icon, contentDescription = tr(label), tint = c, modifier = Modifier.size(22.dp))
+        Text(label, fontSize = 11.sp, maxLines = 1, color = if (enabled) Ui.Text else Ui.Muted.copy(alpha = 0.6f))
+    }
 }

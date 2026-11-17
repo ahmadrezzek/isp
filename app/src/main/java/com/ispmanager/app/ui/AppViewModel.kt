@@ -58,7 +58,8 @@ data class SubForm(
     val day: String,
     val fee: String,
     val paid: Boolean,
-    val enabled: Boolean
+    val enabled: Boolean,
+    val dishMac: String = ""
 ) {
     fun toInfo(existing: PayInfo?): PayInfo {
         val today = LocalDate.now()
@@ -69,7 +70,9 @@ data class SubForm(
             fee = fee.trim().toDoubleOrNull(),
             sector = sector.trim().toIntOrNull(),
             dishIp = dishIp.trim(),
-            months = existing?.months ?: emptyMap()
+            months = existing?.months ?: emptyMap(),
+            until = existing?.until,
+            dishMac = CommentCodec.normalizeMac(dishMac)
         )
         if (existing == null) info = info.withMonth(today.year, today.monthValue, paid)
         return info
@@ -519,10 +522,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Links a dish seen on a sector radio to a subscriber: saves its address and the sector, and starts watching it. */
-    fun linkDish(s: Subscriber, ip: String, sectorNum: Int) = exec(tr("Dish linked to %s", s.label)) { a ->
-        logAct(tr("%s: dish %s linked to sector %s", s.label, ip, sectorNum))
-        a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.copy(dishIp = ip, sector = sectorNum))))
-        syncDish(a, s.username, s.username, ip)
+    fun linkDish(s: Subscriber, st: com.ispmanager.app.data.Station, sectorNum: Int) = exec(tr("Dish linked to %s", s.label)) { a ->
+        logAct(tr("%s: dish %s linked to sector %s", s.label, st.mac, sectorNum))
+        // The MAC is the key. The address is saved too when the radio shows one, so the router can watch the dish.
+        val info = s.info.copy(
+            dishMac = CommentCodec.normalizeMac(st.mac),
+            dishIp = if (st.ip.isNotBlank()) st.ip else s.info.dishIp,
+            sector = sectorNum
+        )
+        a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(info)))
+        if (info.dishIp.isNotBlank()) syncDish(a, s.username, s.username, info.dishIp)
         load(a)
     }
 

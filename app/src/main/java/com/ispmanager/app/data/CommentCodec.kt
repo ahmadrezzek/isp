@@ -12,7 +12,7 @@ import java.util.TreeMap
  */
 object CommentCodec {
     private val yearRe = Regex("^(\\d{4})\\s*:\\s*(.*)$")
-    private val kvRe = Regex("^(day|fee|sec|ap|until)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
+    private val kvRe = Regex("^(day|fee|sec|ap|mac|until)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
     private val monthRe = Regex("^(paid|unpaid)(\\d{1,2})$", RegexOption.IGNORE_CASE)
 
     private const val MAX_LENGTH = 250
@@ -27,6 +27,7 @@ object CommentCodec {
         var fee: Double? = null
         var sector: Int? = null
         var ap = ""
+        var mac = ""
         var until: java.time.LocalDate? = null
         val months = TreeMap<Int, Map<Int, Boolean>>()
         var plainIndex = 0
@@ -48,6 +49,7 @@ object CommentCodec {
                     "fee" -> fee = value.toDoubleOrNull()
                     "sec" -> sector = value.toIntOrNull()
                     "ap" -> ap = value
+                    "mac" -> mac = normalizeMac(value)
                     "until" -> until = try { java.time.LocalDate.parse(value) } catch (e: Exception) { null }
                 }
                 continue
@@ -58,7 +60,7 @@ object CommentCodec {
             }
             plainIndex++
         }
-        return PayInfo(name, phone, day, fee, sector, ap, months.toMap(), until)
+        return PayInfo(name, phone, day, fee, sector, ap, months.toMap(), until, mac)
     }
 
     private fun parseMonths(s: String): Map<Int, Boolean> {
@@ -69,6 +71,12 @@ object CommentCodec {
             if (month in 1..12) out[month] = m.groupValues[1].lowercase() == "paid"
         }
         return out
+    }
+
+    /** "aa-bb-cc-dd-ee-ff" or "AABB.CCDD.EEFF" to "AA:BB:CC:DD:EE:FF". Anything that is not 12 hex digits is returned trimmed. */
+    fun normalizeMac(raw: String): String {
+        val hex = raw.filter { it.isLetterOrDigit() }.uppercase()
+        return if (hex.length == 12 && hex.all { it in "0123456789ABCDEF" }) hex.chunked(2).joinToString(":") else raw.trim().uppercase()
     }
 
     private fun clean(s: String): String {
@@ -87,6 +95,7 @@ object CommentCodec {
             i.fee?.let { parts += "fee:${fmtFee(it)}" }
             i.sector?.let { parts += "sec:$it" }
             if (i.dishIp.isNotBlank()) parts += "ap:${i.dishIp.replace("|", "").trim()}"
+            if (i.dishMac.isNotBlank()) parts += "mac:${normalizeMac(i.dishMac)}"
             i.until?.let { parts += "until:$it" }
             for (y in ys) {
                 val monthsText = i.months[y].orEmpty().toSortedMap().entries

@@ -1,5 +1,13 @@
 package com.ispmanager.app.ui
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CellTower
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Router
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -126,20 +134,14 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
 
             if (s.info.phone.isNotBlank()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = {
-                            try { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + s.info.phone.filter { it.isDigit() || it == '+' }))) }
-                            catch (e: Exception) { vm.message.value = tr("No app can make calls.") }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Call") }
-                    OutlinedButton(
-                        onClick = {
-                            try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + whatsappNumber(s.info.phone)))) }
-                            catch (e: Exception) { vm.message.value = tr("No app can open WhatsApp links.") }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("WhatsApp") }
+                    IconAction(Icons.Filled.Call, "Call", Modifier.weight(1f)) {
+                        try { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + s.info.phone.filter { it.isDigit() || it == '+' }))) }
+                        catch (e: Exception) { vm.message.value = tr("No app can make calls.") }
+                    }
+                    IconAction(Icons.Filled.Chat, "WhatsApp", Modifier.weight(1f), tint = Ui.Good) {
+                        try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + whatsappNumber(s.info.phone)))) }
+                        catch (e: Exception) { vm.message.value = tr("No app can open WhatsApp links.") }
+                    }
                 }
             }
 
@@ -170,43 +172,29 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                     Text("Live traffic appears when the subscriber is online.", color = Ui.Muted, fontSize = 12.sp)
                 }
                 pingText?.let { KeyValue("Ping now", it) }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        enabled = s.online && !pinging,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            pinging = true
-                            pingText = null
-                            vm.pingAccount(s) { r, err ->
-                                pinging = false
-                                pingText = when {
-                                    err != null -> err
-                                    r == null || r.avgMs == null -> tr("No reply (%s%% loss)", r?.lossPercent ?: 100)
-                                    else -> String.format(java.util.Locale.US, "%.1f ms · %d%%", r.avgMs, r.lossPercent) + " " + tr("loss")
-                                }
+                val sectorOf = sectors.firstOrNull { it.num == s.info.sector }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    IconAction(Icons.Filled.NetworkCheck, "Ping", Modifier.weight(1f), enabled = s.online, busy = pinging) {
+                        pinging = true
+                        pingText = null
+                        vm.pingAccount(s) { r, err ->
+                            pinging = false
+                            pingText = when {
+                                err != null -> err
+                                r == null || r.avgMs == null -> tr("No reply (%s%% loss)", r?.lossPercent ?: 100)
+                                else -> String.format(java.util.Locale.US, "%.1f ms · %d%%", r.avgMs, r.lossPercent) + " " + tr("loss")
                             }
                         }
-                    ) { Text(if (pinging) "Pinging..." else "Ping account") }
-                    OutlinedButton(
-                        enabled = s.online,
-                        modifier = Modifier.weight(1f),
-                        onClick = { vm.restartConnection(s) }
-                    ) { Text("Restart connection") }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        enabled = s.online,
-                        modifier = Modifier.weight(1f),
-                        onClick = { openWeb(context, s.address) { vm.message.value = tr("Cannot open the page.") } }
-                    ) { Text("Open subscriber router") }
-                    OutlinedButton(
-                        enabled = sectors.firstOrNull { it.num == s.info.sector } != null,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            val host = sectors.firstOrNull { it.num == s.info.sector }?.host.orEmpty()
-                            openWeb(context, host) { vm.message.value = tr("Cannot open the page.") }
-                        }
-                    ) { Text("Open sector") }
+                    }
+                    IconAction(Icons.Filled.RestartAlt, "Restart", Modifier.weight(1f), enabled = s.online, tint = Ui.Warn) {
+                        vm.restartConnection(s)
+                    }
+                    IconAction(Icons.Filled.Router, "Router", Modifier.weight(1f), enabled = s.online) {
+                        openWeb(context, s.address) { vm.message.value = tr("Cannot open the page.") }
+                    }
+                    IconAction(Icons.Filled.CellTower, "Sector", Modifier.weight(1f), enabled = sectorOf != null) {
+                        openWeb(context, sectorOf?.host.orEmpty()) { vm.message.value = tr("Cannot open the page.") }
+                    }
                 }
             }
 
@@ -222,6 +210,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
             GroupLabel("Line and dish")
             SectionCard("Dish") {
                 KeyValue("Dish IP", s.info.dishIp)
+                KeyValue("Dish MAC", s.info.dishMac)
                 KeyValue(
                     "Router check",
                     when {
@@ -232,10 +221,8 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                     }
                 )
                 dishPingText?.let { KeyValue("Ping now", it) }
-                OutlinedButton(
-                    enabled = s.info.dishIp.isNotBlank() && !dishPinging,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    IconAction(Icons.Filled.NetworkCheck, "Ping", Modifier.weight(1f), enabled = s.info.dishIp.isNotBlank(), busy = dishPinging) {
                         dishPinging = true
                         dishPingText = null
                         vm.ping(s.info.dishIp) { r, err ->
@@ -247,12 +234,10 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                             }
                         }
                     }
-                ) { Text(if (dishPinging) "Pinging..." else "Ping the dish") }
-                OutlinedButton(
-                    enabled = s.info.dishIp.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { openWeb(context, s.info.dishIp) { vm.message.value = tr("Cannot open the page.") } }
-                ) { Text("Open dish") }
+                    IconAction(Icons.Filled.OpenInBrowser, "Open dish", Modifier.weight(1f), enabled = s.info.dishIp.isNotBlank()) {
+                        openWeb(context, s.info.dishIp) { vm.message.value = tr("Cannot open the page.") }
+                    }
+                }
             }
 
             DishFromSectorCard(vm, s, sectors)

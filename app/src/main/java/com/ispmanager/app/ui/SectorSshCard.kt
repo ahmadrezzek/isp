@@ -1,5 +1,8 @@
 package com.ispmanager.app.ui
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,7 +41,9 @@ import java.util.Locale
 
 /** The subscriber whose dish matches a station of the sector: by dish IP, then by name. */
 fun matchSub(st: Station, subs: List<Subscriber>): Subscriber? =
-    subs.firstOrNull { it.info.dishIp.isNotBlank() && it.info.dishIp == st.ip }
+    subs.firstOrNull {
+        it.info.dishMac.isNotBlank() && com.ispmanager.app.data.CommentCodec.normalizeMac(st.mac) == it.info.dishMac
+    } ?: subs.firstOrNull { it.info.dishIp.isNotBlank() && it.info.dishIp == st.ip }
         ?: subs.firstOrNull { st.name.isNotBlank() && (it.username.equals(st.name, true) || it.info.name.equals(st.name, true)) }
 
 fun stationFor(rep: SectorReport?, s: Subscriber): Station? =
@@ -71,13 +76,10 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
             Text("Save the SSH login of this radio to read its name, SSID, password, channel and connected dishes.", color = Ui.Muted, fontSize = 12.sp)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(onClick = { login = true }, modifier = Modifier.weight(1f)) {
-                Text(if (creds == null) "Set SSH login" else "SSH login")
+            IconAction(Icons.Filled.VpnKey, if (creds == null) "Set SSH login" else "SSH login", Modifier.weight(1f)) { login = true }
+            if (creds != null) IconAction(Icons.Filled.Refresh, "Read now", Modifier.weight(1f), enabled = busy == null, busy = busy == sector.host) {
+                vm.fetchSectorReport(sector)
             }
-            if (creds != null) OutlinedButton(
-                enabled = busy == null, modifier = Modifier.weight(1f),
-                onClick = { vm.fetchSectorReport(sector) }
-            ) { Text(if (busy == sector.host) "Reading..." else "Read now") }
         }
         if (rep != null) {
             Text(
@@ -153,17 +155,16 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
                     Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
                         list.forEach { m ->
                             Column(Modifier.fillMaxWidth().clickable {
-                                vm.linkDish(m, st.ip, sector.num); linkFor = null
+                                vm.linkDish(m, st, sector.num); linkFor = null
                             }.padding(vertical = 8.dp)) {
                                 Text(m.label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                 Text(
-                                    listOfNotNull(m.username, m.profile, if (m.info.dishIp.isNotBlank()) tr("has dish %s", m.info.dishIp) else null).joinToString(" · "),
+                                    listOfNotNull(m.username, m.profile, if (m.info.dishMac.isNotBlank() || m.info.dishIp.isNotBlank()) tr("has dish %s", m.info.dishMac.ifBlank { m.info.dishIp }) else null).joinToString(" · "),
                                     color = Ui.Muted, fontSize = 12.sp
                                 )
                             }
                         }
                     }
-                    if (st.ip.isBlank()) Text("This dish has no address in the reading, so it cannot be linked.", color = Ui.Warn, fontSize = 12.sp)
                 }
             },
             confirmButton = {},

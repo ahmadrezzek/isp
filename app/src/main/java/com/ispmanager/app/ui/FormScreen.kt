@@ -68,6 +68,7 @@ fun FormScreen(
     var profile by remember { mutableStateOf(existing?.profile ?: profiles.firstOrNull()?.name.orEmpty()) }
     var sector by remember { mutableStateOf((existing?.info?.sector ?: presetSector)?.toString().orEmpty()) }
     var dish by remember { mutableStateOf(existing?.info?.dishIp.orEmpty()) }
+    var dishMac by remember { mutableStateOf(existing?.info?.dishMac.orEmpty()) }
     var day by remember { mutableStateOf(existing?.info?.day?.toString().orEmpty()) }
     var fee by remember { mutableStateOf(existing?.info?.fee?.let { CommentCodec.fmtFee(it) }.orEmpty()) }
     var paid by remember { mutableStateOf(true) }
@@ -120,6 +121,7 @@ fun FormScreen(
                     )
                 }
                 Field(dish, { dish = it }, "Receiver dish IP", KeyboardType.Uri, "The router pings this address.")
+                Field(dishMac, { dishMac = it }, "Receiver dish MAC", KeyboardType.Ascii, "Used to find the dish on the sector radio, even when it shows no address.")
             }
             SectionCard("Billing") {
                 Field(day, { day = it }, "Payment day of the month (1 to 28)", KeyboardType.Number)
@@ -144,7 +146,7 @@ fun FormScreen(
                 }
             }
             CommentPreview(
-                CommentCodec.encode(SubForm(name, phone, username, password, profile, sector, dish, day, fee, paid, enabled).toInfo(existing?.info))
+                CommentCodec.encode(SubForm(name, phone, username, password, profile, sector, dish, day, fee, paid, enabled, dishMac).toInfo(existing?.info))
             )
             error?.let { Text(it, color = Ui.Bad) }
             Button(
@@ -160,7 +162,7 @@ fun FormScreen(
                     if (error == null) {
                         val form = SubForm(
                             name, phone, username, password, profile,
-                            sector, dish, day, if (profiles.firstOrNull { it.name == profile }?.price != null) "" else fee, paid, enabled
+                            sector, dish, day, if (profiles.firstOrNull { it.name == profile }?.price != null) "" else fee, paid, enabled, dishMac
                         )
                         if (existing == null) vm.addSubscriber(form, onSaved)
                         else vm.updateSubscriber(existing, form, onSaved)
