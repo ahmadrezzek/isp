@@ -138,7 +138,7 @@ class SectorReportStore(context: Context) {
 
 /** Reads a sector radio over SSH. Ubiquiti airOS and MikroTik are supported; each has its own commands. */
 object SectorSsh {
-    private fun exec(host: String, c: SshCreds, secrets: SectorSecrets, command: String): String {
+    internal fun exec(host: String, c: SshCreds, secrets: SectorSecrets?, command: String, connectMs: Int? = null): String {
         val jsch = JSch()
         val session = jsch.getSession(c.user, host, c.port)
         session.setPassword(c.password)
@@ -152,12 +152,14 @@ object SectorSsh {
         session.setConfig("mac.c2s", "hmac-sha2-256,hmac-sha1")
         session.setConfig("PreferredAuthentications", "password,keyboard-interactive")
         try {
-            session.connect(8000)
+            session.connect(connectMs ?: 8000)
             // Trust on first use: the radio's key is remembered and must not change.
             val fp = session.hostKey.getFingerPrint(jsch)
-            val known = secrets.fingerprint(host)
-            if (known == null) secrets.setFingerprint(host, fp)
-            else if (known != fp) throw IllegalStateException("The radio's SSH key changed. Remove the saved login and set it again if this is expected.")
+            if (secrets != null) {
+                val known = secrets.fingerprint(host)
+                if (known == null) secrets.setFingerprint(host, fp)
+                else if (known != fp) throw IllegalStateException("The radio's SSH key changed. Remove the saved login and set it again if this is expected.")
+            }
             val ch = session.openChannel("exec") as ChannelExec
             ch.setCommand(command)
             val input = ch.inputStream

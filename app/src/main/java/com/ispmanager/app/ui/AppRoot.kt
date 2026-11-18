@@ -58,6 +58,7 @@ sealed interface Screen {
     data class SectorDetail(val id: String) : Screen
     data class SectorForm(val id: String?) : Screen
     data object Speeds : Screen
+    data object DishTools : Screen
     data object RouterSettings : Screen
     data object Activity : Screen
     data object ApiGuide : Screen
@@ -151,6 +152,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                 is Screen.Form -> if (s.id != null) Screen.Detail(s.id) else Screen.List
                 is Screen.SectorForm -> if (s.id != null) Screen.SectorDetail(s.id) else Screen.Network
                 is Screen.SectorDetail -> Screen.Network
+                Screen.DishTools -> Screen.Network
                 is Screen.Detail -> Screen.List
                 Screen.Speeds, Screen.RouterSettings, Screen.Activity, Screen.ApiGuide -> Screen.Settings
                 else -> Screen.Home
@@ -196,7 +198,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                     onOpenSub = { go(Screen.Detail(it)) },
                     onOpenSector = { go(Screen.SectorDetail(it)) },
                     onAdd = { go(Screen.Form(null)) },
-                    onOpenAlerts = { setNetTab(2); go(Screen.Network) },
+                    onOpenAlerts = { setNetTab(3); go(Screen.Network) },
                     onOpenSettings = { go(Screen.Settings) }
                 )
                 Screen.List -> SubscribersScreen(
@@ -209,7 +211,12 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                     onOpenSector = { go(Screen.SectorDetail(it)) },
                     onOpenSub = { go(Screen.Detail(it)) },
                     onAddSector = { go(Screen.SectorForm(null)) },
-                    onOpenSettings = { go(Screen.Settings) }
+                    onOpenSettings = { go(Screen.Settings) },
+                    onOpenDishTools = { go(Screen.DishTools) }
+                )
+                Screen.DishTools -> DishToolsScreen(
+                    vm, onBack = { go(Screen.Network) },
+                    onOpenSector = { go(Screen.SectorDetail(it)) }
                 )
                 Screen.Billing -> PaymentsScreen(vm, onOpenSub = { go(Screen.Detail(it)) })
                 Screen.Settings -> androidx.compose.foundation.layout.Column {

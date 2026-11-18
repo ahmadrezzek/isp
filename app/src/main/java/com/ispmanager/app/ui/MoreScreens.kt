@@ -101,14 +101,16 @@ fun NetworkScreen(
     onOpenSector: (String) -> Unit,
     onOpenSub: (String) -> Unit,
     onAddSector: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenDishTools: () -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
         Bar("Network")
-        SegmentTabs(listOf(tr("Sectors"), tr("Ports"), tr("Alerts")), tab, mapOf(2 to badge), onTab)
+        SegmentTabs(listOf(tr("Sectors"), tr("Receivers"), tr("Ports"), tr("Alerts")), tab, mapOf(3 to badge), onTab)
         when (tab) {
             0 -> SectorsScreen(vm, onOpen = onOpenSector, onAdd = onAddSector, embedded = true)
-            1 -> PortsScreen(vm, embedded = true)
+            1 -> ReceiversScreen(vm, onContinue = onOpenDishTools)
+            2 -> PortsScreen(vm, embedded = true)
             else -> AlertsScreen(vm, onOpenSector = onOpenSector, onOpenSub = onOpenSub, onOpenTools = onOpenSettings, embedded = true)
         }
     }

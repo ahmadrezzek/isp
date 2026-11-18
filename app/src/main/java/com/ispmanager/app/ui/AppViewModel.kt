@@ -411,6 +411,120 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- receiver dishes: selection and bulk changes over SSH ---------------------------
+
+    /** One line of progress for a radio. state: 0 waiting, 1 working, 2 done, 3 failed. */
+    data class DishRun(val state: Int, val message: String = "", val ssid: String = "", val firmware: String = "", val station: Boolean = true)
+
+    val dishSel = MutableStateFlow<Set<String>>(emptySet())
+    val dishRuns = MutableStateFlow<Map<String, DishRun>>(emptyMap())
+    val dishBusy = MutableStateFlow(false)
+    /** Login used for the dishes in this session. Kept in memory only, never saved. */
+    private var dishCreds: com.ispmanager.app.data.SshCreds? = null
+    private val dishLimit = kotlinx.coroutines.sync.Semaphore(4)
+
+    fun setDishSelection(users: Set<String>) { dishSel.value = users }
+
+    fun clearDishSession() {
+        dishCreds = null
+        dishRuns.value = emptyMap()
+    }
+
+    private fun setRun(key: String, r: DishRun) { dishRuns.value = dishRuns.value + (key to r) }
+
+    private fun friendly(e: Throwable): String {
+        val m = e.message.orEmpty()
+        return when {
+            m.contains("Auth", true) -> tr("Wrong username or password.")
+            m.contains("timeout", true) || m.contains("refused", true) || m.contains("UnknownHost", true) ||
+                m.contains("unreachable", true) || m.contains("No route", true) -> tr("Cannot reach the radio.")
+            m.isBlank() -> e.javaClass.simpleName
+            else -> tr(m)
+        }
+    }
+
+    /** Runs [work] on each key, four at a time. Keys are dish usernames, or "sector:N" for a sector radio. */
+    private fun dishJob(
+        keys: List<String>,
+        target: (String) -> Triple<String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?>?,
+        work: suspend (String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?) -> DishRun
+    ) {
+        if (dishBusy.value) return
+        dishBusy.value = true
+        keys.forEach { setRun(it, DishRun(0)) }
+        viewModelScope.launch {
+            try {
+                kotlinx.coroutines.coroutineScope {
+                    keys.map { k ->
+                        kotlinx.coroutines.async {
+                            dishLimit.acquire()
+                            try {
+                                setRun(k, DishRun(1))
+                                val t = target(k)
+                                val r = if (t == null) DishRun(3, tr("No address or login for this radio."))
+                                else try { work(t.first, t.second, t.third) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (e: Exception) { DishRun(3, friendly(e)) }
+                                setRun(k, r)
+                            } finally { dishLimit.release() }
+                        }
+                    }.forEach { it.await() }
+                }
+            } finally {
+                dishBusy.value = false
+            }
+        }
+    }
+
+    private fun dishTarget(key: String): Triple<String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?>? {
+        val c = dishCreds ?: return null
+        if (key.startsWith("sector:")) {
+            val sec = sectors.value.firstOrNull { it.num.toString() == key.removePrefix("sector:") } ?: return null
+            val sc = sectorSecrets.get(sec.host) ?: return null
+            return Triple(sec.host, sc, sectorSecrets)
+        }
+        val host = subscribers.value.firstOrNull { it.username == key }?.info?.dishIp?.takeIf { it.isNotBlank() } ?: return null
+        return Triple(host, c, null)
+    }
+
+    /** Checks the login on every selected dish before anything is changed. */
+    fun verifyDishes(users: List<String>, user: String, password: String) {
+        if (dishBusy.value) return
+        dishCreds = com.ispmanager.app.data.SshCreds(user.trim(), password, 22)
+        dishJob(users, { dishTarget(it) }) { host, c, sec ->
+            val p = com.ispmanager.app.data.DishSsh.probe(host, c, sec)
+            DishRun(2, "", p.ssid, p.firmware, p.isStation)
+        }
+    }
+
+    fun changeDishPassword(users: List<String>, newPassword: String) {
+        val old = dishCreds ?: return
+        dishJob(users, { dishTarget(it) }) { host, c, sec ->
+            com.ispmanager.app.data.DishSsh.changePassword(host, c, newPassword, sec)
+            logAct(tr("Dish password changed on %s", host))
+            DishRun(2, tr("Password changed"))
+        }
+        // Once every selected dish has the new password, the session continues with it.
+        viewModelScope.launch {
+            while (dishBusy.value) kotlinx.coroutines.delay(500)
+            if (users.all { dishRuns.value[it]?.state == 2 }) dishCreds = old.copy(password = newPassword)
+        }
+    }
+
+    fun stageDishWireless(keys: List<String>, ssid: String, key: String) {
+        dishJob(keys, { dishTarget(it) }) { host, c, sec ->
+            com.ispmanager.app.data.DishSsh.stageWireless(host, c, ssid, key, sec)
+            DishRun(2, tr("Applied, not saved. Reverts by itself in 15 minutes."))
+        }
+    }
+
+    fun confirmDishWireless(keys: List<String>, ssid: String) {
+        dishJob(keys, { dishTarget(it) }) { host, c, sec ->
+            com.ispmanager.app.data.DishSsh.confirmWireless(host, c, ssid, sec)
+            logAct(tr("Wireless settings saved on %s", host))
+            DishRun(2, tr("Saved"))
+        }
+    }
+
     fun loadSecurity() = exec { a -> security.value = a.securityInfo() }
 
     // ---- plumbing --------------------------------------------------------------
