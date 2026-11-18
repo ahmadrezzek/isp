@@ -85,8 +85,12 @@ class MonitorService : Service() {
         var lastSectorRead = 0L
 
         while (scope.isActive) {
-            val store = ConnectionStore(this)
-            val conn = store.loadAll().firstOrNull { it.id == store.loadActiveId() }
+            val conn = try {
+                val store = ConnectionStore(this)
+                store.loadAll().firstOrNull { it.id == store.loadActiveId() }
+            } catch (e: Exception) {
+                null // the encrypted store can fail to open on some phones; try again next round
+            }
             if (conn == null) {
                 updateOngoing(tr("No router configured"))
             } else {
@@ -96,12 +100,12 @@ class MonitorService : Service() {
                     prevConnId = conn.id
                 }
                 try {
-                    val snap = Monitor.poll(RouterApi(conn))
+                    val api = RouterApi(conn)
+                    val snap = Monitor.poll(api)
                     val events = Monitor.diff(prev, snap)
                     log.add(events)
                     events.filter { it.kind in NOTIFY_KINDS }.forEach { notifyEvent(it) }
                     prev = snap
-                    val api = RouterApi(conn)
                     val total = snap.subs.size
                     WidgetState(this).save(snap.activeNames.distinct().size, total, snap.sectors.count { it.isDown })
                     StatusWidget.refresh(this)

@@ -653,7 +653,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         for (r in rows) {
             if (r.username in known) { duplicate++; continue }
             try {
-                var info = PayInfo(r.name, r.phone, r.day, r.fee, r.sector, r.dishIp)
+                var info = PayInfo(r.name, r.phone, r.day, r.fee, r.sector, r.dishIp, dishMac = r.dishMac)
                 r.paid?.let { info = info.withMonth(today.year, today.monthValue, it) }
                 a.addSecret(r.username, r.password, r.profile, CommentCodec.encode(info), false)
                 known += r.username

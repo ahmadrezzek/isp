@@ -8,7 +8,9 @@ data class Snapshot(
     val subs: Map<String, Pair<String, Int?>>,
     val ports: List<Port>,
     /** Names of the PPP sessions that are connected right now (a repeated name = two sessions). */
-    val activeNames: List<String> = emptyList()
+    val activeNames: List<String> = emptyList(),
+    /** False when the session list could not be read, so no conclusion may be drawn from it. */
+    val activeKnown: Boolean = true
 )
 
 object Monitor {
@@ -24,11 +26,12 @@ object Monitor {
         } catch (e: Exception) {
             emptyMap()
         }
-        val active = try { api.activeNames() } catch (e: Exception) { emptyList() }
+        var activeKnown = true
+        val active = try { api.activeNames() } catch (e: Exception) { activeKnown = false; emptyList() }
         return Snapshot(
             sectors, dishes, subs,
             ports.map { p -> rates[p.name]?.let { p.copy(rate = it.first, fullDuplex = it.second) } ?: p },
-            active
+            active, activeKnown
         )
     }
 
@@ -87,13 +90,14 @@ object Monitor {
         }
 
         // Many subscribers gone at once usually means a general fault, not one customer's problem.
-        if (prev.activeNames.size >= 8 && out.none { it.kind == "sector_down" }) {
+        if (prev.activeKnown && cur.activeKnown && prev.activeNames.size >= 8 && out.none { it.kind == "sector_down" }) {
             val dropped = prev.activeNames.size - cur.activeNames.size
             if (dropped >= maxOf(8, prev.activeNames.size * 15 / 100)) {
                 out += AlertEvent(now, "mass_drop", listOf(dropped.toString(), cur.activeNames.size.toString(), prev.activeNames.size.toString()))
             }
         }
 
+        if (!cur.activeKnown) return out
         val dupBefore = prev.activeNames.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
         val dupNow = cur.activeNames.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
         for (u in dupNow - dupBefore) {

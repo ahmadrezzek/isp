@@ -12,7 +12,8 @@ data class ImportRow(
     val dishIp: String,
     val day: Int?,
     val fee: Double?,
-    val paid: Boolean?
+    val paid: Boolean?,
+    val dishMac: String = ""
 )
 
 object Csv {
@@ -83,6 +84,7 @@ object Csv {
                     dishIp = get("dish_ip", "dish", "ap"),
                     day = get("day").toIntOrNull()?.coerceIn(1, 28),
                     fee = get("fee").toDoubleOrNull(),
+                    dishMac = CommentCodec.normalizeMac(get("dish_mac", "mac")),
                     paid = when (get("paid").lowercase()) {
                         "yes", "paid", "1", "true" -> true
                         "no", "unpaid", "0", "false" -> false
@@ -95,7 +97,7 @@ object Csv {
     }
 
     fun export(subs: List<Subscriber>, today: LocalDate = LocalDate.now()): String {
-        val sb = StringBuilder("name,phone,username,password,profile,sector,dish_ip,day,fee,paid,disabled,payments\n")
+        val sb = StringBuilder("name,phone,username,password,profile,sector,dish_ip,day,fee,paid,disabled,payments,dish_mac\n")
         for (s in subs) {
             val i = s.info
             val paid = when (i.isPaid(today.year, today.monthValue)) { true -> "yes"; false -> "no"; null -> "" }
@@ -104,7 +106,8 @@ object Csv {
                     i.name, i.phone, s.username, "", s.profile,
                     i.sector?.toString().orEmpty(), i.dishIp, i.day?.toString().orEmpty(),
                     i.fee?.let { CommentCodec.fmtFee(it) }.orEmpty(), paid,
-                    if (s.disabled) "yes" else "no", s.rawComment.substringAfter("|", "").substringAfter("|", "")
+                    if (s.disabled) "yes" else "no", s.rawComment.substringAfter("|", "").substringAfter("|", ""),
+                    i.dishMac
                 ).joinToString(",") { quote(it) }
             ).append('\n')
         }
