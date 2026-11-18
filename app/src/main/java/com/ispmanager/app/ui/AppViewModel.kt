@@ -41,6 +41,7 @@ import com.ispmanager.app.data.mbps
 import com.ispmanager.app.data.payStatus
 import com.ispmanager.app.service.StatusWidget
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -456,7 +457,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 kotlinx.coroutines.coroutineScope {
                     keys.map { k ->
-                        kotlinx.coroutines.async {
+                        async {
                             dishLimit.acquire()
                             try {
                                 setRun(k, DishRun(1))
