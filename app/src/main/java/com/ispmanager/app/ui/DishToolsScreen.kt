@@ -95,6 +95,10 @@ fun DishToolsScreen(vm: AppViewModel, onBack: () -> Unit, onOpenSector: (String)
                             }
                         }
                     }
+                    OutlinedButton(
+                        enabled = !busy && ok > 0, modifier = Modifier.fillMaxWidth(),
+                        onClick = { vm.inspectDishes(chosen.filter { runs[it.username]?.state == 2 }.map { it.username }.take(3)) }
+                    ) { Text("Inspect the configuration (first 3, read only)") }
                     chosen.forEach { RunRow(it.label, it.info.dishIp, runs[it.username]) }
                 }
                 else -> SettingsStep(vm, verified, apKeys, sectors, runs, busy, onOpenSector)

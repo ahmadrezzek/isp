@@ -109,29 +109,69 @@ object DishSsh {
         return (1..8).map { salts[r.nextInt(salts.length)] }.joinToString("")
     }
 
-    /** Changes the radio's login password, saves it, restarts the radio and checks the new password works. */
+    /** Read only: uptime, the user lines of the configuration (hashes cut short) and the tools the radio has. */
+    suspend fun inspect(host: String, c: SshCreds, secrets: SectorSecrets? = null): String {
+        val out = run(
+            host, c,
+            "echo '##UP'; cut -d' ' -f1 /proc/uptime; " +
+                "echo '##CFG'; grep -E '^users\\.[0-9]+\\.(name|password|status)=' /tmp/system.cfg | sed -E 's/(password=.{0,7}).*/\\1.../'; " +
+                "echo '##PWD'; grep -E '^(ubnt|admin|root)' /etc/passwd | cut -c1-24; " +
+                "echo '##BIN'; for b in cfgmtd reboot setsid; do which \$b >/dev/null 2>&1 && echo \$b=yes || echo \$b=NO; done",
+            secrets
+        )
+        val up = out.substringAfter("##UP", "").substringBefore("##CFG").trim().substringBefore('.').toLongOrNull()
+        val cfg = out.substringAfter("##CFG", "").substringBefore("##PWD").trim().lines().joinToString("  ")
+        val pwd = out.substringAfter("##PWD", "").substringBefore("##BIN").trim().lines().joinToString("  ")
+        val bin = out.substringAfter("##BIN", "").trim().lines().joinToString(" ")
+        return "uptime=" + (up?.let { durationText(it) } ?: "?") + " | cfg: " + cfg + " | passwd: " + pwd + " | " + bin
+    }
+
+    /**
+     * Changes the radio's login password. The old password hash is kept in memory so that, if the radio
+     * restarts without accepting the new password, the old one is put back.
+     */
     suspend fun changePassword(host: String, c: SshCreds, newPassword: String, secrets: SectorSecrets? = null) {
         require(cleanValue(newPassword, 6, 40)) { "Invalid password" }
         require(cleanValue(c.user, 1, 32)) { "Invalid user name" }
-        val hash = Md5Crypt.hash(newPassword, newSalt())
-        val out = run(
+        val before = run(
             host, c,
             "grep -q '^users\\.1\\.password=' /tmp/system.cfg || { echo NOUSER; exit 1; }; " +
                 "[ \"\$(grep '^users\\.1\\.name=' /tmp/system.cfg | cut -d= -f2)\" = '${c.user}' ] || { echo OTHERUSER; exit 1; }; " +
-                "cp /tmp/system.cfg /tmp/system.cfg.app-bak; " +
-                "sed -i 's|^users\\.1\\.password=.*|users.1.password=$hash|' /tmp/system.cfg; " +
-                "if cfgmtd -w -p /etc/; then echo SAVED; nohup sh -c 'sleep 2; reboot' >/dev/null 2>&1 & fi",
+                "which cfgmtd >/dev/null 2>&1 || { echo NOCFGMTD; exit 1; }; " +
+                "echo OLD=\$(grep '^users\\.1\\.password=' /tmp/system.cfg | cut -d= -f2-)",
             secrets
         )
         when {
-            "NOUSER" in out -> throw DishException("The radio has no user password entry. Not changed.")
-            "OTHERUSER" in out -> throw DishException("This login is not the radio's main user. Not changed.")
-            "SAVED" !in out -> throw DishException("The radio did not confirm the change.")
+            "NOUSER" in before -> throw DishException("The radio has no user password entry. Not changed.")
+            "OTHERUSER" in before -> throw DishException("This login is not the radio's main user. Not changed.")
+            "NOCFGMTD" in before -> throw DishException("The radio has no cfgmtd tool. Not changed.")
         }
-        delay(15000)
-        val back = waitUntilReachable(host, c.copy(password = newPassword), 150, secrets)
-            ?: throw DishException("Saved, but the radio did not answer with the new password yet. Check it.")
-        if (back.firmware.isBlank() && back.ssid.isBlank()) throw DishException("Unexpected answer after the change.")
+        val oldHash = before.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("OLD=") }?.removePrefix("OLD=").orEmpty()
+        if (oldHash.length < 8 || !oldHash.all { it.code in 33..126 && it !in "'\"\\|&`" }) {
+            throw DishException("Could not read the current password entry. Not changed.")
+        }
+        val hash = Md5Crypt.hash(newPassword, newSalt())
+        val out = run(
+            host, c,
+            "sed -i 's|^users\\.1\\.password=.*|users.1.password=$hash|' /tmp/system.cfg; " +
+                "if cfgmtd -w -p /etc/; then echo SAVED; sync; reboot; fi",
+            secrets
+        )
+        if ("SAVED" !in out) throw DishException("The radio did not confirm the change.")
+        delay(25000)
+        val back = waitUntilReachable(host, c.copy(password = newPassword), 300, secrets)
+        if (back != null) return
+        // The new password was not accepted. If the old one still works, put the old entry back.
+        val old = try { probe(host, c, secrets) } catch (e: Exception) { null }
+        if (old != null) {
+            run(
+                host, c,
+                "sed -i 's|^users\\.1\\.password=.*|users.1.password=$oldHash|' /tmp/system.cfg; cfgmtd -w -p /etc/ && echo RESTORED",
+                secrets
+            )
+            throw DishException("The radio did not apply the new password. The old one was put back.")
+        }
+        throw DishException("The radio did not answer with either password. Check it on site.")
     }
 
     fun generate(length: Int = 14): String {

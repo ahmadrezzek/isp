@@ -497,6 +497,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Read only: shows what the radio keeps for its users, to find out why a change was not applied. */
+    fun inspectDishes(users: List<String>) {
+        dishJob(users, { dishTarget(it) }) { host, c, sec ->
+            DishRun(2, com.ispmanager.app.data.DishSsh.inspect(host, c, sec))
+        }
+    }
+
     fun changeDishPassword(users: List<String>, newPassword: String) {
         val old = dishCreds ?: return
         dishJob(users, { dishTarget(it) }) { host, c, sec ->
