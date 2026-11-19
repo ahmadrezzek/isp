@@ -422,12 +422,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val dishBusy = MutableStateFlow(false)
     /** Login used for the dishes in this session. Kept in memory only, never saved. */
     private var dishCreds: com.ispmanager.app.data.SshCreds? = null
+    /** Radios whose login password was already changed in this session: key -> the password they have now. */
+    private val dishChanged = mutableMapOf<String, String>()
     private val dishLimit = kotlinx.coroutines.sync.Semaphore(4)
 
     fun setDishSelection(users: Set<String>) { dishSel.value = users }
 
     fun clearDishSession() {
         dishCreds = null
+        dishChanged.clear()
         dishRuns.value = emptyMap()
     }
 
@@ -484,13 +487,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return Triple(sec.host, sc, sectorSecrets)
         }
         val host = subscribers.value.firstOrNull { it.username == key }?.info?.dishIp?.takeIf { it.isNotBlank() } ?: return null
-        return Triple(host, c, null)
+        val own = dishChanged[key]
+        return Triple(host, if (own != null) c.copy(password = own) else c, null)
     }
 
     /** Checks the login on every selected dish before anything is changed. */
     fun verifyDishes(users: List<String>, user: String, password: String) {
         if (dishBusy.value) return
         dishCreds = com.ispmanager.app.data.SshCreds(user.trim(), password, 22)
+        dishChanged.clear()
         dishJob(users, { dishTarget(it) }) { host, c, sec ->
             val p = com.ispmanager.app.data.DishSsh.probe(host, c, sec)
             DishRun(2, "", p.ssid, p.firmware, p.isStation)
@@ -505,16 +510,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun changeDishPassword(users: List<String>, newPassword: String) {
-        val old = dishCreds ?: return
+        dishCreds ?: return
         dishJob(users, { dishTarget(it) }) { host, c, sec ->
             com.ispmanager.app.data.DishSsh.changePassword(host, c, newPassword, sec)
             logAct(tr("Dish password changed on %s", host))
             DishRun(2, tr("Password changed"))
         }
-        // Once every selected dish has the new password, the session continues with it.
+        // Each radio that took the new password is remembered with it; the others keep the old one.
         viewModelScope.launch {
             while (dishBusy.value) kotlinx.coroutines.delay(500)
-            if (users.all { dishRuns.value[it]?.state == 2 }) dishCreds = old.copy(password = newPassword)
+            users.forEach { if (dishRuns.value[it]?.state == 2 && dishRuns.value[it]?.message == tr("Password changed")) dishChanged[it] = newPassword }
         }
     }
 
