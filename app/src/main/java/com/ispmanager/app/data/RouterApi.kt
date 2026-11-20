@@ -137,6 +137,27 @@ class RouterApi(private val conn: RouterConn) {
 
     suspend fun listActive(): List<JSONObject> = objects(call("GET", "/ppp/active"))
 
+    /** Devices in the router's ARP table that are not failed, with host names from the DHCP server when it has them. */
+    suspend fun routerDevices(): List<RouterDevice> {
+        val names = try {
+            objects(call("GET", "/ip/dhcp-server/lease")).associate {
+                CommentCodec.normalizeMac(it.optString("mac-address")) to it.optString("host-name")
+            }
+        } catch (e: Exception) {
+            emptyMap()
+        }
+        return objects(call("GET", "/ip/arp"))
+            .filter { it.optString("mac-address").isNotBlank() && !it.optString("status").equals("failed", true) && it.optString("invalid") != "true" }
+            .map {
+                val mac = CommentCodec.normalizeMac(it.optString("mac-address"))
+                RouterDevice(it.optString("address"), mac, it.optString("interface"), names[mac].orEmpty(), it.optString("status"))
+            }
+            .distinctBy { it.mac + it.ip }
+            .sortedBy { ipKey(it.ip) }
+    }
+
+    private fun ipKey(ip: String): Long = ip.split(".").fold(0L) { acc, p -> acc * 256 + (p.toLongOrNull() ?: 0) }
+
     suspend fun addSecret(name: String, password: String, profile: String, comment: String, disabled: Boolean) {
         val body = JSONObject()
             .put("name", name)

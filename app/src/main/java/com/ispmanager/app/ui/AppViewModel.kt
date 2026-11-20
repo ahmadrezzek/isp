@@ -670,6 +670,113 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         load(a)
     }
 
+    // ---- discovery: devices the router sees, and radios on the phone's own network ------------
+    val routerDevices = MutableStateFlow<List<com.ispmanager.app.data.RouterDevice>>(emptyList())
+    val routerDevicesLoaded = MutableStateFlow(false)
+    val lanNetwork = MutableStateFlow("")
+    val lanHosts = MutableStateFlow<List<com.ispmanager.app.data.LanHost>>(emptyList())
+    val lanScanning = MutableStateFlow(false)
+    val lanProgress = MutableStateFlow(0f)
+    val lanScanned = MutableStateFlow(false)
+    val lanIdentity = MutableStateFlow<Map<String, com.ispmanager.app.data.DishIdentity>>(emptyMap())
+    val lanErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val lanLoginBusy = MutableStateFlow<String?>(null)
+    /** Login used for radios found on the phone's network. Kept in memory only. */
+    private var lanCreds: com.ispmanager.app.data.SshCreds? = null
+
+    fun loadRouterDevices() = exec { a ->
+        routerDevices.value = a.routerDevices()
+        routerDevicesLoaded.value = true
+    }
+
+    /** Saves a dish found by the router or on the network into the subscriber: address and MAC, and starts watching it. */
+    fun linkDishManually(s: Subscriber, ip: String, mac: String, sectorNum: Int? = null) = exec(tr("Dish linked to %s", s.label)) { a ->
+        logAct(tr("%s: dish %s linked", s.label, mac.ifBlank { ip }))
+        val info = s.info.copy(
+            dishMac = if (mac.isNotBlank()) CommentCodec.normalizeMac(mac) else s.info.dishMac,
+            dishIp = if (ip.isNotBlank()) ip else s.info.dishIp,
+            sector = sectorNum ?: s.info.sector
+        )
+        a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(info)))
+        if (info.dishIp.isNotBlank()) syncDish(a, s.username, s.username, info.dishIp)
+        load(a)
+    }
+
+    fun scanLan() {
+        if (lanScanning.value) return
+        val net = com.ispmanager.app.data.LanScan.localNetwork(application)
+        if (net == null) {
+            message.value = tr("The phone is not on a Wi-Fi network.")
+            return
+        }
+        lanNetwork.value = net.first + "/" + net.second
+        lanScanning.value = true
+        lanProgress.value = 0f
+        viewModelScope.launch {
+            try {
+                val ips = com.ispmanager.app.data.LanScan.hosts(net.first, net.second)
+                lanHosts.value = com.ispmanager.app.data.LanScan.scan(ips) { lanProgress.value = it }
+                    .sortedWith(compareByDescending<com.ispmanager.app.data.LanHost> { it.looksLikeRadio }.thenBy { it.ip.split(".").fold(0L) { a, p -> a * 256 + (p.toLongOrNull() ?: 0) } })
+                lanScanned.value = true
+            } catch (e: Exception) {
+                message.value = friendly(e)
+            } finally {
+                lanScanning.value = false
+            }
+        }
+    }
+
+    /** Logs in to one radio found on the phone's network and reads who it is. The login is reused for the next ones. */
+    fun loginLan(ip: String, user: String, password: String) {
+        if (lanLoginBusy.value != null) return
+        val creds = com.ispmanager.app.data.SshCreds(user.trim(), password, 22)
+        lanLoginBusy.value = ip
+        viewModelScope.launch {
+            try {
+                val who = com.ispmanager.app.data.DishSsh.identify(ip, creds)
+                lanCreds = creds
+                lanIdentity.value = lanIdentity.value + (ip to who)
+                lanErrors.value = lanErrors.value - ip
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lanErrors.value = lanErrors.value + (ip to friendly(e))
+            } finally {
+                lanLoginBusy.value = null
+            }
+        }
+    }
+
+    /** Same login on every radio found by the scan, one after the other. */
+    fun loginLanAll(user: String, password: String) {
+        if (lanLoginBusy.value != null) return
+        val creds = com.ispmanager.app.data.SshCreds(user.trim(), password, 22)
+        val targets = lanHosts.value.filter { it.looksLikeRadio }.map { it.ip }
+        viewModelScope.launch {
+            for (ip in targets) {
+                lanLoginBusy.value = ip
+                try {
+                    lanIdentity.value = lanIdentity.value + (ip to com.ispmanager.app.data.DishSsh.identify(ip, creds))
+                    lanErrors.value = lanErrors.value - ip
+                    lanCreds = creds
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lanErrors.value = lanErrors.value + (ip to friendly(e))
+                }
+            }
+            lanLoginBusy.value = null
+        }
+    }
+
+    fun lanLoginSaved(): Pair<String, String>? = lanCreds?.let { it.user to it.password }
+
+    fun clearLanSession() {
+        lanCreds = null
+        lanIdentity.value = emptyMap()
+        lanErrors.value = emptyMap()
+    }
+
     fun reloadSectorReports() { sectorReports.value = sectorStore.all() }
 
     fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean) = exec(tr("Payment updated")) { a ->

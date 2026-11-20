@@ -109,6 +109,37 @@ object DishSsh {
         return (1..8).map { salts[r.nextInt(salts.length)] }.joinToString("")
     }
 
+    /** Read only: who the radio is (name, MAC addresses, network it joined, access point MAC). */
+    suspend fun identify(host: String, c: SshCreds, secrets: SectorSecrets? = null): DishIdentity {
+        val out = run(
+            host, c,
+            "echo '##MAC'; for i in ath0 wifi0 eth0 br0; do m=\$(cat /sys/class/net/\$i/address 2>/dev/null); [ -n \"\$m\" ] && echo \$i=\$m; done; " +
+                "echo '##MCA'; mca-status 2>/dev/null | grep -E '^(deviceName|apMac|essid|wlanOpmode|signal|platform|firmwareVersion)='; " +
+                "echo '##CFG'; grep -E '^(resolv\\.host\\.1\\.name|wireless\\.1\\.ssid|radio\\.1\\.mode)=' /tmp/system.cfg; cat /etc/version 2>/dev/null",
+            secrets
+        )
+        if (out.isBlank()) throw DishException("This does not look like a Ubiquiti radio.")
+        fun block(a: String, b: String?) = out.substringAfter(a, "").let { if (b == null) it else it.substringBefore(b) }.trim()
+        val macs = block("##MAC", "##MCA").lines().mapNotNull { l ->
+            val v = l.substringAfter('=', "").trim()
+            if (v.length >= 12) CommentCodec.normalizeMac(v) else null
+        }.filter { it.isNotBlank() }.distinct()
+        val kv = (block("##MCA", "##CFG") + "\n" + block("##CFG", null)).lines().mapNotNull { l ->
+            val i = l.indexOf('='); if (i > 0) l.substring(0, i).trim() to l.substring(i + 1).trim() else null
+        }.toMap()
+        val version = block("##CFG", null).lines().lastOrNull { it.isNotBlank() && '=' !in it }.orEmpty()
+        return DishIdentity(
+            name = kv["deviceName"] ?: kv["resolv.host.1.name"].orEmpty(),
+            macs = macs,
+            ssid = kv["essid"] ?: kv["wireless.1.ssid"].orEmpty(),
+            apMac = CommentCodec.normalizeMac(kv["apMac"].orEmpty()),
+            mode = kv["wlanOpmode"] ?: kv["radio.1.mode"].orEmpty(),
+            signal = kv["signal"].orEmpty(),
+            platform = kv["platform"].orEmpty(),
+            firmware = kv["firmwareVersion"] ?: version
+        )
+    }
+
     /** Read only: uptime, the user lines of the configuration (hashes cut short) and the tools the radio has. */
     suspend fun inspect(host: String, c: SshCreds, secrets: SectorSecrets? = null): String {
         val out = run(

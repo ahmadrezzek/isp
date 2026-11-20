@@ -198,7 +198,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                     onOpenSub = { go(Screen.Detail(it)) },
                     onOpenSector = { go(Screen.SectorDetail(it)) },
                     onAdd = { go(Screen.Form(null)) },
-                    onOpenAlerts = { setNetTab(3); go(Screen.Network) },
+                    onOpenAlerts = { setNetTab(4); go(Screen.Network) },
                     onOpenSettings = { go(Screen.Settings) }
                 )
                 Screen.List -> SubscribersScreen(
