@@ -75,6 +75,10 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
     val cutoff by vm.cutoffDays.collectAsStateWithLifecycle()
     val reminder by vm.reminder.collectAsStateWithLifecycle()
     var reminderText by remember { mutableStateOf(reminder) }
+    val netNameSaved by vm.networkName.collectAsStateWithLifecycle()
+    val netPhoneSaved by vm.networkPhone.collectAsStateWithLifecycle()
+    var netName by remember { mutableStateOf(netNameSaved) }
+    var netPhone by remember { mutableStateOf(netPhoneSaved) }
     var pickCutoff by remember { mutableStateOf(false) }
     val ports by vm.ports.collectAsStateWithLifecycle()
     var wan by remember { mutableStateOf(vm.chosenWan()) }
@@ -192,6 +196,20 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
             }
 
             GroupLabel("Billing")
+            SectionCard("Network details") {
+                Text("Printed on every payment receipt.", color = Ui.Muted, fontSize = 12.sp)
+                OutlinedTextField(
+                    value = netName, onValueChange = { netName = it.take(40) },
+                    label = { Text("Network name") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = netPhone, onValueChange = { netPhone = it.take(20) },
+                    label = { Text("Phone number") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(onClick = { vm.setNetwork(netName.trim(), netPhone.trim()); vm.message.value = tr("Saved") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Save network details")
+                }
+            }
             SectionCard("Late subscribers") {
                 OutlinedButton(onClick = { pickCutoff = true }, modifier = Modifier.fillMaxWidth()) {
                     Text(tr("Show in the cut-off list after %s days late", cutoff))

@@ -74,6 +74,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
 
     var confirmDelete by remember { mutableStateOf(false) }
     var extendDialog by remember { mutableStateOf(false) }
+    var receiptFor by remember { mutableStateOf<List<Pair<Int, Int>>?>(null) }
     var qualityTick by remember { mutableStateOf(0) }
     var testing by remember { mutableStateOf(false) }
     var pingText by remember { mutableStateOf<String?>(null) }
@@ -434,7 +435,10 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
-                    onClick = { vm.setPaid(s, today.year, today.monthValue, true) },
+                    onClick = {
+                        vm.setPaid(s, today.year, today.monthValue, true)
+                        receiptFor = listOf(today.year to today.monthValue)
+                    },
                     modifier = Modifier.weight(1.4f)
                 ) { Text(tr("Mark %s as paid", tr(MONTHS[today.monthValue - 1]))) }
                 OutlinedButton(
@@ -443,16 +447,22 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 ) { Text(if (s.disabled) "Enable" else "Disable") }
             }
             OutlinedButton(
-                onClick = { shareReceipt(context, s, today.year, today.monthValue) },
-                enabled = s.info.isPaid(today.year, today.monthValue) == true,
+                onClick = {
+                    val paid = s.info.months.flatMap { (y, m) -> m.filter { it.value }.keys.map { y to it } }
+                    val cur = today.year to today.monthValue
+                    receiptFor = listOf(if (cur in paid) cur else paid.maxWithOrNull(compareBy({ it.first }, { it.second })) ?: cur)
+                },
+                enabled = s.info.months.any { (_, m) -> m.values.any { it } },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text(tr("Share payment receipt (%s)", tr(MONTHS[today.monthValue - 1]))) }
+            ) { Text("Payment receipt") }
             OutlinedButton(
                 onClick = { confirmDelete = true },
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Ui.Bad),
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Delete subscriber") }
         }
+
+        receiptFor?.let { ReceiptDialog(vm, s, it) { receiptFor = null } }
 
         if (extendDialog) {
             ChoiceDialog(

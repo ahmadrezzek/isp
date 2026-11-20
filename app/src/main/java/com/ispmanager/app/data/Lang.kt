@@ -75,4 +75,18 @@ class AppPrefs(context: android.content.Context) {
     var reminder: String
         get() = prefs.getString("reminder", "") ?: ""
         set(v) = prefs.edit().putString("reminder", v).apply()
+
+    /** Name and phone of the network owner, printed on every receipt. */
+    var networkName: String
+        get() = prefs.getString("net_name", "") ?: ""
+        set(v) = prefs.edit().putString("net_name", v).apply()
+
+    var networkPhone: String
+        get() = prefs.getString("net_phone", "") ?: ""
+        set(v) = prefs.edit().putString("net_phone", v).apply()
+
+    /** Bluetooth address of the receipt printer chosen last time. */
+    var printerAddress: String
+        get() = prefs.getString("printer", "") ?: ""
+        set(v) = prefs.edit().putString("printer", v).apply()
 }

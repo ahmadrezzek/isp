@@ -110,6 +110,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val autoBackup = MutableStateFlow(appPrefs.autoBackup)
     val cutoffDays = MutableStateFlow(appPrefs.cutoffDays)
     val reminder = MutableStateFlow(appPrefs.reminder)
+    val networkName = MutableStateFlow(appPrefs.networkName)
+    val networkPhone = MutableStateFlow(appPrefs.networkPhone)
     val undo = MutableStateFlow<UndoAction?>(null)
     val activity = MutableStateFlow<List<ActivityEntry>>(activityLog.all())
     val security = MutableStateFlow<SecurityInfo?>(null)
@@ -162,6 +164,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoBackup(v: Boolean) { appPrefs.autoBackup = v; autoBackup.value = v }
     fun setCutoffDays(v: Int) { appPrefs.cutoffDays = v; cutoffDays.value = v }
     fun setReminder(v: String) { appPrefs.reminder = v; reminder.value = v }
+    fun setNetwork(name: String, phone: String) {
+        appPrefs.networkName = name; networkName.value = name
+        appPrefs.networkPhone = phone; networkPhone.value = phone
+    }
+    fun printerAddress(): String = appPrefs.printerAddress
+    fun setPrinterAddress(v: String) { appPrefs.printerAddress = v }
 
     // ---- activity log and undo ------------------------------------------------
 
