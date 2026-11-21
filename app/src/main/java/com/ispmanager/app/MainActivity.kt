@@ -1,15 +1,58 @@
 package com.ispmanager.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.ispmanager.app.ui.AppRoot
+import java.io.File
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val crashFile = File(filesDir, "last-crash.txt")
+        val previous = try { if (crashFile.exists()) crashFile.readText() else null } catch (e: Exception) { null }
+        val old = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                val version = packageManager.getPackageInfo(packageName, 0).versionName
+                crashFile.writeText("Version $version\n" + e.stackTraceToString().take(3500))
+            } catch (_: Exception) {
+            }
+            old?.uncaughtException(t, e)
+        }
         enableEdgeToEdge()
-        setContent { AppRoot() }
+        setContent {
+            var shown by remember { mutableStateOf(previous) }
+            AppRoot()
+            shown?.let { text ->
+                AlertDialog(
+                    onDismissRequest = { crashFile.delete(); shown = null },
+                    title = { Text("The app closed last time") },
+                    text = { Text(text, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = androidx.compose.ui.Modifier.verticalScroll(rememberScrollState())) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("crash", text))
+                            crashFile.delete(); shown = null
+                        }) { Text("Copy and close") }
+                    },
+                    dismissButton = { TextButton(onClick = { crashFile.delete(); shown = null }) { Text("Close") } }
+                )
+            }
+        }
     }
 }

@@ -262,6 +262,8 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
                 ) { Text("Share an empty import template") }
                 Text("Passwords are never exported. Imported subscribers that already exist are skipped.", color = Ui.Muted, fontSize = 12.sp)
             }
+            val version = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (e: Exception) { "" }
+            Text("Build " + version, color = Ui.Muted, fontSize = 12.sp)
 
             SectionCard("Router backup") {
                 Button(onClick = { vm.createBackup() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
