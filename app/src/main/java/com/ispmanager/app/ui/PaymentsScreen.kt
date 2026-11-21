@@ -40,14 +40,16 @@ import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
 
-/** Country code added to local numbers that start with 0 (Syria). Change it for another country. */
-private const val COUNTRY_CODE = "963"
+/** Calling code added to local numbers that start with 0. Set from the settings. */
+object Dialing {
+    @Volatile var code: String = ""
+}
 
 internal fun whatsappNumber(phone: String): String {
-    val digits = phone.filter { it.isDigit() }
+    val digits = normalizeDigits(phone).filter { it.isDigit() }
     return when {
         digits.startsWith("00") -> digits.drop(2)
-        digits.startsWith("0") -> COUNTRY_CODE + digits.drop(1)
+        digits.startsWith("0") && Dialing.code.isNotBlank() -> Dialing.code + digits.drop(1)
         else -> digits
     }
 }

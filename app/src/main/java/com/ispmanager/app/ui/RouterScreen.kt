@@ -143,14 +143,16 @@ private fun DraftForm(
         SectionCard {
             OutlinedTextField(name, { name = it }, label = { Text("Name (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
-                host, { host = it },
+                host, { host = normalizeDigits(it) },
                 label = { Text("Router address (IP or name)") },
                 singleLine = true,
+                textStyle = numberStyle(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
-                port, { port = it },
+                port, { port = normalizeDigits(it) },
+                textStyle = numberStyle(),
                 label = { Text("Port") },
                 supportingText = { Text("The www-ssl port set on the router, for example 8443.") },
                 singleLine = true,

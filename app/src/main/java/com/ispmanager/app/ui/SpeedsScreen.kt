@@ -129,7 +129,8 @@ private fun ProfileDialog(
                     singleLine = true
                 )
                 OutlinedTextField(
-                    price, { price = it },
+                    price, { price = normalizeDigits(it) },
+                    textStyle = numberStyle(),
                     label = { Text("Monthly price (USD)") },
                     supportingText = { Text("Applies to every subscriber on this package.") },
                     singleLine = true,

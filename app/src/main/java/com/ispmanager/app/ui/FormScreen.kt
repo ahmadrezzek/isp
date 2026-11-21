@@ -37,9 +37,10 @@ internal fun Field(
 ) {
     OutlinedTextField(
         value = value,
-        onValueChange = onChange,
+        onValueChange = { onChange(if (isNumeric(keyboard)) normalizeDigits(it) else it) },
         label = { Text(label) },
         singleLine = true,
+        textStyle = if (isNumeric(keyboard)) numberStyle() else androidx.compose.material3.LocalTextStyle.current,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
         supportingText = hint?.let { { Text(it) } },
         modifier = Modifier.fillMaxWidth()

@@ -430,3 +430,25 @@ fun IconAction(
         Text(label, fontSize = 11.sp, maxLines = 1, color = if (enabled) Ui.Text else Ui.Muted.copy(alpha = 0.6f))
     }
 }
+
+
+/** Turns Arabic-Indic and Persian digits (and their separators) into the digits the router and the phone number code expect. */
+fun normalizeDigits(s: String): String = buildString(s.length) {
+    for (c in s) append(
+        when (c) {
+            in '\u0660'..'\u0669' -> '0' + (c - '\u0660')
+            in '\u06F0'..'\u06F9' -> '0' + (c - '\u06F0')
+            '\u066B' -> '.'
+            '\u066C', '\u060C' -> ','
+            else -> c
+        }
+    )
+}
+
+/** Text direction for numbers, addresses and codes: always left to right, even in the Arabic layout. */
+@androidx.compose.runtime.Composable
+fun numberStyle(): androidx.compose.ui.text.TextStyle =
+    androidx.compose.material3.LocalTextStyle.current.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr)
+
+/** Fields that hold digits, addresses or codes get the fix; plain text fields are left alone. */
+fun isNumeric(k: androidx.compose.ui.text.input.KeyboardType): Boolean = k != androidx.compose.ui.text.input.KeyboardType.Text

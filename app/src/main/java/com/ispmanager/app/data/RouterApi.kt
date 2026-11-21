@@ -146,11 +146,19 @@ class RouterApi(private val conn: RouterConn) {
         } catch (e: Exception) {
             emptyMap()
         }
+        val ports = try {
+            objects(call("GET", "/interface/bridge/host")).associate {
+                CommentCodec.normalizeMac(it.optString("mac-address")) to it.optString("on-interface")
+            }
+        } catch (e: Exception) {
+            emptyMap()
+        }
         return objects(call("GET", "/ip/arp"))
             .filter { it.optString("mac-address").isNotBlank() && !it.optString("status").equals("failed", true) && it.optString("invalid") != "true" }
             .map {
                 val mac = CommentCodec.normalizeMac(it.optString("mac-address"))
-                RouterDevice(it.optString("address"), mac, it.optString("interface"), names[mac].orEmpty(), it.optString("status"))
+                val iface = it.optString("interface")
+                RouterDevice(it.optString("address"), mac, iface, names[mac].orEmpty(), it.optString("status"), ports[mac]?.takeIf { p -> p.isNotBlank() } ?: iface)
             }
             .distinctBy { it.mac + it.ip }
             .sortedBy { ipKey(it.ip) }

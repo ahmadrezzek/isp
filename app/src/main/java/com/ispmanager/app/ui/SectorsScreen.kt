@@ -331,9 +331,10 @@ fun SectorFormScreen(vm: AppViewModel, id: String?, onBack: () -> Unit, onSaved:
     fun field(value: String, onChange: (String) -> Unit, label: String, kb: KeyboardType = KeyboardType.Text, hint: String? = null) {
         OutlinedTextField(
             value = value,
-            onValueChange = onChange,
+            onValueChange = { onChange(if (isNumeric(kb)) normalizeDigits(it) else it) },
             label = { Text(label) },
             singleLine = true,
+            textStyle = if (isNumeric(kb)) numberStyle() else androidx.compose.material3.LocalTextStyle.current,
             keyboardOptions = KeyboardOptions(keyboardType = kb),
             supportingText = hint?.let { { Text(it) } },
             modifier = Modifier.fillMaxWidth()

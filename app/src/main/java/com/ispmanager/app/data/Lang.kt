@@ -89,4 +89,9 @@ class AppPrefs(context: android.content.Context) {
     var printerAddress: String
         get() = prefs.getString("printer", "") ?: ""
         set(v) = prefs.edit().putString("printer", v).apply()
+
+    /** Calling code of the owner's country, added to local numbers for WhatsApp. */
+    var countryCode: String
+        get() = prefs.getString("country", "963") ?: "963"
+        set(v) = prefs.edit().putString("country", v).apply()
 }

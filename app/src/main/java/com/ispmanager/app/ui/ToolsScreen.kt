@@ -79,6 +79,8 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
     val netPhoneSaved by vm.networkPhone.collectAsStateWithLifecycle()
     var netName by remember { mutableStateOf(netNameSaved) }
     var netPhone by remember { mutableStateOf(netPhoneSaved) }
+    val countrySaved by vm.countryCode.collectAsStateWithLifecycle()
+    var country by remember { mutableStateOf(countrySaved) }
     var pickCutoff by remember { mutableStateOf(false) }
     val ports by vm.ports.collectAsStateWithLifecycle()
     var wan by remember { mutableStateOf(vm.chosenWan()) }
@@ -203,10 +205,19 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
                     label = { Text("Network name") }, singleLine = true, modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
-                    value = netPhone, onValueChange = { netPhone = it.take(20) },
+                    value = netPhone, onValueChange = { netPhone = normalizeDigits(it).take(20) },
+                    textStyle = numberStyle(),
                     label = { Text("Phone number") }, singleLine = true, modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedButton(onClick = { vm.setNetwork(netName.trim(), netPhone.trim()); vm.message.value = tr("Saved") }, modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = country, onValueChange = { country = normalizeDigits(it).filter { c -> c.isDigit() }.take(4) },
+                    textStyle = numberStyle(),
+                    label = { Text("Country calling code") },
+                    supportingText = { Text("Digits only, without + or 00. Added to subscriber numbers that start with 0, so WhatsApp can open them. Leave empty to use numbers as typed.") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(onClick = { vm.setNetwork(netName.trim(), netPhone.trim()); vm.setCountryCode(country); vm.message.value = tr("Saved") }, modifier = Modifier.fillMaxWidth()) {
                     Text("Save network details")
                 }
             }

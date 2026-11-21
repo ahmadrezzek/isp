@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ispmanager.app.data.DishIdentity
 import com.ispmanager.app.data.LanHost
+import com.ispmanager.app.data.RadioKind
 import com.ispmanager.app.data.RouterDevice
 import com.ispmanager.app.data.Subscriber
 import com.ispmanager.app.data.tr
@@ -52,6 +54,15 @@ fun DiscoveryScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
             FilterPill(tr("On this network"), mode == 1) { mode = 1 }
         }
         if (mode == 0) RouterDiscovery(vm, onOpenSub) else LanDiscovery(vm, onOpenSub)
+    }
+}
+
+private fun openWeb(context: android.content.Context, ip: String, ports: List<Int>) {
+    val scheme = if (80 !in ports && 443 in ports) "https" else "http"
+    try {
+        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("$scheme://$ip")))
+    } catch (e: Exception) {
+        // No browser installed.
     }
 }
 
@@ -98,12 +109,20 @@ private fun RouterDiscovery(vm: AppViewModel, onOpenSub: (String) -> Unit) {
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     var onlyDishes by remember { mutableStateOf(true) }
     var onlyFree by remember { mutableStateOf(false) }
+    var hideWan by remember { mutableStateOf(true) }
+    var picked by remember { mutableStateOf(setOf<String>()) }
     var q by remember { mutableStateOf("") }
     var linking by remember { mutableStateOf<RouterDevice?>(null) }
+    val wan by vm.routerWan.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(Unit) { if (!loaded) vm.loadRouterDevices() }
 
+    val behindWan = { d: RouterDevice -> wan.isNotBlank() && (d.port == wan || d.iface == wan) }
+    val ports = devices.filter { !hideWan || !behindWan(it) }.map { it.port }.filter { it.isNotBlank() }.distinct().sorted()
     val shown = devices
+        .filter { !hideWan || !behindWan(it) }
+        .filter { picked.isEmpty() || it.port in picked }
         .filter { !onlyDishes || it.looksLikeDish }
         .filter { !onlyFree || linkedTo(subs, it.ip, listOf(it.mac)) == null }
         .filter { q.isBlank() || it.ip.contains(q) || it.mac.contains(q, true) || it.host.contains(q, true) }
@@ -121,6 +140,16 @@ private fun RouterDiscovery(vm: AppViewModel, onOpenSub: (String) -> Unit) {
                     FilterPill(tr("Likely dishes"), onlyDishes) { onlyDishes = !onlyDishes }
                     FilterPill(tr("Not linked"), onlyFree) { onlyFree = !onlyFree }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    FilterPill(tr("Hide the internet port") + if (wan.isNotBlank()) " ($wan)" else "", hideWan) { hideWan = !hideWan }
+                }
+                if (ports.isNotEmpty()) {
+                    Text("Show only these ports", color = Ui.Muted, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        FilterPill(tr("All ports"), picked.isEmpty()) { picked = emptySet() }
+                        ports.forEach { pt -> FilterPill(pt, pt in picked) { picked = if (pt in picked) picked - pt else picked + pt } }
+                    }
+                }
                 OutlinedButton(onClick = { vm.loadRouterDevices() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
                     Text(tr("Refresh") + "  (" + shown.size + "/" + devices.size + ")")
                 }
@@ -135,13 +164,15 @@ private fun RouterDiscovery(vm: AppViewModel, onOpenSub: (String) -> Unit) {
                     if (d.looksLikeDish) Pill(tr("Dish"), androidx.compose.ui.graphics.Color.White, Ui.Primary)
                 }
                 Text(d.mac, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                val extra = listOf(d.host, d.iface).filter { it.isNotBlank() }.joinToString("  ·  ")
+                val extra = listOf(d.host, tr("Port") + " " + d.port + if (d.port != d.iface && d.iface.isNotBlank()) " (" + d.iface + ")" else "")
+                    .filter { it.isNotBlank() }.joinToString("  ·  ")
                 if (extra.isNotBlank()) Text(extra, color = Ui.Muted, fontSize = 12.sp)
                 if (sub != null) {
                     OutlinedButton(onClick = { onOpenSub(sub.id) }, modifier = Modifier.fillMaxWidth()) { Text(tr("Linked to %s", sub.label)) }
                 } else {
                     Button(onClick = { linking = d }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Link to subscriber") }
                 }
+                OutlinedButton(onClick = { openWeb(context, d.ip, listOf(80)) }, modifier = Modifier.fillMaxWidth()) { Text("Open web page") }
             }
         }
     }
@@ -189,9 +220,12 @@ private fun LanDiscovery(vm: AppViewModel, onOpenSub: (String) -> Unit) {
     var loginAll by remember { mutableStateOf(false) }
     var linking by remember { mutableStateOf<Pair<LanHost, DishIdentity>?>(null) }
     var showAll by remember { mutableStateOf(false) }
+    var kindFilter by remember { mutableStateOf<RadioKind?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     val radios = hosts.filter { it.looksLikeRadio }
-    val shown = if (showAll) hosts else radios
+    val ubnt = radios.filter { it.kind == RadioKind.UBIQUITI }
+    val shown = (if (showAll) hosts else radios).filter { kindFilter == null || it.kind == kindFilter }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -200,15 +234,22 @@ private fun LanDiscovery(vm: AppViewModel, onOpenSub: (String) -> Unit) {
     ) {
         item {
             SectionCard("Radios on this phone's network") {
-                Text("Works only while the phone is on the same Wi-Fi as the dishes. It looks for devices that answer on SSH and web ports.", color = Ui.Muted, fontSize = 12.sp)
+                Text("Works only while the phone is on the same Wi-Fi as the radios. Finds Ubiquiti (by its discovery broadcast, SSH and web ports) and MikroTik (Winbox, API and SSH ports).", color = Ui.Muted, fontSize = 12.sp)
                 if (net.isNotBlank()) Text(tr("Network") + ": " + net, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
                 Button(onClick = { vm.scanLan() }, enabled = !scanning, modifier = Modifier.fillMaxWidth()) {
                     Text(if (scanning) tr("Scanning... %s%%", (progress * 100).toInt()) else tr("Scan this network"))
                 }
                 if (scanning) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                if (scanned && radios.isNotEmpty()) {
+                if (scanned && ubnt.isNotEmpty()) {
                     OutlinedButton(onClick = { loginAll = true }, enabled = busy == null, modifier = Modifier.fillMaxWidth()) {
-                        Text(tr("Sign in to all %s radios", radios.size))
+                        Text(tr("Sign in to all %s radios", ubnt.size))
+                    }
+                }
+                if (scanned) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        FilterPill(tr("All") + " (" + radios.size + ")", kindFilter == null) { kindFilter = null }
+                        FilterPill("Ubiquiti (" + ubnt.size + ")", kindFilter == RadioKind.UBIQUITI) { kindFilter = RadioKind.UBIQUITI }
+                        FilterPill("MikroTik (" + radios.count { it.kind == RadioKind.MIKROTIK } + ")", kindFilter == RadioKind.MIKROTIK) { kindFilter = RadioKind.MIKROTIK }
                     }
                 }
                 if (scanned) {
@@ -219,11 +260,16 @@ private fun LanDiscovery(vm: AppViewModel, onOpenSub: (String) -> Unit) {
         if (scanned && shown.isEmpty()) item { Text("No radios found. Check that the phone is on the dishes' Wi-Fi.", color = Ui.Muted, modifier = Modifier.padding(8.dp)) }
         items(shown, key = { it.ip }) { h ->
             val id = who[h.ip]
-            val sub = id?.let { linkedTo(subs, h.ip, it.macs) } ?: linkedTo(subs, h.ip, emptyList())
+            val macs = id?.macs ?: listOfNotNull(h.mac.takeIf { it.isNotBlank() })
+            val sub = linkedTo(subs, h.ip, macs)
             SectionCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(h.ip, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                    if (h.looksLikeRadio) Pill(tr("Radio"), androidx.compose.ui.graphics.Color.White, Ui.Primary)
+                    when (h.kind) {
+                        RadioKind.UBIQUITI -> Pill("Ubiquiti", androidx.compose.ui.graphics.Color.White, Ui.Primary)
+                        RadioKind.MIKROTIK -> Pill("MikroTik", androidx.compose.ui.graphics.Color.White, Ui.Good)
+                        RadioKind.OTHER -> {}
+                    }
                 }
                 Text(tr("Ports") + ": " + h.ports.joinToString(", ") + if (h.banner.isNotBlank()) "  ·  " + h.banner else "", color = Ui.Muted, fontSize = 12.sp)
                 if (id != null) {
@@ -244,12 +290,29 @@ private fun LanDiscovery(vm: AppViewModel, onOpenSub: (String) -> Unit) {
                         Button(onClick = { linking = h to id }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Link to subscriber") }
                     }
                 } else {
+                    listOf(tr("Name") to h.name, "MAC" to h.mac, tr("Model") to h.model, "SSID" to h.ssid, tr("Firmware") to h.firmware)
+                        .filter { it.second.isNotBlank() }.forEach { (k, v) ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(k, color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.weight(0.4f))
+                                Text(v, fontSize = 13.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(0.6f))
+                            }
+                        }
                     errors[h.ip]?.let { Text(it, color = Ui.Bad, fontSize = 13.sp) }
-                    val saved = vm.lanLoginSaved()
-                    OutlinedButton(
-                        onClick = { if (saved != null) vm.loginLan(h.ip, saved.first, saved.second) else loginFor = h.ip },
-                        enabled = busy == null, modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (busy == h.ip) tr("Signing in...") else tr("Sign in")) }
+                    if (sub != null) {
+                        OutlinedButton(onClick = { onOpenSub(sub.id) }, modifier = Modifier.fillMaxWidth()) { Text(tr("Linked to %s", sub.label)) }
+                    } else if (h.kind == RadioKind.UBIQUITI && h.mac.isNotBlank()) {
+                        Button(onClick = { linking = h to DishIdentity(h.name, listOf(h.mac), h.ssid, "", "", "", h.model, h.firmware) }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Link to subscriber") }
+                    }
+                    if (h.kind == RadioKind.UBIQUITI) {
+                        val saved = vm.lanLoginSaved()
+                        OutlinedButton(
+                            onClick = { if (saved != null) vm.loginLan(h.ip, saved.first, saved.second) else loginFor = h.ip },
+                            enabled = busy == null, modifier = Modifier.fillMaxWidth()
+                        ) { Text(if (busy == h.ip) tr("Signing in...") else tr("Sign in to read more")) }
+                    }
+                }
+                if (h.ports.isNotEmpty()) {
+                    OutlinedButton(onClick = { openWeb(context, h.ip, h.ports) }, modifier = Modifier.fillMaxWidth()) { Text("Open web page") }
                 }
             }
         }
@@ -259,7 +322,7 @@ private fun LanDiscovery(vm: AppViewModel, onOpenSub: (String) -> Unit) {
         LoginDialog("ubnt", "", tr("Sign in to %s", ip), { u, p -> vm.loginLan(ip, u, p); loginFor = null }, { loginFor = null })
     }
     if (loginAll) {
-        LoginDialog("ubnt", "", tr("Sign in to all %s radios", radios.size), { u, p -> vm.loginLanAll(u, p); loginAll = false }, { loginAll = false })
+        LoginDialog("ubnt", "", tr("Sign in to all %s radios", ubnt.size), { u, p -> vm.loginLanAll(u, p); loginAll = false }, { loginAll = false })
     }
     linking?.let { (h, id) ->
         SubscriberPicker(

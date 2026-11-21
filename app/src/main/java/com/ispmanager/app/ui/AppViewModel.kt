@@ -112,6 +112,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val reminder = MutableStateFlow(appPrefs.reminder)
     val networkName = MutableStateFlow(appPrefs.networkName)
     val networkPhone = MutableStateFlow(appPrefs.networkPhone)
+    val countryCode = MutableStateFlow(appPrefs.countryCode.also { Dialing.code = it })
     val undo = MutableStateFlow<UndoAction?>(null)
     val activity = MutableStateFlow<List<ActivityEntry>>(activityLog.all())
     val security = MutableStateFlow<SecurityInfo?>(null)
@@ -167,6 +168,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setNetwork(name: String, phone: String) {
         appPrefs.networkName = name; networkName.value = name
         appPrefs.networkPhone = phone; networkPhone.value = phone
+    }
+    /** Calling code added to local numbers that start with 0. Digits only, no + or 00. Empty leaves numbers as typed. */
+    fun setCountryCode(v: String) {
+        val clean = normalizeDigits(v).filter { it.isDigit() }.take(4)
+        appPrefs.countryCode = clean; countryCode.value = clean; Dialing.code = clean
     }
     fun printerAddress(): String = appPrefs.printerAddress
     fun setPrinterAddress(v: String) { appPrefs.printerAddress = v }
@@ -673,6 +679,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- discovery: devices the router sees, and radios on the phone's own network ------------
     val routerDevices = MutableStateFlow<List<com.ispmanager.app.data.RouterDevice>>(emptyList())
     val routerDevicesLoaded = MutableStateFlow(false)
+    /** The internet-facing port of the router, so devices behind it can be hidden. */
+    val routerWan = MutableStateFlow("")
     val lanNetwork = MutableStateFlow("")
     val lanHosts = MutableStateFlow<List<com.ispmanager.app.data.LanHost>>(emptyList())
     val lanScanning = MutableStateFlow(false)
@@ -686,6 +694,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadRouterDevices() = exec { a ->
         routerDevices.value = a.routerDevices()
+        routerWan.value = resolveWan(a).orEmpty()
         routerDevicesLoaded.value = true
     }
 
@@ -715,7 +724,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val ips = com.ispmanager.app.data.LanScan.hosts(net.first, net.second)
-                lanHosts.value = com.ispmanager.app.data.LanScan.scan(ips) { lanProgress.value = it }
+                lanHosts.value = com.ispmanager.app.data.LanScan.scan(ips, com.ispmanager.app.data.LanScan.broadcast(net.first, net.second)) { lanProgress.value = it }
                     .sortedWith(compareByDescending<com.ispmanager.app.data.LanHost> { it.looksLikeRadio }.thenBy { it.ip.split(".").fold(0L) { a, p -> a * 256 + (p.toLongOrNull() ?: 0) } })
                 lanScanned.value = true
             } catch (e: Exception) {
@@ -751,7 +760,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loginLanAll(user: String, password: String) {
         if (lanLoginBusy.value != null) return
         val creds = com.ispmanager.app.data.SshCreds(user.trim(), password, 22)
-        val targets = lanHosts.value.filter { it.looksLikeRadio }.map { it.ip }
+        val targets = lanHosts.value.filter { it.kind == com.ispmanager.app.data.RadioKind.UBIQUITI }.map { it.ip }
         viewModelScope.launch {
             for (ip in targets) {
                 lanLoginBusy.value = ip

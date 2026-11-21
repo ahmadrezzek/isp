@@ -17,9 +17,12 @@ import kotlinx.coroutines.withContext
 data class RouterDevice(
     val ip: String,
     val mac: String,
+    /** Interface of the ARP entry. Often a bridge. */
     val iface: String,
     val host: String,
-    val status: String
+    val status: String,
+    /** The physical port the device sits behind, from the bridge host table. Same as [iface] when the router does not say. */
+    val port: String = iface
 ) {
     /** Only a hint: the first bytes of the MAC belong to Ubiquiti, the maker of most dishes. */
     val looksLikeDish: Boolean get() = Oui.isUbiquiti(mac)
@@ -35,10 +38,26 @@ object Oui {
     fun isUbiquiti(mac: String): Boolean = CommentCodec.normalizeMac(mac).take(8) in UBIQUITI
 }
 
-/** A host on the phone's own network that answered on the usual radio ports. */
-data class LanHost(val ip: String, val ports: List<Int>, val banner: String) {
-    /** airOS radios answer SSH with a Dropbear banner and also serve a web page. */
-    val looksLikeRadio: Boolean get() = 22 in ports && banner.contains("dropbear", true) && (80 in ports || 443 in ports)
+enum class RadioKind { UBIQUITI, MIKROTIK, OTHER }
+
+/** A host on the phone's own network that answered on a usual radio port or on the Ubiquiti discovery broadcast. */
+data class LanHost(
+    val ip: String,
+    val ports: List<Int>,
+    val banner: String,
+    val mac: String = "",
+    val name: String = "",
+    val model: String = "",
+    val ssid: String = "",
+    val firmware: String = ""
+) {
+    val kind: RadioKind
+        get() = when {
+            banner.contains("ROSSSH", true) || 8291 in ports || 8728 in ports -> RadioKind.MIKROTIK
+            mac.isNotBlank() || (22 in ports && banner.contains("dropbear", true) && (80 in ports || 443 in ports)) -> RadioKind.UBIQUITI
+            else -> RadioKind.OTHER
+        }
+    val looksLikeRadio: Boolean get() = kind != RadioKind.OTHER
 }
 
 /** What a radio says about itself after logging in. */
@@ -96,21 +115,91 @@ object LanScan {
         ""
     }
 
-    /** Tries SSH, HTTP and HTTPS on every address, 96 at a time. [onProgress] gets a value from 0 to 1. */
-    suspend fun scan(ips: List<String>, onProgress: (Float) -> Unit): List<LanHost> = withContext(Dispatchers.IO) {
+    /** The broadcast address of the network, for the Ubiquiti discovery packet. */
+    fun broadcast(ip: String, prefix: Int): String {
+        val parts = ip.split(".").map { it.toInt() }
+        val value = (parts[0] shl 24) or (parts[1] shl 16) or (parts[2] shl 8) or parts[3]
+        val p = prefix.coerceIn(22, 30)
+        val mask = -1 shl (32 - p)
+        val b = (value and mask) or mask.inv()
+        return "${(b ushr 24) and 255}.${(b ushr 16) and 255}.${(b ushr 8) and 255}.${b and 255}"
+    }
+
+    /**
+     * Ubiquiti radios answer a small broadcast on UDP port 10001 with their MAC, name and model,
+     * without any login. Anything that does not parse is ignored.
+     */
+    private fun ubiquitiBroadcast(broadcast: String): Map<String, LanHost> {
+        val found = mutableMapOf<String, LanHost>()
+        try {
+            java.net.DatagramSocket().use { sock ->
+                sock.broadcast = true
+                sock.soTimeout = 400
+                val req = byteArrayOf(1, 0, 0, 0)
+                for (target in listOf(broadcast, "255.255.255.255")) {
+                    try { sock.send(java.net.DatagramPacket(req, req.size, java.net.InetAddress.getByName(target), 10001)) } catch (e: Exception) { /* try the next */ }
+                }
+                val end = System.currentTimeMillis() + 2500
+                val buf = ByteArray(2048)
+                while (System.currentTimeMillis() < end) {
+                    val pkt = java.net.DatagramPacket(buf, buf.size)
+                    try { sock.receive(pkt) } catch (e: java.net.SocketTimeoutException) { continue }
+                    val host = parseUbiquiti(buf.copyOf(pkt.length), pkt.address.hostAddress.orEmpty())
+                    if (host != null) found[host.ip] = host
+                }
+            }
+        } catch (e: Exception) {
+            // No broadcast on this network; the port scan still works.
+        }
+        return found
+    }
+
+    private fun parseUbiquiti(d: ByteArray, from: String): LanHost? {
+        if (d.size < 8 || d[0].toInt() != 1) return null
+        var i = 4
+        var mac = ""; var ip = from; var name = ""; var model = ""; var ssid = ""; var fw = ""
+        fun hex(b: ByteArray) = b.joinToString(":") { "%02X".format(it.toInt() and 255) }
+        while (i + 3 <= d.size) {
+            val type = d[i].toInt() and 255
+            val len = ((d[i + 1].toInt() and 255) shl 8) or (d[i + 2].toInt() and 255)
+            i += 3
+            if (len < 0 || i + len > d.size) break
+            val v = d.copyOfRange(i, i + len)
+            fun text() = String(v, Charsets.UTF_8).trim { it <= ' ' }
+            when (type) {
+                0x01 -> if (len == 6 && mac.isBlank()) mac = hex(v)
+                0x02 -> if (len == 10) { mac = hex(v.copyOfRange(0, 6)); ip = v.copyOfRange(6, 10).joinToString(".") { (it.toInt() and 255).toString() } }
+                0x03 -> fw = text()
+                0x0B -> name = text()
+                0x0C -> if (model.isBlank()) model = text()
+                0x14 -> model = text()
+                0x0D -> ssid = text()
+            }
+            i += len
+        }
+        if (mac.isBlank()) return null
+        return LanHost(ip, emptyList(), "", mac, name, model, ssid, fw)
+    }
+
+    /** Tries the usual radio ports on every address, 96 at a time, plus the Ubiquiti broadcast. [onProgress] gets a value from 0 to 1. */
+    suspend fun scan(ips: List<String>, broadcast: String, onProgress: (Float) -> Unit): List<LanHost> = withContext(Dispatchers.IO) {
         val gate = Semaphore(96)
         var done = 0
         coroutineScope {
-            ips.map { ip ->
+            val udp = async { ubiquitiBroadcast(broadcast) }
+            val tcp = ips.map { ip ->
                 async {
                     gate.withPermit {
-                        val ports = listOf(22, 80, 443).filter { open(ip, it, 600) }
+                        val ports = listOf(22, 80, 443, 8291, 8728).filter { open(ip, it, 600) }
                         val b = if (22 in ports) banner(ip) else ""
                         synchronized(this@LanScan) { done++; if (done % 8 == 0 || done == ips.size) onProgress(done.toFloat() / ips.size) }
                         if (ports.isEmpty()) null else LanHost(ip, ports, b)
                     }
                 }
             }.awaitAll().filterNotNull()
+            val seen = udp.await()
+            val merged = tcp.map { h -> seen[h.ip]?.copy(ports = h.ports, banner = h.banner) ?: h }
+            merged + seen.values.filter { u -> tcp.none { it.ip == u.ip } }
         }
     }
 }
