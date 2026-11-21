@@ -138,7 +138,6 @@ private fun HotspotStatus(vm: AppViewModel) {
                 SectionCard(p.name) {
                     if (p.rateLimit.isNotBlank()) Text(tr("Speed") + ": " + p.rateLimit, fontSize = 13.sp)
                     if (p.sharedUsers.isNotBlank()) Text(tr("Devices per card") + ": " + p.sharedUsers, fontSize = 13.sp)
-                    p.price?.let { Text(tr("Price") + ": $" + com.ispmanager.app.data.CommentCodec.fmtFee(it), fontSize = 13.sp) }
                     Text(
                         when {
                             p.hasOurScript -> tr("Card script installed")
@@ -165,7 +164,7 @@ private fun HotspotStatus(vm: AppViewModel) {
         val e = editing
         ProfileDialog(
             initial = e,
-            onSave = { n, r, sh, pr -> vm.saveHsProfile(e?.id, n, r, sh, pr, e?.extraComment.orEmpty()) { adding = false; editing = null } },
+            onSave = { n, r, sh -> vm.saveHsProfile(e?.id, n, r, sh) { adding = false; editing = null } },
             onDismiss = { adding = false; editing = null }
         )
     }
@@ -220,11 +219,10 @@ private fun HotspotStatus(vm: AppViewModel) {
 }
 
 @Composable
-private fun ProfileDialog(initial: HotspotProfile?, onSave: (String, String, String, Double?) -> Unit, onDismiss: () -> Unit) {
+private fun ProfileDialog(initial: HotspotProfile?, onSave: (String, String, String) -> Unit, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
     var rate by remember { mutableStateOf(initial?.rateLimit.orEmpty()) }
     var shared by remember { mutableStateOf(initial?.sharedUsers.orEmpty()) }
-    var price by remember { mutableStateOf(initial?.price?.let { com.ispmanager.app.data.CommentCodec.fmtFee(it) }.orEmpty()) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) tr("Add a package") else tr("Edit")) },
@@ -240,14 +238,9 @@ private fun ProfileDialog(initial: HotspotProfile?, onSave: (String, String, Str
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    price, { price = normalizeDigits(it) }, label = { Text("Price (USD)") }, singleLine = true, textStyle = numberStyle(),
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(name, rate, shared, price.toDoubleOrNull()) }, enabled = name.isNotBlank()) { Text("Save") } },
+        confirmButton = { TextButton(onClick = { onSave(name, rate, shared) }, enabled = name.isNotBlank()) { Text("Save") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }

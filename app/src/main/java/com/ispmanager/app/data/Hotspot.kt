@@ -51,7 +51,7 @@ data class RogueDhcp(val iface: String, val mac: String, val port: String)
 
 enum class CardState { NEW, USED, EXPIRED }
 
-/** A card is a hotspot user whose comment starts with "card". Printed on paper, it is the login the customer types. */
+/** A card is a hotspot user whose email field starts with "card": the details are there (validity, batch, price). The comment keeps only the first login time. Printed on paper, it is the login the customer types. */
 data class HotspotCard(
     val id: String,
     val name: String,
@@ -61,6 +61,8 @@ data class HotspotCard(
     val comment: String,
     val validity: String,
     val batch: String,
+    /** Price of this card in USD, chosen when the card was made. Empty when none. */
+    val price: String,
     /** First login as the router wrote it (clock text), or empty while the card is unused. */
     val firstAt: String,
     val expired: Boolean,
@@ -81,9 +83,10 @@ data class HotspotCard(
 }
 
 object CardCodec {
-    fun isCard(comment: String) = comment.startsWith("card")
+    fun isCard(email: String) = email.startsWith("card")
 
-    fun encode(validity: String, batch: String): String = "card v=$validity b=$batch"
+    fun encode(validity: String, batch: String, price: String): String =
+        "card v=$validity b=$batch" + if (price.isNotBlank()) " p=$price" else ""
 
     fun tokens(comment: String): Map<String, String> =
         comment.split(' ').mapNotNull { t -> val i = t.indexOf('='); if (i > 0) t.substring(0, i) to t.substring(i + 1) else null }.toMap()
@@ -98,28 +101,31 @@ object HotspotScripts {
     /** Runs when a card logs in. The first time, it writes the moment of the login into the card's comment. */
     val ON_LOGIN = """$BEGIN
 :do {
-:local c [/ip hotspot user get [/ip hotspot user find where name=${'$'}user] comment]
-:if ([:pick ${'$'}c 0 4] = "card" && [:find ${'$'}c "first="] < 0) do={
-/ip hotspot user set [/ip hotspot user find where name=${'$'}user] comment=(${'$'}c . " first=" . [:tostr [:timestamp]] . " at=" . [/system clock get date] . "_" . [/system clock get time])
+:local u [/ip hotspot user find where name=${'$'}user]
+:local e [/ip hotspot user get ${'$'}u email]
+:local c [/ip hotspot user get ${'$'}u comment]
+:if ([:pick ${'$'}e 0 4] = "card" && [:typeof [:find ${'$'}c "first="]] = "nil") do={
+/ip hotspot user set ${'$'}u comment=(${'$'}c . "first=" . [:tostr [:timestamp]] . " at=" . [/system clock get date] . "_" . [/system clock get time])
 }
 } on-error={}
 $END"""
 
     /** Runs every minute: cards whose time since the first login passed their validity are disabled and kicked out. */
     val MONITOR_SOURCE = """:local now [:timestamp]
-:foreach u in=[/ip hotspot user find where comment~"first=" and disabled=no] do={
+:foreach u in=[/ip hotspot user find where email~"^card" and comment~"first=" and disabled=no] do={
 :do {
 :local c [/ip hotspot user get ${'$'}u comment]
-:if ([:find ${'$'}c "expired"] < 0) do={
-:local p [:find ${'$'}c " v="]
-:local f [:find ${'$'}c " first="]
-:if (${'$'}p >= 0 && ${'$'}f >= 0) do={
-:local vs [:pick ${'$'}c (${'$'}p + 3) [:len ${'$'}c]]
+:local em [/ip hotspot user get ${'$'}u email]
+:if ([:typeof [:find ${'$'}c "expired"]] = "nil") do={
+:local p [:find ${'$'}em " v="]
+:local f [:find ${'$'}c "first="]
+:if ([:typeof ${'$'}p] != "nil" && [:typeof ${'$'}f] != "nil") do={
+:local vs [:pick ${'$'}em (${'$'}p + 3) [:len ${'$'}em]]
 :local e [:find ${'$'}vs " "]
-:if (${'$'}e >= 0) do={ :set vs [:pick ${'$'}vs 0 ${'$'}e] }
-:local fs [:pick ${'$'}c (${'$'}f + 7) [:len ${'$'}c]]
+:if ([:typeof ${'$'}e] != "nil") do={ :set vs [:pick ${'$'}vs 0 ${'$'}e] }
+:local fs [:pick ${'$'}c (${'$'}f + 6) [:len ${'$'}c]]
 :set e [:find ${'$'}fs " "]
-:if (${'$'}e >= 0) do={ :set fs [:pick ${'$'}fs 0 ${'$'}e] }
+:if ([:typeof ${'$'}e] != "nil") do={ :set fs [:pick ${'$'}fs 0 ${'$'}e] }
 :if ((${'$'}now - [:totime ${'$'}fs]) >= [:totime ${'$'}vs]) do={
 :local name [/ip hotspot user get ${'$'}u name]
 /ip hotspot user set ${'$'}u disabled=yes comment=(${'$'}c . " expired=1")

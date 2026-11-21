@@ -103,6 +103,7 @@ private fun CardRow(c: HotspotCard) {
             }
         }
         if (c.password.isNotBlank() && c.password != c.name) Text(tr("Password") + ": " + c.password, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+        if (c.price.isNotBlank()) Text(tr("Price") + ": $" + c.price, fontSize = 13.sp)
         Text(c.profile + if (c.validity.isNotBlank()) "  ·  " + tr("Valid for") + " " + c.validity else "", color = Ui.Muted, fontSize = 12.sp)
         if (c.firstAt.isNotBlank()) {
             val first = c.firstTime
@@ -130,6 +131,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit) {
     var passChars by remember { mutableStateOf(0) }
     var valid by remember { mutableStateOf("1") }
     var unit by remember { mutableStateOf("d") }
+    var price by remember { mutableStateOf("") }
     var limitH by remember { mutableStateOf("") }
     var limitMb by remember { mutableStateOf("") }
 
@@ -152,11 +154,16 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit) {
             OutlinedButton(onClick = { pickProfile = true }, enabled = profiles.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
                 Text(profileName.ifBlank { tr("Choose a package") })
             }
-            chosen?.price?.let { Text(tr("Price") + ": $" + com.ispmanager.app.data.CommentCodec.fmtFee(it), color = Ui.Muted, fontSize = 13.sp) }
             problem?.let { Text(it, color = Ui.Warn, fontSize = 13.sp) }
         }
         SectionCard("How many") {
             NumField(count, { count = it }, "Number of cards", "From 1 to 500.")
+        }
+        SectionCard("Price") {
+            OutlinedTextField(
+                price, { price = normalizeDigits(it).filter { c -> c.isDigit() || c == '.' }.take(8) }, label = { Text("Price of each card (USD)") }, singleLine = true, textStyle = numberStyle(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), supportingText = { Text("Optional. Saved on every card and used in the sales figures.") }, modifier = Modifier.fillMaxWidth()
+            )
         }
         SectionCard("User name") {
             OutlinedTextField(prefix, { prefix = it.filter { c -> c.code in 33..126 }.take(6) }, label = { Text("Prefix (optional)") }, singleLine = true, textStyle = numberStyle(), modifier = Modifier.fillMaxWidth())
@@ -196,7 +203,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit) {
                 vm.generateCards(
                     CardSpec(
                         profile = profileName, count = countN ?: 1, prefix = prefix, nameLen = nameN ?: 6, nameMode = nameMode,
-                        passMode = passMode, passLen = passN ?: 6, passMode2 = passChars, validityValue = validN ?: 1, validityUnit = unit,
+                        passMode = passMode, passLen = passN ?: 6, passMode2 = passChars, price = price.toDoubleOrNull()?.let { com.ispmanager.app.data.CommentCodec.fmtFee(it) }.orEmpty(), validityValue = validN ?: 1, validityUnit = unit,
                         limitHours = limitH.toIntOrNull(), limitMb = limitMb.toIntOrNull()
                     ), onDone
                 )

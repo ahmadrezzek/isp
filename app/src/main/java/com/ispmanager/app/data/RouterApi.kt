@@ -499,11 +499,10 @@ class RouterApi(private val conn: RouterConn) {
         )
     }
 
-    suspend fun saveHotspotProfile(existingId: String?, name: String, rateLimit: String, sharedUsers: String, price: Double?, extraComment: String) {
+    suspend fun saveHotspotProfile(existingId: String?, name: String, rateLimit: String, sharedUsers: String) {
         val b = JSONObject().put("name", name)
         if (rateLimit.isNotBlank()) b.put("rate-limit", rateLimit)
         if (sharedUsers.isNotBlank()) b.put("shared-users", sharedUsers)
-        b.put("comment", listOfNotNull(extraComment.ifBlank { null }, price?.let { "price:" + CommentCodec.fmtFee(it) }).joinToString(" | "))
         if (existingId == null) call("PUT", "/ip/hotspot/user/profile", b) else call("PATCH", "/ip/hotspot/user/profile/$existingId", b)
     }
 
@@ -568,14 +567,14 @@ class RouterApi(private val conn: RouterConn) {
     // ---- cards ---------------------------------------------------------------------------
 
     suspend fun listCards(): List<HotspotCard> =
-        objects(call("GET", "/ip/hotspot/user?.proplist=.id,name,password,profile,comment,disabled,uptime"))
-            .filter { CardCodec.isCard(it.optString("comment")) }
+        objects(call("GET", "/ip/hotspot/user?.proplist=.id,name,password,profile,email,comment,disabled,uptime"))
+            .filter { CardCodec.isCard(it.optString("email")) }
             .map { toCard(it) }
 
     /** Name, profile and comment only: what the background monitor needs to notice first use and expiry. */
     suspend fun cardStates(): Map<String, Pair<String, CardState>> =
-        objects(call("GET", "/ip/hotspot/user?.proplist=name,profile,comment"))
-            .filter { CardCodec.isCard(it.optString("comment")) }
+        objects(call("GET", "/ip/hotspot/user?.proplist=name,profile,email,comment"))
+            .filter { CardCodec.isCard(it.optString("email")) }
             .associate {
                 val t = CardCodec.tokens(it.optString("comment"))
                 it.optString("name") to (it.optString("profile") to when {
@@ -588,16 +587,17 @@ class RouterApi(private val conn: RouterConn) {
     private fun toCard(o: JSONObject): HotspotCard {
         val comment = o.optString("comment")
         val t = CardCodec.tokens(comment)
+        val d = CardCodec.tokens(o.optString("email"))
         return HotspotCard(
             id = o.optString(".id"), name = o.optString("name"), password = o.optString("password"),
             profile = o.optString("profile"), disabled = o.optString("disabled") == "true", comment = comment,
-            validity = t["v"].orEmpty(), batch = t["b"].orEmpty(), firstAt = t["at"].orEmpty(),
+            validity = d["v"].orEmpty(), batch = d["b"].orEmpty(), price = d["p"].orEmpty(), firstAt = t["at"].orEmpty(),
             expired = "expired" in t, uptime = o.optString("uptime")
         )
     }
 
-    suspend fun addCard(name: String, password: String, profile: String, validity: String, batch: String, limitUptime: String, limitBytes: String) {
-        val b = JSONObject().put("name", name).put("profile", profile).put("comment", CardCodec.encode(validity, batch))
+    suspend fun addCard(name: String, password: String, profile: String, validity: String, batch: String, price: String, limitUptime: String, limitBytes: String) {
+        val b = JSONObject().put("name", name).put("profile", profile).put("email", CardCodec.encode(validity, batch, price))
         if (password.isNotEmpty()) b.put("password", password)
         if (limitUptime.isNotBlank()) b.put("limit-uptime", limitUptime)
         if (limitBytes.isNotBlank()) b.put("limit-bytes-total", limitBytes)

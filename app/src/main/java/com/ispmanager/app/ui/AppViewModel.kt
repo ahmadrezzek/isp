@@ -93,6 +93,8 @@ data class CardSpec(
     val profile: String,
     val count: Int,
     val prefix: String,
+    /** Price in USD as text, empty when none. */
+    val price: String = "",
     val nameLen: Int,
     /** 0 = digits, 1 = letters, 2 = letters and digits. */
     val nameMode: Int,
@@ -719,10 +721,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val cards = MutableStateFlow<List<com.ispmanager.app.data.HotspotCard>>(emptyList())
     val cardProgress = MutableStateFlow<Pair<Int, Int>?>(null)
 
-    fun saveHsProfile(existingId: String?, name: String, rate: String, shared: String, price: Double?, extra: String, onDone: () -> Unit = {}) =
+    fun saveHsProfile(existingId: String?, name: String, rate: String, shared: String, onDone: () -> Unit = {}) =
         exec(tr("Saved"), onDone) { a ->
             logAct(tr("Hotspot package saved: %s", name))
-            a.saveHotspotProfile(existingId, name.trim(), rate.trim(), shared.trim(), price, extra)
+            a.saveHotspotProfile(existingId, name.trim(), rate.trim(), shared.trim())
             hotspotInfo.value = a.hotspotInfo()
         }
 
@@ -773,7 +775,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (name in taken) throw IllegalStateException(tr("Not enough different codes with this length. Use a longer code."))
                 taken += name
                 val pass = when (spec.passMode) { 0 -> name; 1 -> pick(spec.passLen, spec.passChars()); else -> "" }
-                a.addCard(name, pass, spec.profile, spec.validity(), batch, spec.limitUptime(), spec.limitBytes())
+                a.addCard(name, pass, spec.profile, spec.validity(), batch, spec.price, spec.limitUptime(), spec.limitBytes())
                 made++
                 cardProgress.value = made to spec.count
             }
