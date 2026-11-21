@@ -22,6 +22,24 @@ import com.ispmanager.app.ui.AppRoot
 import java.io.File
 
 class MainActivity : FragmentActivity() {
+    companion object {
+        const val PICK_FILE = 4711
+        /** Called with the chosen file, or null when the person backed out. */
+        var onPicked: ((android.net.Uri?) -> Unit)? = null
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        if (requestCode == PICK_FILE) {
+            val cb = onPicked
+            onPicked = null
+            cb?.invoke(if (resultCode == RESULT_OK) data?.data else null)
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val crashFile = File(filesDir, "last-crash.txt")

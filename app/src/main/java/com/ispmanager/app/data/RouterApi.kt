@@ -587,11 +587,11 @@ class RouterApi(private val conn: RouterConn) {
     private fun toCard(o: JSONObject): HotspotCard {
         val comment = o.optString("comment")
         val t = CardCodec.tokens(comment)
-        val d = CardCodec.tokens(o.optString("email"))
+        val d = CardCodec.details(o.optString("email"))
         return HotspotCard(
             id = o.optString(".id"), name = o.optString("name"), password = o.optString("password"),
             profile = o.optString("profile"), disabled = o.optString("disabled") == "true", comment = comment,
-            validity = d["v"].orEmpty(), batch = d["b"].orEmpty(), price = d["p"].orEmpty(), firstAt = t["at"].orEmpty(),
+            validity = d.first, batch = d.second, price = d.third, firstAt = t["at"].orEmpty(),
             expired = "expired" in t, uptime = o.optString("uptime")
         )
     }

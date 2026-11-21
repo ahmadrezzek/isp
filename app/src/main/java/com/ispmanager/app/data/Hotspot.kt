@@ -83,10 +83,19 @@ data class HotspotCard(
 }
 
 object CardCodec {
-    fun isCard(email: String) = email.startsWith("card")
+    /** The router only accepts a real e-mail address in that field, so the card details are written as one: validity_batch_price@card.isp. */
+    const val SUFFIX = "@card.isp"
+
+    fun isCard(email: String) = email.endsWith(SUFFIX)
 
     fun encode(validity: String, batch: String, price: String): String =
-        "card v=$validity b=$batch" + if (price.isNotBlank()) " p=$price" else ""
+        validity + "_" + batch + "_" + price.ifBlank { "-" } + SUFFIX
+
+    /** Validity, batch and price of a card, read back from its e-mail field. */
+    fun details(email: String): Triple<String, String, String> {
+        val p = email.removeSuffix(SUFFIX).split("_")
+        return Triple(p.getOrElse(0) { "" }, p.getOrElse(1) { "" }, p.getOrElse(2) { "" }.let { if (it == "-") "" else it })
+    }
 
     fun tokens(comment: String): Map<String, String> =
         comment.split(' ').mapNotNull { t -> val i = t.indexOf('='); if (i > 0) t.substring(0, i) to t.substring(i + 1) else null }.toMap()
@@ -104,7 +113,7 @@ object HotspotScripts {
 :local u [/ip hotspot user find where name=${'$'}user]
 :local e [/ip hotspot user get ${'$'}u email]
 :local c [/ip hotspot user get ${'$'}u comment]
-:if ([:pick ${'$'}e 0 4] = "card" && [:typeof [:find ${'$'}c "first="]] = "nil") do={
+:if ([:typeof [:find ${'$'}e "@card.isp"]] != "nil" && [:typeof [:find ${'$'}c "first="]] = "nil") do={
 /ip hotspot user set ${'$'}u comment=(${'$'}c . "first=" . [:tostr [:timestamp]] . " at=" . [/system clock get date] . "_" . [/system clock get time])
 }
 } on-error={}
@@ -112,17 +121,16 @@ $END"""
 
     /** Runs every minute: cards whose time since the first login passed their validity are disabled and kicked out. */
     val MONITOR_SOURCE = """:local now [:timestamp]
-:foreach u in=[/ip hotspot user find where email~"^card" and comment~"first=" and disabled=no] do={
+:foreach u in=[/ip hotspot user find where email~"@card.isp" and comment~"first=" and disabled=no] do={
 :do {
 :local c [/ip hotspot user get ${'$'}u comment]
 :local em [/ip hotspot user get ${'$'}u email]
 :if ([:typeof [:find ${'$'}c "expired"]] = "nil") do={
-:local p [:find ${'$'}em " v="]
+:local p [:find ${'$'}em "_"]
 :local f [:find ${'$'}c "first="]
 :if ([:typeof ${'$'}p] != "nil" && [:typeof ${'$'}f] != "nil") do={
-:local vs [:pick ${'$'}em (${'$'}p + 3) [:len ${'$'}em]]
-:local e [:find ${'$'}vs " "]
-:if ([:typeof ${'$'}e] != "nil") do={ :set vs [:pick ${'$'}vs 0 ${'$'}e] }
+:local vs [:pick ${'$'}em 0 ${'$'}p]
+:local e
 :local fs [:pick ${'$'}c (${'$'}f + 6) [:len ${'$'}c]]
 :set e [:find ${'$'}fs " "]
 :if ([:typeof ${'$'}e] != "nil") do={ :set fs [:pick ${'$'}fs 0 ${'$'}e] }

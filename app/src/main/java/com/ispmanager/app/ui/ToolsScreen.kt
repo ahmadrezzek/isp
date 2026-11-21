@@ -105,14 +105,29 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
         if (!granted) vm.message.value = tr("Notifications are blocked. Alerts will be recorded but not shown.")
         startAlerts()
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
-            try {
-                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-                pending = Csv.parse(text)
-            } catch (e: Exception) {
-                vm.message.value = tr("Cannot read that file: %s", e.message ?: "")
+    // The system file picker is started directly: the launcher API fails on this device ("lower 16 bits for requestCode").
+    fun pickFile() {
+        var c: android.content.Context = context
+        while (c is android.content.ContextWrapper && c !is android.app.Activity) c = c.baseContext
+        val activity = c as? com.ispmanager.app.MainActivity
+        if (activity == null) { vm.message.value = tr("Cannot open the file picker: %s", ""); return }
+        com.ispmanager.app.MainActivity.onPicked = { uri ->
+            if (uri != null) {
+                try {
+                    val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    pending = Csv.parse(text)
+                } catch (e: Exception) {
+                    vm.message.value = tr("Cannot read that file: %s", e.message ?: "")
+                }
             }
+        }
+        try {
+            val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(android.content.Intent.CATEGORY_OPENABLE).setType("*/*")
+            @Suppress("DEPRECATION")
+            activity.startActivityForResult(intent, com.ispmanager.app.MainActivity.PICK_FILE)
+        } catch (e: Exception) {
+            vm.message.value = tr("Cannot open the file picker: %s", e.message ?: "")
         }
     }
 
@@ -251,9 +266,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
                 Button(onClick = { shareText(context, "subscribers.csv", "text/csv", vm.exportCsv(), "Export subscribers") }, modifier = Modifier.fillMaxWidth()) {
                     Text("Export subscribers (CSV)")
                 }
-                OutlinedButton(onClick = {
-                    try { picker.launch(arrayOf("*/*")) } catch (e: Exception) { vm.message.value = tr("Cannot open the file picker: %s", e.message ?: "") }
-                }, modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { pickFile() }, modifier = Modifier.fillMaxWidth()) {
                     Text("Import subscribers from CSV")
                 }
                 TextButton(
