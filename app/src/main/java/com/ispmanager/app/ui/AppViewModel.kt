@@ -676,6 +676,49 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         load(a)
     }
 
+    // ---- hotspot: status, bypass list, DHCP guard -----------------------------------------------
+    val hotspotInfo = MutableStateFlow<com.ispmanager.app.data.HotspotInfo?>(null)
+    val bindings = MutableStateFlow<List<com.ispmanager.app.data.Binding>>(emptyList())
+    val dhcpGuards = MutableStateFlow<List<com.ispmanager.app.data.DhcpGuard>>(emptyList())
+    val rogueNow = MutableStateFlow<List<com.ispmanager.app.data.RogueDhcp>>(emptyList())
+    val bridgeNames = MutableStateFlow<List<String>>(emptyList())
+
+    fun loadHotspot() = exec { a -> hotspotInfo.value = a.hotspotInfo() }
+
+    fun loadBindings() = exec { a -> bindings.value = a.listBindings() }
+
+    fun saveBinding(id: String?, address: String, mac: String, comment: String, onDone: () -> Unit = {}) =
+        exec(tr("Saved"), onDone) { a ->
+            logAct(tr("Hotspot bypass saved: %s", address.ifBlank { mac }))
+            a.saveBinding(id, address.trim(), CommentCodec.normalizeMac(mac).takeIf { mac.isNotBlank() }.orEmpty(), "bypassed", comment.trim())
+            bindings.value = a.listBindings()
+        }
+
+    fun removeBinding(b: com.ispmanager.app.data.Binding) = exec(tr("Removed")) { a ->
+        logAct(tr("Hotspot bypass removed: %s", b.address.ifBlank { b.mac }))
+        a.deleteBinding(b.id)
+        bindings.value = a.listBindings()
+    }
+
+    fun loadDhcpGuards() = exec { a ->
+        dhcpGuards.value = try { a.listDhcpGuards() } catch (e: Exception) { emptyList() }
+        rogueNow.value = a.rogueDhcp()
+        bridgeNames.value = a.bridgeNames()
+    }
+
+    fun addDhcpGuard(iface: String, extraValid: List<String>) = exec(tr("DHCP guard added on %s", iface)) { a ->
+        logAct(tr("DHCP guard added on %s", iface))
+        a.addDhcpGuard(iface, extraValid)
+        dhcpGuards.value = a.listDhcpGuards()
+    }
+
+    fun removeDhcpGuard(g: com.ispmanager.app.data.DhcpGuard) = exec(tr("Removed")) { a ->
+        logAct(tr("DHCP guard removed on %s", g.iface))
+        a.deleteDhcpGuard(g.id)
+        dhcpGuards.value = a.listDhcpGuards()
+        rogueNow.value = a.rogueDhcp()
+    }
+
     // ---- discovery: devices the router sees, and radios on the phone's own network ------------
     val routerDevices = MutableStateFlow<List<com.ispmanager.app.data.RouterDevice>>(emptyList())
     val routerDevicesLoaded = MutableStateFlow(false)

@@ -466,6 +466,103 @@ class RouterApi(private val conn: RouterConn) {
 
     // ---- PPP profiles ------------------------------------------------------
 
+    // ---- hotspot (read-only status, bypass list) and DHCP alert --------------------------
+
+    suspend fun hotspotInfo(): HotspotInfo {
+        val servers = try {
+            objects(call("GET", "/ip/hotspot")).map {
+                HotspotServer(
+                    it.optString(".id"), it.optString("name"), it.optString("interface"),
+                    it.optString("profile"), it.optString("address-pool"), it.optString("disabled") == "true"
+                )
+            }
+        } catch (e: RouterException) {
+            emptyList()
+        }
+        val profiles = try {
+            objects(call("GET", "/ip/hotspot/user/profile")).map {
+                HotspotUserProfile(
+                    it.optString(".id"), it.optString("name"), it.optString("rate-limit"),
+                    it.optString("shared-users"), it.optString("on-login").isNotBlank()
+                )
+            }
+        } catch (e: RouterException) {
+            emptyList()
+        }
+        val users = try { objects(call("GET", "/ip/hotspot/user?.proplist=name")).size } catch (e: RouterException) { 0 }
+        val active = try { objects(call("GET", "/ip/hotspot/active?.proplist=user")).size } catch (e: RouterException) { 0 }
+        return HotspotInfo(servers, profiles, users, active)
+    }
+
+    suspend fun listBindings(): List<Binding> = objects(call("GET", "/ip/hotspot/ip-binding")).map {
+        Binding(
+            it.optString(".id"), it.optString("address"), CommentCodec.normalizeMac(it.optString("mac-address")),
+            it.optString("server"), it.optString("type").ifBlank { "regular" }, it.optString("comment"),
+            it.optString("disabled") == "true"
+        )
+    }
+
+    /** Adds or changes a binding. Type "bypassed" lets the device skip the hotspot login. */
+    suspend fun saveBinding(id: String?, address: String, mac: String, type: String, comment: String) {
+        val body = JSONObject().put("type", type).put("comment", comment)
+        if (address.isNotBlank()) body.put("address", address)
+        if (mac.isNotBlank()) body.put("mac-address", mac)
+        if (id == null) call("PUT", "/ip/hotspot/ip-binding", body) else call("PATCH", "/ip/hotspot/ip-binding/$id", body)
+    }
+
+    suspend fun deleteBinding(id: String) {
+        call("DELETE", "/ip/hotspot/ip-binding/$id")
+    }
+
+    suspend fun bridgeNames(): List<String> = try {
+        objects(call("GET", "/interface/bridge?.proplist=name")).map { it.optString("name") }
+    } catch (e: RouterException) {
+        emptyList()
+    }
+
+    private suspend fun interfaceMac(name: String): String =
+        objects(call("GET", "/interface?name=" + enc(name))).firstOrNull()?.optString("mac-address").orEmpty()
+
+    suspend fun listDhcpGuards(): List<DhcpGuard> = objects(call("GET", "/ip/dhcp-server/alert")).map {
+        DhcpGuard(
+            it.optString(".id"), it.optString("interface"), it.optString("valid-server"),
+            it.optString("unknown-server").split(',', ' ').map { m -> m.trim() }.filter { m -> m.isNotBlank() }
+                .map { m -> CommentCodec.normalizeMac(m) },
+            it.optString("disabled") == "true"
+        )
+    }
+
+    /** Starts watching [iface]. The router's own MAC on it is always valid, so its own DHCP server is not reported. */
+    suspend fun addDhcpGuard(iface: String, extraValid: List<String>) {
+        val own = interfaceMac(iface)
+        val valid = (listOf(own) + extraValid).filter { it.isNotBlank() }.joinToString(",")
+        val body = JSONObject().put("interface", iface).put("comment", "isp-app")
+        if (valid.isNotBlank()) body.put("valid-server", valid)
+        call("PUT", "/ip/dhcp-server/alert", body)
+    }
+
+    suspend fun deleteDhcpGuard(id: String) {
+        call("DELETE", "/ip/dhcp-server/alert/$id")
+    }
+
+    /** Physical port of each MAC address, from the bridge host table. */
+    suspend fun bridgePorts(): Map<String, String> = try {
+        objects(call("GET", "/interface/bridge/host")).associate {
+            CommentCodec.normalizeMac(it.optString("mac-address")) to it.optString("on-interface")
+        }
+    } catch (e: RouterException) {
+        emptyMap()
+    }
+
+    /** Unknown DHCP servers reported by the alerts that are on right now, with their ports. */
+    suspend fun rogueDhcp(): List<RogueDhcp> {
+        val guards = try { listDhcpGuards() } catch (e: RouterException) { return emptyList() }
+        val found = guards.filter { !it.disabled }.flatMap { g -> g.unknown.map { g.iface to it } }
+        if (found.isEmpty()) return emptyList()
+        val ports = bridgePorts()
+        return found.distinct().map { (iface, mac) -> RogueDhcp(iface, mac, ports[mac].orEmpty()) }
+    }
+
     suspend fun listProfiles(): List<Profile> = objects(call("GET", "/ppp/profile")).map {
         Profile(
             id = it.optString(".id"),

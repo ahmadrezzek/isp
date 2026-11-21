@@ -10,7 +10,9 @@ data class Snapshot(
     /** Names of the PPP sessions that are connected right now (a repeated name = two sessions). */
     val activeNames: List<String> = emptyList(),
     /** False when the session list could not be read, so no conclusion may be drawn from it. */
-    val activeKnown: Boolean = true
+    val activeKnown: Boolean = true,
+    /** DHCP servers nobody approved, as reported by the DHCP alerts on the router. */
+    val rogueDhcp: List<RogueDhcp> = emptyList()
 )
 
 object Monitor {
@@ -28,10 +30,11 @@ object Monitor {
         }
         var activeKnown = true
         val active = try { api.activeNames() } catch (e: Exception) { activeKnown = false; emptyList() }
+        val rogue = try { api.rogueDhcp() } catch (e: Exception) { emptyList() }
         return Snapshot(
             sectors, dishes, subs,
             ports.map { p -> rates[p.name]?.let { p.copy(rate = it.first, fullDuplex = it.second) } ?: p },
-            active, activeKnown
+            active, activeKnown, rogue
         )
     }
 
@@ -95,6 +98,11 @@ object Monitor {
             if (dropped >= maxOf(8, prev.activeNames.size * 15 / 100)) {
                 out += AlertEvent(now, "mass_drop", listOf(dropped.toString(), cur.activeNames.size.toString(), prev.activeNames.size.toString()))
             }
+        }
+
+        val knownRogue = prev.rogueDhcp.map { it.iface + it.mac }.toSet()
+        for (r in cur.rogueDhcp) {
+            if ((r.iface + r.mac) !in knownRogue) out += AlertEvent(now, "rogue_dhcp", listOf(r.mac, r.iface, r.port))
         }
 
         if (!cur.activeKnown) return out

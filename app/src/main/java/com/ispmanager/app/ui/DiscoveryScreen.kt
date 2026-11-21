@@ -172,6 +172,7 @@ private fun RouterDiscovery(vm: AppViewModel, onOpenSub: (String) -> Unit) {
                 } else {
                     Button(onClick = { linking = d }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Link to subscriber") }
                 }
+                OutlinedButton(onClick = { vm.saveBinding(null, d.ip, d.mac, d.host.ifBlank { tr("Added from Discover") }) }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Skip the hotspot login") }
                 OutlinedButton(onClick = { openWeb(context, d.ip, listOf(80)) }, modifier = Modifier.fillMaxWidth()) { Text("Open web page") }
             }
         }
