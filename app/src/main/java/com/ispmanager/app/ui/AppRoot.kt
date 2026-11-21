@@ -21,6 +21,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -130,16 +131,20 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
     val sectors by vm.sectors.collectAsStateWithLifecycle()
     val dishes by vm.dishes.collectAsStateWithLifecycle()
 
+    // The snackbar runs in its own scope: clearing the message must not cancel the one being shown.
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     LaunchedEffect(message) {
         message?.let {
             val canUndo = vm.undo.value != null
             vm.message.value = null
-            val result = snackbar.showSnackbar(
-                it,
-                actionLabel = if (canUndo) tr("Undo") else null,
-                duration = if (canUndo) SnackbarDuration.Long else SnackbarDuration.Short
-            )
-            if (result == SnackbarResult.ActionPerformed) vm.undoLast() else vm.dismissUndo()
+            scope.launch {
+                val result = snackbar.showSnackbar(
+                    it,
+                    actionLabel = if (canUndo) tr("Undo") else null,
+                    duration = if (canUndo) SnackbarDuration.Long else SnackbarDuration.Short
+                )
+                if (result == SnackbarResult.ActionPerformed) vm.undoLast() else vm.dismissUndo()
+            }
         }
     }
 
