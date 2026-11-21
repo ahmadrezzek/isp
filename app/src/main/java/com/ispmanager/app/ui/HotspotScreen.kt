@@ -31,14 +31,30 @@ import com.ispmanager.app.data.Binding
 import com.ispmanager.app.data.DhcpGuard
 import com.ispmanager.app.data.tr
 
-/** Hotspot tools. The hotspot the router already has is never changed by looking at it. */
+/** Hotspot tools. The router is asked first whether it has a hotspot server at all; nothing is changed by looking. */
 @Composable
 fun HotspotScreen(vm: AppViewModel, onBack: () -> Unit) {
+    val info by vm.hotspotInfo.collectAsStateWithLifecycle()
+    val loading by vm.loading.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) { vm.loadHotspot() }
+
+    val i = info
+    val hasHotspot = i != null && i.servers.isNotEmpty()
+    // Without a hotspot server only the status page and the DHCP guard (which does not need a hotspot) are offered.
+    val tabs = if (hasHotspot) listOf(0, 1, 2) else listOf(0, 2)
+    val labels = tabs.map { when (it) { 0 -> tr("Status"); 1 -> tr("Skip login"); else -> tr("DHCP guard") } }
+    val shown = tabs.getOrElse(tab) { 0 }
+
     Column(Modifier.fillMaxSize()) {
         Bar("Hotspot", onBack = onBack)
-        SegmentTabs(listOf(tr("Status"), tr("Skip login"), tr("DHCP guard")), tab, emptyMap()) { tab = it }
-        when (tab) {
+        if (i == null) {
+            Text(if (loading) "Checking the router for a hotspot server..." else "Could not read the hotspot. Check the router connection.", color = Ui.Muted, modifier = Modifier.padding(16.dp))
+            OutlinedButton(onClick = { vm.loadHotspot() }, enabled = !loading, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { Text("Refresh") }
+            return@Column
+        }
+        SegmentTabs(labels, tab.coerceAtMost(tabs.size - 1), emptyMap()) { tab = it }
+        when (shown) {
             0 -> HotspotStatus(vm)
             1 -> BypassList(vm)
             else -> DhcpGuardTab(vm)
@@ -50,7 +66,6 @@ fun HotspotScreen(vm: AppViewModel, onBack: () -> Unit) {
 private fun HotspotStatus(vm: AppViewModel) {
     val info by vm.hotspotInfo.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { vm.loadHotspot() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         val i = info
         if (i == null) {
@@ -71,7 +86,7 @@ private fun HotspotStatus(vm: AppViewModel) {
                 OutlinedButton(onClick = { vm.loadHotspot() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Refresh") }
             }
         }
-        items(i.servers, key = { it.id }) { sv ->
+        items(i.servers, key = { "server-" + it.id }) { sv ->
             SectionCard(sv.name) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(tr("Interface") + ": " + sv.iface, fontSize = 13.sp, modifier = Modifier.weight(1f))
@@ -83,7 +98,7 @@ private fun HotspotStatus(vm: AppViewModel) {
         }
         if (i.profiles.isNotEmpty()) {
             item { GroupLabel("User profiles") }
-            items(i.profiles, key = { it.id }) { p ->
+            items(i.profiles, key = { "profile-" + it.id }) { p ->
                 SectionCard(p.name) {
                     if (p.rateLimit.isNotBlank()) Text(tr("Speed") + ": " + p.rateLimit, fontSize = 13.sp)
                     if (p.sharedUsers.isNotBlank()) Text(tr("Devices per card") + ": " + p.sharedUsers, fontSize = 13.sp)
@@ -114,7 +129,7 @@ private fun BypassList(vm: AppViewModel) {
             }
         }
         if (list.isEmpty()) item { Text("Nothing here yet.", color = Ui.Muted, modifier = Modifier.padding(8.dp)) }
-        items(list, key = { it.id }) { b ->
+        items(list, key = { "binding-" + it.id }) { b ->
             SectionCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(b.address.ifBlank { b.mac }, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
@@ -190,7 +205,7 @@ private fun DhcpGuardTab(vm: AppViewModel) {
     var picking by remember { mutableStateOf(false) }
     var extra by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<DhcpGuard?>(null) }
-    LaunchedEffect(Unit) { vm.loadDhcpGuards(); if (vm.hotspotInfo.value == null) vm.loadHotspot() }
+    LaunchedEffect(Unit) { vm.loadDhcpGuards() }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
@@ -202,7 +217,7 @@ private fun DhcpGuardTab(vm: AppViewModel) {
         }
         if (rogue.isNotEmpty()) {
             item { GroupLabel("Unknown DHCP servers now") }
-            items(rogue, key = { it.iface + it.mac }) { r ->
+            items(rogue, key = { "rogue-" + it.iface + it.mac }) { r ->
                 SectionCard {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(r.mac, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -218,7 +233,7 @@ private fun DhcpGuardTab(vm: AppViewModel) {
         }
         item { GroupLabel("Watched interfaces") }
         if (guards.isEmpty()) item { Text("No interface is watched yet.", color = Ui.Muted, modifier = Modifier.padding(8.dp)) }
-        items(guards, key = { it.id }) { g ->
+        items(guards, key = { "guard-" + it.id }) { g ->
             SectionCard(g.iface) {
                 Text(tr("Valid servers") + ": " + g.valid.ifBlank { "-" }, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                 if (g.disabled) Pill(tr("Disabled"), Color.White, Ui.Warn)

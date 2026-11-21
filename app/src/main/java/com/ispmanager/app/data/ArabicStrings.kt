@@ -752,6 +752,8 @@ object ArabicStrings {
         "Unknown DHCP server on the network (%s)" to "خادم DHCP غير معروف على الشبكة (%s)",
         "Behind port %s (on %s)" to "خلف المنفذ %s (على %s)",
         "On %s. The port could not be found." to "على %s. تعذر إيجاد المنفذ.",
+        "Checking the router for a hotspot server..." to "جارٍ التحقق من وجود خادم هوتسبوت في الراوتر...",
+        "Could not read the hotspot. Check the router connection." to "تعذرت قراءة الهوتسبوت. تحقق من اتصال الراوتر.",
         "Line and dish" to "الخط والصحن",
         "Complaint report" to "تقرير الشكوى",
         "Measures the real traffic for 2 minutes, checks the line and writes an Arabic report you can send to the subscriber." to "يقيس الترافيك الفعلي لمدة دقيقتين ويفحص الخط ويكتب تقريراً بالعربية يمكن إرساله للمشترك.",
