@@ -2,12 +2,26 @@ package com.ispmanager.app.data
 
 data class HotspotServer(val id: String, val name: String, val iface: String, val profile: String, val pool: String, val disabled: Boolean)
 
-data class HotspotUserProfile(val id: String, val name: String, val rateLimit: String, val sharedUsers: String, val hasLoginScript: Boolean)
+/** A hotspot user profile (a package). The price is kept in its comment as "price:5", like for PPP packages. */
+data class HotspotProfile(
+    val id: String,
+    val name: String,
+    val rateLimit: String,
+    val sharedUsers: String,
+    val price: Double?,
+    val extraComment: String,
+    val onLogin: String
+) {
+    /** True when the first-login script of this app is part of the profile's login script. */
+    val hasOurScript: Boolean get() = HotspotScripts.BEGIN in onLogin
+    /** True when the profile already runs some other login script. */
+    val hasOtherScript: Boolean get() = HotspotScripts.strip(onLogin).isNotBlank()
+}
 
 /** What the router already has for the hotspot. Nothing here is changed by reading it. */
 data class HotspotInfo(
     val servers: List<HotspotServer>,
-    val profiles: List<HotspotUserProfile>,
+    val profiles: List<HotspotProfile>,
     val userCount: Int,
     val activeCount: Int
 )
@@ -34,3 +48,100 @@ data class DhcpGuard(
 
 /** A DHCP server nobody approved, with the port it sits behind when the bridge table says so. */
 data class RogueDhcp(val iface: String, val mac: String, val port: String)
+
+enum class CardState { NEW, USED, EXPIRED }
+
+/** A card is a hotspot user whose comment starts with "card". Printed on paper, it is the login the customer types. */
+data class HotspotCard(
+    val id: String,
+    val name: String,
+    val password: String,
+    val profile: String,
+    val disabled: Boolean,
+    val comment: String,
+    val validity: String,
+    val batch: String,
+    /** First login as the router wrote it (clock text), or empty while the card is unused. */
+    val firstAt: String,
+    val expired: Boolean,
+    val uptime: String
+) {
+    val state: CardState
+        get() = when {
+            expired -> CardState.EXPIRED
+            firstAt.isNotBlank() -> CardState.USED
+            else -> CardState.NEW
+        }
+
+    val firstTime: java.time.LocalDateTime? get() = parseRosDateTime(firstAt.replace('_', ' '))
+
+    /** When the card stops working: first login plus the validity chosen when the card was made. */
+    val expiresAt: java.time.LocalDateTime?
+        get() = firstTime?.plusSeconds(rosSeconds(validity))
+}
+
+object CardCodec {
+    fun isCard(comment: String) = comment.startsWith("card")
+
+    fun encode(validity: String, batch: String): String = "card v=$validity b=$batch"
+
+    fun tokens(comment: String): Map<String, String> =
+        comment.split(' ').mapNotNull { t -> val i = t.indexOf('='); if (i > 0) t.substring(0, i) to t.substring(i + 1) else null }.toMap()
+}
+
+/** The scripts this app puts on the router. Everything between the markers belongs to the app. */
+object HotspotScripts {
+    const val BEGIN = "# isp-app:begin"
+    const val END = "# isp-app:end"
+    const val MONITOR = "isp-expiry"
+
+    /** Runs when a card logs in. The first time, it writes the moment of the login into the card's comment. */
+    val ON_LOGIN = """$BEGIN
+:do {
+:local c [/ip hotspot user get [/ip hotspot user find where name=${'$'}user] comment]
+:if ([:pick ${'$'}c 0 4] = "card" && [:find ${'$'}c "first="] < 0) do={
+/ip hotspot user set [/ip hotspot user find where name=${'$'}user] comment=(${'$'}c . " first=" . [:tostr [:timestamp]] . " at=" . [/system clock get date] . "_" . [/system clock get time])
+}
+} on-error={}
+$END"""
+
+    /** Runs every minute: cards whose time since the first login passed their validity are disabled and kicked out. */
+    val MONITOR_SOURCE = """:local now [:timestamp]
+:foreach u in=[/ip hotspot user find where comment~"first=" and disabled=no] do={
+:do {
+:local c [/ip hotspot user get ${'$'}u comment]
+:if ([:find ${'$'}c "expired"] < 0) do={
+:local p [:find ${'$'}c " v="]
+:local f [:find ${'$'}c " first="]
+:if (${'$'}p >= 0 && ${'$'}f >= 0) do={
+:local vs [:pick ${'$'}c (${'$'}p + 3) [:len ${'$'}c]]
+:local e [:find ${'$'}vs " "]
+:if (${'$'}e >= 0) do={ :set vs [:pick ${'$'}vs 0 ${'$'}e] }
+:local fs [:pick ${'$'}c (${'$'}f + 7) [:len ${'$'}c]]
+:set e [:find ${'$'}fs " "]
+:if (${'$'}e >= 0) do={ :set fs [:pick ${'$'}fs 0 ${'$'}e] }
+:if ((${'$'}now - [:totime ${'$'}fs]) >= [:totime ${'$'}vs]) do={
+:local name [/ip hotspot user get ${'$'}u name]
+/ip hotspot user set ${'$'}u disabled=yes comment=(${'$'}c . " expired=1")
+:foreach a in=[/ip hotspot active find where user=${'$'}name] do={ /ip hotspot active remove ${'$'}a }
+}
+}
+}
+} on-error={}
+}"""
+
+    /** Test that runs on the router and writes its answers to the log, so the app can read what the router supports. */
+    fun selfTest(token: String): String = """:do { :local t [:timestamp]; :local s [:tostr ${'$'}t]; :local b [:totime ${'$'}s]; :log info ("isp-test:$token:ts=" . ${'$'}s . " diff=" . (${'$'}t - ${'$'}b)) } on-error={ :log info "isp-test:$token:ts-fail" }
+:do { :if ([:totime "1d"] > [:totime "12h"]) do={ :log info "isp-test:$token:cmp-ok" } else={ :log info "isp-test:$token:cmp-fail" } } on-error={ :log info "isp-test:$token:cmp-fail" }
+:do { :local c "card v=1d first=1w1d11:28:19 at=x"; :log info ("isp-test:$token:find=" . [:find ${'$'}c " first="]) } on-error={ :log info "isp-test:$token:find-fail" }"""
+
+    /** The login script without the part that belongs to this app. */
+    fun strip(onLogin: String): String =
+        Regex("$BEGIN[\\s\\S]*?$END\\n?").replace(onLogin, "").trim()
+
+    /** The login script with this app's part added, or replaced when it is already there. */
+    fun withOurs(onLogin: String): String {
+        val rest = strip(onLogin)
+        return if (rest.isBlank()) ON_LOGIN else rest + "\n" + ON_LOGIN
+    }
+}

@@ -1,6 +1,7 @@
 package com.ispmanager.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ispmanager.app.data.Binding
 import com.ispmanager.app.data.DhcpGuard
+import com.ispmanager.app.data.HotspotProfile
 import com.ispmanager.app.data.tr
 
 /** Hotspot tools. The router is asked first whether it has a hotspot server at all; nothing is changed by looking. */
@@ -42,8 +44,8 @@ fun HotspotScreen(vm: AppViewModel, onBack: () -> Unit) {
     val i = info
     val hasHotspot = i != null && i.servers.isNotEmpty()
     // Without a hotspot server only the status page and the DHCP guard (which does not need a hotspot) are offered.
-    val tabs = if (hasHotspot) listOf(0, 1, 2) else listOf(0, 2)
-    val labels = tabs.map { when (it) { 0 -> tr("Status"); 1 -> tr("Skip login"); else -> tr("DHCP guard") } }
+    val tabs = if (hasHotspot) listOf(0, 1, 2, 3) else listOf(0, 3)
+    val labels = tabs.map { when (it) { 0 -> tr("Status"); 1 -> tr("Cards"); 2 -> tr("Skip login"); else -> tr("DHCP guard") } }
     val shown = tabs.getOrElse(tab) { 0 }
 
     Column(Modifier.fillMaxSize()) {
@@ -56,7 +58,8 @@ fun HotspotScreen(vm: AppViewModel, onBack: () -> Unit) {
         SegmentTabs(labels, tab.coerceAtMost(tabs.size - 1), emptyMap()) { tab = it }
         when (shown) {
             0 -> HotspotStatus(vm)
-            1 -> BypassList(vm)
+            1 -> CardsTab(vm)
+            2 -> BypassList(vm)
             else -> DhcpGuardTab(vm)
         }
     }
@@ -66,6 +69,14 @@ fun HotspotScreen(vm: AppViewModel, onBack: () -> Unit) {
 private fun HotspotStatus(vm: AppViewModel) {
     val info by vm.hotspotInfo.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
+    val monitor by vm.monitorInstalled.collectAsStateWithLifecycle()
+    val test by vm.hotspotTest.collectAsStateWithLifecycle()
+    var editing by remember { mutableStateOf<HotspotProfile?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var scriptFor by remember { mutableStateOf<HotspotProfile?>(null) }
+    var deleting by remember { mutableStateOf<HotspotProfile?>(null) }
+    var showTest by remember { mutableStateOf(false) }
+
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         val i = info
         if (i == null) {
@@ -96,20 +107,149 @@ private fun HotspotStatus(vm: AppViewModel) {
                 if (sv.pool.isNotBlank()) Text(tr("Address pool") + ": " + sv.pool, color = Ui.Muted, fontSize = 12.sp)
             }
         }
-        if (i.profiles.isNotEmpty()) {
-            item { GroupLabel("User profiles") }
+        if (i.servers.isNotEmpty()) {
+            item { GroupLabel("Card expiry") }
+            item {
+                SectionCard("Expiry monitor") {
+                    Text("Cards end a set time after their first login. A small script on the router checks every minute and ends the cards whose time is up, even when the phone is off.", color = Ui.Muted, fontSize = 12.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(tr("State"), modifier = Modifier.weight(1f))
+                        when (monitor) {
+                            true -> Pill(tr("Installed"), Color.White, Ui.Good)
+                            false -> Pill(tr("Not installed"), Color.White, Ui.Warn)
+                            null -> Pill("?", Color.White, Ui.Muted)
+                        }
+                    }
+                    OutlinedButton(onClick = { vm.runHotspotTest(); showTest = true }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Test the router") }
+                    if (monitor == true) {
+                        OutlinedButton(onClick = { vm.setExpiryMonitor(false) }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Remove the monitor") }
+                    } else {
+                        Button(onClick = { vm.setExpiryMonitor(true) }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Install the monitor") }
+                    }
+                }
+            }
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Box(Modifier.weight(1f)) { GroupLabel("Packages") }
+                    TextButton(onClick = { adding = true }, enabled = !loading) { Text("Add a package") }
+                }
+            }
             items(i.profiles, key = { "profile-" + it.id }) { p ->
                 SectionCard(p.name) {
                     if (p.rateLimit.isNotBlank()) Text(tr("Speed") + ": " + p.rateLimit, fontSize = 13.sp)
                     if (p.sharedUsers.isNotBlank()) Text(tr("Devices per card") + ": " + p.sharedUsers, fontSize = 13.sp)
+                    p.price?.let { Text(tr("Price") + ": $" + com.ispmanager.app.data.CommentCodec.fmtFee(it), fontSize = 13.sp) }
                     Text(
-                        if (p.hasLoginScript) tr("Has a login script") else tr("No login script"),
-                        color = Ui.Muted, fontSize = 12.sp
+                        when {
+                            p.hasOurScript -> tr("Card script installed")
+                            p.hasOtherScript -> tr("Has another login script")
+                            else -> tr("No login script")
+                        },
+                        color = if (p.hasOurScript) Ui.Good else Ui.Muted, fontSize = 12.sp
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { editing = p }, enabled = !loading, modifier = Modifier.weight(1f)) { Text("Edit") }
+                        if (p.hasOurScript) {
+                            OutlinedButton(onClick = { vm.setLoginScript(p, false) }, enabled = !loading, modifier = Modifier.weight(1f)) { Text("Remove script") }
+                        } else {
+                            Button(onClick = { scriptFor = p }, enabled = !loading, modifier = Modifier.weight(1f)) { Text("Install script") }
+                        }
+                    }
+                    TextButton(onClick = { deleting = p }, enabled = !loading) { Text("Remove this package") }
                 }
             }
         }
     }
+
+    if (adding || editing != null) {
+        val e = editing
+        ProfileDialog(
+            initial = e,
+            onSave = { n, r, sh, pr -> vm.saveHsProfile(e?.id, n, r, sh, pr, e?.extraComment.orEmpty()) { adding = false; editing = null } },
+            onDismiss = { adding = false; editing = null }
+        )
+    }
+    scriptFor?.let { p ->
+        AlertDialog(
+            onDismissRequest = { scriptFor = null },
+            title = { Text(tr("Install the card script on %s?", p.name)) },
+            text = {
+                Text(
+                    if (p.hasOtherScript) tr("This package already has a login script. It is kept, and the card script is added after it. You can remove only the card script later.")
+                    else tr("The package gets a small login script that records the first login of each card. You can remove it later.")
+                )
+            },
+            confirmButton = { TextButton(onClick = { vm.setLoginScript(p, true); scriptFor = null }) { Text("Install script") } },
+            dismissButton = { TextButton(onClick = { scriptFor = null }) { Text("Cancel") } }
+        )
+    }
+    deleting?.let { p ->
+        ConfirmDialog(
+            title = tr("Remove %s?", p.name),
+            text = tr("Users on this package keep working only if another package is set for them."),
+            confirm = "Remove", danger = true,
+            onConfirm = { vm.deleteHsProfile(p); deleting = null },
+            onDismiss = { deleting = null }
+        )
+    }
+    if (showTest) {
+        val lines = test
+        val ok = lines != null && lines.any { it.startsWith("ts=") } && lines.any { it == "cmp-ok" } && lines.any { it.startsWith("find=") } &&
+            lines.none { it.endsWith("fail") }
+        AlertDialog(
+            onDismissRequest = { showTest = false },
+            title = { Text("Test the router") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    when {
+                        lines == null -> Text(if (loading) "Running the test on the router..." else "The test could not run.")
+                        lines.isEmpty() -> Text("The test left no answer in the router log. Check that logging of script messages is on.")
+                        else -> {
+                            Text(
+                                if (ok) tr("The router supports everything the card scripts need.") else tr("The router did not pass the test. Do not install the scripts."),
+                                color = if (ok) Ui.Good else Ui.Bad, fontWeight = FontWeight.Bold
+                            )
+                            lines.forEach { Text(it, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showTest = false }) { Text("Close") } }
+        )
+    }
+}
+
+@Composable
+private fun ProfileDialog(initial: HotspotProfile?, onSave: (String, String, String, Double?) -> Unit, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf(initial?.name.orEmpty()) }
+    var rate by remember { mutableStateOf(initial?.rateLimit.orEmpty()) }
+    var shared by remember { mutableStateOf(initial?.sharedUsers.orEmpty()) }
+    var price by remember { mutableStateOf(initial?.price?.let { com.ispmanager.app.data.CommentCodec.fmtFee(it) }.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) tr("Add a package") else tr("Edit")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    rate, { rate = normalizeDigits(it) }, label = { Text("Speed limit") }, singleLine = true, textStyle = numberStyle(),
+                    supportingText = { Text("Example: 2M/2M. The first value is what the user uploads.") }, modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    shared, { shared = normalizeDigits(it).filter { c -> c.isDigit() } }, label = { Text("Devices per card") }, singleLine = true, textStyle = numberStyle(),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    price, { price = normalizeDigits(it) }, label = { Text("Price (USD)") }, singleLine = true, textStyle = numberStyle(),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(name, rate, shared, price.toDoubleOrNull()) }, enabled = name.isNotBlank()) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable

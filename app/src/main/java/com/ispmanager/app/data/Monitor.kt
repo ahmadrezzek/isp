@@ -12,7 +12,10 @@ data class Snapshot(
     /** False when the session list could not be read, so no conclusion may be drawn from it. */
     val activeKnown: Boolean = true,
     /** DHCP servers nobody approved, as reported by the DHCP alerts on the router. */
-    val rogueDhcp: List<RogueDhcp> = emptyList()
+    val rogueDhcp: List<RogueDhcp> = emptyList(),
+    /** Hotspot cards by name: (profile, state). */
+    val cards: Map<String, Pair<String, CardState>> = emptyMap(),
+    val cardsKnown: Boolean = false
 )
 
 object Monitor {
@@ -31,10 +34,12 @@ object Monitor {
         var activeKnown = true
         val active = try { api.activeNames() } catch (e: Exception) { activeKnown = false; emptyList() }
         val rogue = try { api.rogueDhcp() } catch (e: Exception) { emptyList() }
+        var cardsKnown = true
+        val cards = try { api.cardStates() } catch (e: Exception) { cardsKnown = false; emptyMap() }
         return Snapshot(
             sectors, dishes, subs,
             ports.map { p -> rates[p.name]?.let { p.copy(rate = it.first, fullDuplex = it.second) } ?: p },
-            active, activeKnown, rogue
+            active, activeKnown, rogue, cards, cardsKnown
         )
     }
 
@@ -103,6 +108,17 @@ object Monitor {
         val knownRogue = prev.rogueDhcp.map { it.iface + it.mac }.toSet()
         for (r in cur.rogueDhcp) {
             if ((r.iface + r.mac) !in knownRogue) out += AlertEvent(now, "rogue_dhcp", listOf(r.mac, r.iface, r.port))
+        }
+
+        if (prev.cardsKnown && cur.cardsKnown) {
+            for ((name, now2) in cur.cards) {
+                val before = prev.cards[name]?.second ?: continue
+                if (before == CardState.NEW && now2.second == CardState.USED) {
+                    out += AlertEvent(now, "card_used", listOf(name, now2.first))
+                } else if (before != CardState.EXPIRED && now2.second == CardState.EXPIRED) {
+                    out += AlertEvent(now, "card_expired", listOf(name, now2.first))
+                }
+            }
         }
 
         if (!cur.activeKnown) return out

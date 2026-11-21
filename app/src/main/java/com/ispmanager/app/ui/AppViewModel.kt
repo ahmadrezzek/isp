@@ -88,6 +88,32 @@ data class UndoAction(val label: String, val snaps: List<SubSnap>)
 /** One subscriber in the "top users right now" card. Speeds are bits per second. */
 data class TopUser(val id: String, val label: String, val down: Long, val up: Long)
 
+/** What the person chose in the card form. */
+data class CardSpec(
+    val profile: String,
+    val count: Int,
+    val prefix: String,
+    val nameLen: Int,
+    /** 0 = digits, 1 = letters, 2 = letters and digits. */
+    val nameMode: Int,
+    /** 0 = same as the code, 1 = a separate password, 2 = none. */
+    val passMode: Int,
+    val passLen: Int,
+    val passMode2: Int,
+    val validityValue: Int,
+    /** "h" or "d". */
+    val validityUnit: String,
+    val limitHours: Int?,
+    val limitMb: Int?
+) {
+    private fun chars(mode: Int) = when (mode) { 0 -> "0123456789"; 1 -> "abcdefghjkmnpqrstuvwxyz"; else -> "23456789abcdefghjkmnpqrstuvwxyz" }
+    fun nameChars() = chars(nameMode)
+    fun passChars() = chars(passMode2)
+    fun validity() = "$validityValue$validityUnit"
+    fun limitUptime() = limitHours?.let { "${it}h" }.orEmpty()
+    fun limitBytes() = limitMb?.let { (it.toLong() * 1048576L).toString() }.orEmpty()
+}
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ConnectionStore(app)
     private val appPrefs = AppPrefs(app)
@@ -683,7 +709,84 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val rogueNow = MutableStateFlow<List<com.ispmanager.app.data.RogueDhcp>>(emptyList())
     val bridgeNames = MutableStateFlow<List<String>>(emptyList())
 
-    fun loadHotspot() = exec { a -> hotspotInfo.value = a.hotspotInfo() }
+    fun loadHotspot() = exec { a ->
+        hotspotInfo.value = a.hotspotInfo()
+        monitorInstalled.value = try { a.monitorInstalled() } catch (e: Exception) { null }
+    }
+
+    val monitorInstalled = MutableStateFlow<Boolean?>(null)
+    val hotspotTest = MutableStateFlow<List<String>?>(null)
+    val cards = MutableStateFlow<List<com.ispmanager.app.data.HotspotCard>>(emptyList())
+    val cardProgress = MutableStateFlow<Pair<Int, Int>?>(null)
+
+    fun saveHsProfile(existingId: String?, name: String, rate: String, shared: String, price: Double?, extra: String, onDone: () -> Unit = {}) =
+        exec(tr("Saved"), onDone) { a ->
+            logAct(tr("Hotspot package saved: %s", name))
+            a.saveHotspotProfile(existingId, name.trim(), rate.trim(), shared.trim(), price, extra)
+            hotspotInfo.value = a.hotspotInfo()
+        }
+
+    fun deleteHsProfile(p: com.ispmanager.app.data.HotspotProfile) = exec(tr("Removed")) { a ->
+        logAct(tr("Hotspot package removed: %s", p.name))
+        a.deleteHotspotProfile(p.id)
+        hotspotInfo.value = a.hotspotInfo()
+    }
+
+    fun setLoginScript(p: com.ispmanager.app.data.HotspotProfile, on: Boolean) =
+        exec(if (on) tr("Card script installed on %s", p.name) else tr("Card script removed from %s", p.name)) { a ->
+            logAct(if (on) tr("Card script installed on %s", p.name) else tr("Card script removed from %s", p.name))
+            if (on) a.installLoginScript(p) else a.removeLoginScript(p)
+            hotspotInfo.value = a.hotspotInfo()
+        }
+
+    fun setExpiryMonitor(on: Boolean) = exec(if (on) tr("Expiry monitor installed") else tr("Expiry monitor removed")) { a ->
+        logAct(if (on) tr("Expiry monitor installed") else tr("Expiry monitor removed"))
+        if (on) a.installMonitor() else a.removeMonitor()
+        monitorInstalled.value = a.monitorInstalled()
+    }
+
+    fun runHotspotTest() {
+        hotspotTest.value = null
+        exec { a -> hotspotTest.value = a.runSelfTest() }
+    }
+
+    fun loadCards() = exec { a -> cards.value = a.listCards() }
+
+    fun deleteCards(list: List<com.ispmanager.app.data.HotspotCard>) = exec(tr("Removed")) { a ->
+        logAct(tr("%s hotspot cards removed", list.size))
+        list.forEach { a.deleteHotspotUser(it.id) }
+        cards.value = a.listCards()
+    }
+
+    /** Makes the cards one by one, so a failure in the middle keeps the ones already made. */
+    fun generateCards(spec: CardSpec, onDone: () -> Unit) = exec(null, onDone) { a ->
+        val taken = a.hotspotUserNames().toMutableSet()
+        val batch = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
+        val rnd = java.security.SecureRandom()
+        fun pick(len: Int, chars: String) = buildString { repeat(len) { append(chars[rnd.nextInt(chars.length)]) } }
+        var made = 0
+        try {
+            repeat(spec.count) {
+                var name: String
+                var guard = 0
+                do { name = spec.prefix + pick(spec.nameLen, spec.nameChars()); guard++ } while (name in taken && guard < 50)
+                if (name in taken) throw IllegalStateException(tr("Not enough different codes with this length. Use a longer code."))
+                taken += name
+                val pass = when (spec.passMode) { 0 -> name; 1 -> pick(spec.passLen, spec.passChars()); else -> "" }
+                a.addCard(name, pass, spec.profile, spec.validity(), batch, spec.limitUptime(), spec.limitBytes())
+                made++
+                cardProgress.value = made to spec.count
+            }
+        } finally {
+            cardProgress.value = null
+            if (made > 0) {
+                logAct(tr("%s hotspot cards created", made))
+                message.value = tr("%s cards created", made)
+            }
+            cards.value = a.listCards()
+        }
+    }
+
 
     fun loadBindings() = exec { a -> bindings.value = a.listBindings() }
 

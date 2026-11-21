@@ -479,19 +479,136 @@ class RouterApi(private val conn: RouterConn) {
         } catch (e: RouterException) {
             emptyList()
         }
-        val profiles = try {
-            objects(call("GET", "/ip/hotspot/user/profile")).map {
-                HotspotUserProfile(
-                    it.optString(".id"), it.optString("name"), it.optString("rate-limit"),
-                    it.optString("shared-users"), it.optString("on-login").isNotBlank()
-                )
-            }
-        } catch (e: RouterException) {
-            emptyList()
-        }
+        val profiles = try { listHotspotProfiles() } catch (e: RouterException) { emptyList() }
         val users = try { objects(call("GET", "/ip/hotspot/user?.proplist=name")).size } catch (e: RouterException) { 0 }
         val active = try { objects(call("GET", "/ip/hotspot/active?.proplist=user")).size } catch (e: RouterException) { 0 }
         return HotspotInfo(servers, profiles, users, active)
+    }
+
+    suspend fun listHotspotProfiles(): List<HotspotProfile> = objects(call("GET", "/ip/hotspot/user/profile")).map {
+        val comment = it.optString("comment")
+        HotspotProfile(
+            id = it.optString(".id"),
+            name = it.optString("name"),
+            rateLimit = it.optString("rate-limit"),
+            sharedUsers = it.optString("shared-users"),
+            price = priceOf(comment),
+            extraComment = comment.split("|").map { t -> t.trim() }
+                .filter { t -> t.isNotEmpty() && !t.lowercase().startsWith("price:") }.joinToString(" | "),
+            onLogin = it.optString("on-login")
+        )
+    }
+
+    suspend fun saveHotspotProfile(existingId: String?, name: String, rateLimit: String, sharedUsers: String, price: Double?, extraComment: String) {
+        val b = JSONObject().put("name", name)
+        if (rateLimit.isNotBlank()) b.put("rate-limit", rateLimit)
+        if (sharedUsers.isNotBlank()) b.put("shared-users", sharedUsers)
+        b.put("comment", listOfNotNull(extraComment.ifBlank { null }, price?.let { "price:" + CommentCodec.fmtFee(it) }).joinToString(" | "))
+        if (existingId == null) call("PUT", "/ip/hotspot/user/profile", b) else call("PATCH", "/ip/hotspot/user/profile/$existingId", b)
+    }
+
+    suspend fun deleteHotspotProfile(id: String) {
+        call("DELETE", "/ip/hotspot/user/profile/$id")
+    }
+
+    /** Adds this app's part to the profile's login script, keeping whatever script was already there. */
+    suspend fun installLoginScript(profile: HotspotProfile) {
+        call("PATCH", "/ip/hotspot/user/profile/${profile.id}", JSONObject().put("on-login", HotspotScripts.withOurs(profile.onLogin)))
+    }
+
+    suspend fun removeLoginScript(profile: HotspotProfile) {
+        call("PATCH", "/ip/hotspot/user/profile/${profile.id}", JSONObject().put("on-login", HotspotScripts.strip(profile.onLogin)))
+    }
+
+    private suspend fun findId(path: String, name: String): String? =
+        objects(call("GET", path + "?name=" + enc(name))).firstOrNull()?.optString(".id")
+
+    suspend fun monitorInstalled(): Boolean =
+        findId("/system/script", HotspotScripts.MONITOR) != null && findId("/system/scheduler", HotspotScripts.MONITOR) != null
+
+    /** The script that ends expired cards, and the scheduler that runs it every minute. */
+    suspend fun installMonitor() {
+        val policy = "read,write,policy,test"
+        val sid = findId("/system/script", HotspotScripts.MONITOR)
+        val sb = JSONObject().put("name", HotspotScripts.MONITOR).put("source", HotspotScripts.MONITOR_SOURCE).put("policy", policy)
+        if (sid == null) call("PUT", "/system/script", sb) else call("PATCH", "/system/script/$sid", sb)
+        val cid = findId("/system/scheduler", HotspotScripts.MONITOR)
+        val cb = JSONObject().put("name", HotspotScripts.MONITOR).put("on-event", HotspotScripts.MONITOR)
+            .put("interval", "1m").put("policy", policy).put("start-time", "00:00:00")
+        if (cid == null) call("PUT", "/system/scheduler", cb) else call("PATCH", "/system/scheduler/$cid", cb)
+    }
+
+    suspend fun removeMonitor() {
+        findId("/system/scheduler", HotspotScripts.MONITOR)?.let { call("DELETE", "/system/scheduler/$it") }
+        findId("/system/script", HotspotScripts.MONITOR)?.let { call("DELETE", "/system/script/$it") }
+    }
+
+    /**
+     * Runs a small script on the router and reads what it wrote to the log. Returns the answers
+     * (for example "ts=...", "cmp-ok", "find=0") without the token that tells them apart from other log lines.
+     */
+    suspend fun runSelfTest(): List<String> {
+        val token = java.lang.Long.toString(System.currentTimeMillis() % 1_000_000L, 36)
+        val name = "isp-selftest"
+        findId("/system/script", name)?.let { call("DELETE", "/system/script/$it") }
+        val created = JSONObject(call("PUT", "/system/script", JSONObject().put("name", name)
+            .put("source", HotspotScripts.selfTest(token)).put("policy", "read,write,policy,test")))
+        val id = created.optString(".id")
+        try {
+            call("POST", "/system/script/run", JSONObject().put("number", id.ifBlank { name }))
+            kotlinx.coroutines.delay(1200)
+            val prefix = "isp-test:$token:"
+            return objects(call("GET", "/log?.proplist=message")).map { it.optString("message") }
+                .filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
+        } finally {
+            try { call("DELETE", "/system/script/${id.ifBlank { findId("/system/script", name).orEmpty() }}") } catch (e: Exception) { /* leave it */ }
+        }
+    }
+
+    // ---- cards ---------------------------------------------------------------------------
+
+    suspend fun listCards(): List<HotspotCard> =
+        objects(call("GET", "/ip/hotspot/user?.proplist=.id,name,password,profile,comment,disabled,uptime"))
+            .filter { CardCodec.isCard(it.optString("comment")) }
+            .map { toCard(it) }
+
+    /** Name, profile and comment only: what the background monitor needs to notice first use and expiry. */
+    suspend fun cardStates(): Map<String, Pair<String, CardState>> =
+        objects(call("GET", "/ip/hotspot/user?.proplist=name,profile,comment"))
+            .filter { CardCodec.isCard(it.optString("comment")) }
+            .associate {
+                val t = CardCodec.tokens(it.optString("comment"))
+                it.optString("name") to (it.optString("profile") to when {
+                    "expired" in t -> CardState.EXPIRED
+                    "first" in t -> CardState.USED
+                    else -> CardState.NEW
+                })
+            }
+
+    private fun toCard(o: JSONObject): HotspotCard {
+        val comment = o.optString("comment")
+        val t = CardCodec.tokens(comment)
+        return HotspotCard(
+            id = o.optString(".id"), name = o.optString("name"), password = o.optString("password"),
+            profile = o.optString("profile"), disabled = o.optString("disabled") == "true", comment = comment,
+            validity = t["v"].orEmpty(), batch = t["b"].orEmpty(), firstAt = t["at"].orEmpty(),
+            expired = "expired" in t, uptime = o.optString("uptime")
+        )
+    }
+
+    suspend fun addCard(name: String, password: String, profile: String, validity: String, batch: String, limitUptime: String, limitBytes: String) {
+        val b = JSONObject().put("name", name).put("profile", profile).put("comment", CardCodec.encode(validity, batch))
+        if (password.isNotEmpty()) b.put("password", password)
+        if (limitUptime.isNotBlank()) b.put("limit-uptime", limitUptime)
+        if (limitBytes.isNotBlank()) b.put("limit-bytes-total", limitBytes)
+        call("PUT", "/ip/hotspot/user", b)
+    }
+
+    suspend fun hotspotUserNames(): Set<String> =
+        objects(call("GET", "/ip/hotspot/user?.proplist=name")).map { it.optString("name") }.toSet()
+
+    suspend fun deleteHotspotUser(id: String) {
+        call("DELETE", "/ip/hotspot/user/$id")
     }
 
     suspend fun listBindings(): List<Binding> = objects(call("GET", "/ip/hotspot/ip-binding")).map {

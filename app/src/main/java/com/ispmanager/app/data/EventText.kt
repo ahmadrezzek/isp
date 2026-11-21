@@ -14,6 +14,8 @@ fun eventTitle(e: AlertEvent): String = when (e.kind) {
     "mass_drop" -> tr("%s subscribers disconnected at once", e.arg(0))
     "dup_session" -> tr("%s is connected from two places", e.arg(0))
     "rogue_dhcp" -> tr("Unknown DHCP server on the network (%s)", e.arg(0))
+    "card_used" -> tr("Card %s was used for the first time", e.arg(0))
+    "card_expired" -> tr("Card %s has expired", e.arg(0))
     "router_down" -> tr("Cannot reach the router")
     "router_up" -> tr("Router reachable again")
     else -> e.kind
@@ -29,12 +31,13 @@ fun eventDetail(e: AlertEvent): String = when (e.kind) {
     "mass_drop" -> tr("%s online now, %s before", e.arg(1), e.arg(2))
     "dup_session" -> tr("The same account has two sessions. Check for a shared password.")
     "rogue_dhcp" -> if (e.arg(2).isNotBlank()) tr("Behind port %s (on %s)", e.arg(2), e.arg(1)) else tr("On %s. The port could not be found.", e.arg(1))
+    "card_used", "card_expired" -> e.arg(1)
     "router_down", "router_up" -> e.arg(0)
     else -> ""
 }
 
 /** Events that deserve a phone notification (the rest only go to the log). */
-val NOTIFY_KINDS = setOf("sector_down", "sector_up", "dish_down", "port_down", "port_rate", "router_down", "mass_drop", "dup_session", "rogue_dhcp")
+val NOTIFY_KINDS = setOf("sector_down", "sector_up", "dish_down", "port_down", "port_rate", "router_down", "mass_drop", "dup_session", "rogue_dhcp", "card_used", "card_expired")
 
 /** True for events that are bad news (red), false for recoveries (green). */
 fun eventIsBad(kind: String) = kind in setOf("sector_down", "dish_down", "port_down", "router_down", "port_rate", "mass_drop", "dup_session", "rogue_dhcp")
