@@ -200,6 +200,15 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit) {
         }
         Button(
             onClick = {
+                if (!ready) {
+                    vm.message.value = problem ?: when {
+                        countN == null || countN !in 1..500 -> tr("Number of cards") + ": 1 - 500"
+                        nameN == null || nameN !in 3..12 -> tr("Length of the code") + ": 3 - 12"
+                        passMode == 1 && passN !in 3..12 -> tr("Length of the password") + ": 3 - 12"
+                        else -> tr("Validity") + ": > 0"
+                    }
+                    return@Button
+                }
                 vm.generateCards(
                     CardSpec(
                         profile = profileName, count = countN ?: 1, prefix = prefix, nameLen = nameN ?: 6, nameMode = nameMode,
@@ -208,7 +217,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit) {
                     ), onDone
                 )
             },
-            enabled = ready && !loading, modifier = Modifier.fillMaxWidth()
+            enabled = !loading, modifier = Modifier.fillMaxWidth()
         ) { Text("Create cards") }
         OutlinedButton(onClick = onDone, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Back") }
     }

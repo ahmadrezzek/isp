@@ -843,6 +843,7 @@ object ArabicStrings {
         "Price" to "السعر",
         "Price of each card (USD)" to "سعر كل كرت (دولار)",
         "Optional. Saved on every card and used in the sales figures." to "اختياري. يُحفظ على كل كرت ويُستعمل في أرقام المبيعات.",
+        "Cannot open the file picker: %s" to "تعذّر فتح مُنتقي الملفات: %s",
         "Line and dish" to "الخط والصحن",
         "Complaint report" to "تقرير الشكوى",
         "Measures the real traffic for 2 minutes, checks the line and writes an Arabic report you can send to the subscriber." to "يقيس الترافيك الفعلي لمدة دقيقتين ويفحص الخط ويكتب تقريراً بالعربية يمكن إرساله للمشترك.",

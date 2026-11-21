@@ -105,7 +105,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
         if (!granted) vm.message.value = tr("Notifications are blocked. Alerts will be recorded but not shown.")
         startAlerts()
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             try {
                 val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
@@ -251,7 +251,9 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
                 Button(onClick = { shareText(context, "subscribers.csv", "text/csv", vm.exportCsv(), "Export subscribers") }, modifier = Modifier.fillMaxWidth()) {
                     Text("Export subscribers (CSV)")
                 }
-                OutlinedButton(onClick = { picker.launch("*/*") }, modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = {
+                    try { picker.launch(arrayOf("*/*")) } catch (e: Exception) { vm.message.value = tr("Cannot open the file picker: %s", e.message ?: "") }
+                }, modifier = Modifier.fillMaxWidth()) {
                     Text("Import subscribers from CSV")
                 }
                 TextButton(
