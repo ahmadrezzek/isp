@@ -76,6 +76,7 @@ private fun HotspotStatus(vm: AppViewModel) {
     var scriptFor by remember { mutableStateOf<HotspotProfile?>(null) }
     var deleting by remember { mutableStateOf<HotspotProfile?>(null) }
     var showTest by remember { mutableStateOf(false) }
+    var confirmActivate by remember { mutableStateOf(false) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         val i = info
@@ -109,6 +110,24 @@ private fun HotspotStatus(vm: AppViewModel) {
         }
         if (i.servers.isNotEmpty()) {
             item { GroupLabel("Card expiry") }
+            item {
+                val missing = i.profiles.count { !it.hasOurScript }
+                val ready = monitor == true && missing == 0 && i.profiles.isNotEmpty()
+                SectionCard("Validity") {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(tr("State"), modifier = Modifier.weight(1f))
+                        if (ready) Pill(tr("Active"), Color.White, Ui.Good) else Pill(tr("Not active"), Color.White, Ui.Warn)
+                    }
+                    if (!ready) {
+                        Text(
+                            tr("Adds the first-login script to %s packages and the script that ends expired cards. Scripts that are already there are kept.", missing),
+                            color = Ui.Muted, fontSize = 12.sp
+                        )
+                        Button(onClick = { confirmActivate = true }, enabled = !loading && i.profiles.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text("Activate validity") }
+                        if (i.profiles.isEmpty()) Text("Add a package first.", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                }
+            }
             item {
                 SectionCard("Expiry monitor") {
                     Text("Cards end a set time after their first login. A small script on the router checks every minute and ends the cards whose time is up, even when the phone is off.", color = Ui.Muted, fontSize = 12.sp)
@@ -189,6 +208,15 @@ private fun HotspotStatus(vm: AppViewModel) {
             confirm = "Remove", danger = true,
             onConfirm = { vm.deleteHsProfile(p); deleting = null },
             onDismiss = { deleting = null }
+        )
+    }
+    if (confirmActivate) {
+        ConfirmDialog(
+            title = tr("Activate validity?"),
+            text = tr("The first-login script is added to every package that lacks it, and the monitor that ends expired cards is installed. Nothing else on the router is changed."),
+            confirm = "Activate", danger = false,
+            onConfirm = { vm.activateValidity(); confirmActivate = false },
+            onDismiss = { confirmActivate = false }
         )
     }
     if (showTest) {

@@ -745,6 +745,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             hotspotInfo.value = a.hotspotInfo()
         }
 
+    /** One step: the first-login script on every package that lacks it, and the monitor that ends expired cards. */
+    fun activateValidity() = exec(tr("Validity activated")) { a ->
+        logAct(tr("Validity activated"))
+        a.listHotspotProfiles().filter { !it.hasOurScript }.forEach { a.installLoginScript(it) }
+        a.installMonitor()
+        monitorInstalled.value = a.monitorInstalled()
+        hotspotInfo.value = a.hotspotInfo()
+    }
+
     fun setExpiryMonitor(on: Boolean) = exec(if (on) tr("Expiry monitor installed") else tr("Expiry monitor removed")) { a ->
         logAct(if (on) tr("Expiry monitor installed") else tr("Expiry monitor removed"))
         if (on) a.installMonitor() else a.removeMonitor()
