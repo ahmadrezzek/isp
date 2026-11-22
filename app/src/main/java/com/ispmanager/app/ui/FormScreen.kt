@@ -72,6 +72,7 @@ fun FormScreen(
     var dishMac by remember { mutableStateOf(existing?.info?.dishMac.orEmpty()) }
     var day by remember { mutableStateOf(existing?.info?.day?.toString().orEmpty()) }
     var fee by remember { mutableStateOf(existing?.info?.fee?.let { CommentCodec.fmtFee(it) }.orEmpty()) }
+    var discount by remember { mutableStateOf(existing?.info?.discount?.let { CommentCodec.fmtFee(it) }.orEmpty()) }
     var paid by remember { mutableStateOf(true) }
     var enabled by remember { mutableStateOf(existing?.disabled?.not() ?: true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -132,6 +133,7 @@ fun FormScreen(
                 } else {
                     Field(fee, { fee = it }, "Monthly fee (USD)", KeyboardType.Decimal, "Set a price on the package in Speeds to apply it to everyone.")
                 }
+                Field(discount, { discount = it }, "Discount (USD per month, fixed amount)", KeyboardType.Decimal, "Taken off the monthly fee for this subscriber. Leave empty for none.")
                 if (isNew) {
                     Text("Current month")
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -147,7 +149,7 @@ fun FormScreen(
                 }
             }
             CommentPreview(
-                CommentCodec.encode(SubForm(name, phone, username, password, profile, sector, dish, day, fee, paid, enabled, dishMac).toInfo(existing?.info))
+                CommentCodec.encode(SubForm(name, phone, username, password, profile, sector, dish, day, fee, paid, enabled, dishMac, discount).toInfo(existing?.info))
             )
             error?.let { Text(it, color = Ui.Bad) }
             Button(
@@ -163,7 +165,7 @@ fun FormScreen(
                     if (error == null) {
                         val form = SubForm(
                             name, phone, username, password, profile,
-                            sector, dish, day, if (profiles.firstOrNull { it.name == profile }?.price != null) "" else fee, paid, enabled, dishMac
+                            sector, dish, day, if (profiles.firstOrNull { it.name == profile }?.price != null) "" else fee, paid, enabled, dishMac, discount
                         )
                         if (existing == null) vm.addSubscriber(form, onSaved)
                         else vm.updateSubscriber(existing, form, onSaved)

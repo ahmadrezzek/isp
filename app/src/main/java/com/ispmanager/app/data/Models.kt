@@ -39,8 +39,13 @@ data class PayInfo(
     /** Grace date: the subscriber may stay unpaid until this day. */
     val until: LocalDate? = null,
     /** MAC address of the dish. Some dishes show no address on the sector radio, so the MAC is the reliable key. */
-    val dishMac: String = ""
+    val dishMac: String = "",
+    /** A fixed amount taken off the monthly fee for this subscriber (not a percentage). */
+    val discount: Double? = null
 ) {
+    /** The fee after the discount. This is what the subscriber pays. */
+    val net: Double? get() = fee?.let { (it - (discount ?: 0.0)).coerceAtLeast(0.0) }
+
     fun isPaid(year: Int, month: Int): Boolean? = months[year]?.get(month)
 
     fun withMonth(year: Int, month: Int, paid: Boolean): PayInfo {

@@ -60,7 +60,8 @@ data class SubForm(
     val fee: String,
     val paid: Boolean,
     val enabled: Boolean,
-    val dishMac: String = ""
+    val dishMac: String = "",
+    val discount: String = ""
 ) {
     fun toInfo(existing: PayInfo?): PayInfo {
         val today = LocalDate.now()
@@ -73,7 +74,8 @@ data class SubForm(
             dishIp = dishIp.trim(),
             months = existing?.months ?: emptyMap(),
             until = existing?.until,
-            dishMac = CommentCodec.normalizeMac(dishMac)
+            dishMac = CommentCodec.normalizeMac(dishMac),
+            discount = discount.trim().toDoubleOrNull()?.takeIf { it > 0 }
         )
         if (existing == null) info = info.withMonth(today.year, today.monthValue, paid)
         return info
@@ -772,7 +774,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Broadband: the sale is the day the month is marked paid. Marking it unpaid again takes it back out. */
     private fun recordPayment(s: Subscriber, year: Int, month: Int, paid: Boolean) {
         val id = "bb:" + s.username + ":" + year + "-" + month
-        sales.value = if (paid) salesStore.addNew(listOf(com.ispmanager.app.data.SaleEntry(id, LocalDate.now().toString(), com.ispmanager.app.data.SaleEntry.BROADBAND, s.info.fee ?: 0.0, s.username)))
+        sales.value = if (paid) salesStore.addNew(listOf(com.ispmanager.app.data.SaleEntry(id, LocalDate.now().toString(), com.ispmanager.app.data.SaleEntry.BROADBAND, s.info.net ?: 0.0, s.username)))
         else salesStore.remove(id)
     }
 

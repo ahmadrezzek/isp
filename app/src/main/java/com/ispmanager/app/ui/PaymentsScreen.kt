@@ -63,7 +63,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
     val today = LocalDate.now()
 
     val active = subs.filter { !it.disabled }
-    fun fee(s: Subscriber) = s.info.fee ?: 0.0
+    fun fee(s: Subscriber) = s.info.net ?: 0.0
     fun paidIn(s: Subscriber, d: LocalDate) = s.info.isPaid(d.year, d.monthValue) == true
 
     val expected = active.sumOf { fee(it) }
@@ -89,7 +89,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
         val monthNames = owed.joinToString("، ".takeIf { loc.language == "ar" } ?: ", ") { (y, m) ->
             java.time.Month.of(m).getDisplayName(TextStyle.FULL, loc) + if (y != today.year) " $y" else ""
         }
-        val total = s.info.fee?.let { it * owed.size.coerceAtLeast(1) }
+        val total = s.info.net?.let { it * owed.size.coerceAtLeast(1) }
         val template = vm.reminder.value
         val text = if (template.isBlank()) {
             val sum = total?.let { " (" + tr("total %s", money(it)) + ")" }.orEmpty()
@@ -254,7 +254,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
                             Text(
                                 listOf(
                                     s.info.day?.let { tr("pays on day %s", it) }.orEmpty(),
-                                    s.info.fee?.let { money(it) }.orEmpty()
+                                    s.info.net?.let { money(it) }.orEmpty()
                                 ).filter { it.isNotBlank() }.joinToString(" · "),
                                 color = Ui.Warn,
                                 fontSize = 12.sp

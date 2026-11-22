@@ -91,8 +91,8 @@ fun DashboardScreen(
     val today = LocalDate.now()
     val unpaid = active.filter { payStatus(it.info).kind == PayKind.UNPAID }
     val dueSoon = active.count { payStatus(it.info).kind == PayKind.SOON }
-    val expected = active.sumOf { it.info.fee ?: 0.0 }
-    val collected = active.filter { it.info.isPaid(today.year, today.monthValue) == true }.sumOf { it.info.fee ?: 0.0 }
+    val expected = active.sumOf { it.info.net ?: 0.0 }
+    val collected = active.filter { it.info.isPaid(today.year, today.monthValue) == true }.sumOf { it.info.net ?: 0.0 }
 
     val downSectors = sectors.filter { it.isDown }
     val downNums = downSectors.map { it.num }.toSet()

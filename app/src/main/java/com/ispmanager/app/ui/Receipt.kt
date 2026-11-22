@@ -26,7 +26,7 @@ data class Receipt(
 fun buildReceipt(s: Subscriber, months: List<Pair<Int, Int>>, networkName: String, networkPhone: String): Receipt {
     val sorted = months.sortedWith(compareBy({ it.first }, { it.second }))
     val last = sorted.last()
-    val total = s.info.fee?.let { it * sorted.size }
+    val total = s.info.net?.let { it * sorted.size }
     return Receipt(
         networkName = networkName,
         networkPhone = networkPhone,

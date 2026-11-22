@@ -377,7 +377,10 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
             SectionCard(tr("Payments %s", today.year)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        s.info.fee?.let { tr("$%s per month", CommentCodec.fmtFee(it)) } ?: tr("No monthly fee set"),
+                        s.info.net?.let { n ->
+                            tr("$%s per month", CommentCodec.fmtFee(n)) +
+                                (s.info.discount?.takeIf { it > 0 }?.let { "  (" + tr("discount $%s", CommentCodec.fmtFee(it)) + ")" } ?: "")
+                        } ?: tr("No monthly fee set"),
                         color = Ui.Muted,
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f)

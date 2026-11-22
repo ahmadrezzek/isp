@@ -275,7 +275,7 @@ private fun SubscriberRow(s: Subscriber, selecting: Boolean = false, checked: Bo
                     tr("Account") + ": " + s.username,
                     color = Ui.Muted, fontSize = 12.sp, maxLines = 1
                 )
-                val pr = s.info.fee?.let { "  ·  $" + com.ispmanager.app.data.CommentCodec.fmtFee(it) }.orEmpty()
+                val pr = s.info.net?.let { "  ·  $" + com.ispmanager.app.data.CommentCodec.fmtFee(it) }.orEmpty()
                 Text(s.profile + pr, color = Ui.Primary, fontSize = 12.sp, maxLines = 1)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
