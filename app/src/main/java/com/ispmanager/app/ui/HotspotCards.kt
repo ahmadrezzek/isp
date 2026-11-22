@@ -50,23 +50,32 @@ private val shownTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 fun CardsTab(vm: AppViewModel) {
     val cards by vm.cards.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
-    var creating by remember { mutableStateOf(false) }
+    // 0 = the list, 1 = design, 2 = details, 3 = PDF. In the guided flow ("wizard") the steps follow each other.
+    var mode by remember { mutableStateOf(0) }
+    var wizard by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf<CardState?>(null) }
     var confirmExpired by remember { mutableStateOf(false) }
-    var printing by remember { mutableStateOf(false) }
-    var designing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.loadCards() }
 
-    if (designing) {
-        CardDesignScreen(vm, onDone = { designing = false })
-        return
-    }
-    if (printing) {
-        CardPrint(vm, cards, onDesign = { designing = true }, onDone = { printing = false })
-        return
-    }
-    if (creating) {
-        CardForm(vm, onDone = { creating = false }, onDesign = { designing = true })
+    if (mode != 0) {
+        Column(Modifier.fillMaxSize()) {
+            if (wizard) Stepper(mode)
+            Box(Modifier.weight(1f)) {
+                when (mode) {
+                    1 -> CardDesignScreen(
+                        vm,
+                        doneLabel = if (wizard) "Next: card details" else "Done",
+                        onDone = { if (wizard) mode = 2 else mode = 0 }
+                    )
+                    2 -> CardForm(vm, onDone = { mode = 3 }, onBack = { mode = 1 }, onDesign = { mode = 1 })
+                    else -> CardPrint(
+                        vm, cards, onDesign = { mode = 1 },
+                        finishLabel = if (wizard) "Finish" else "Back",
+                        onDone = { mode = 0; wizard = false }
+                    )
+                }
+            }
+        }
         return
     }
 
@@ -77,10 +86,11 @@ fun CardsTab(vm: AppViewModel) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { creating = true }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Create cards") }
+                Button(onClick = { wizard = true; mode = 1 }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Make new cards") }
+                Text("Three steps: choose the design, enter the details, then make the PDF.", color = Ui.Muted, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = { designing = true }, modifier = Modifier.weight(1f)) { Text("Card design") }
-                    OutlinedButton(onClick = { printing = true }, enabled = cards.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("Cards PDF (A4)") }
+                    OutlinedButton(onClick = { wizard = false; mode = 1 }, modifier = Modifier.weight(1f)) { Text("Card design") }
+                    OutlinedButton(onClick = { wizard = false; mode = 3 }, enabled = cards.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("PDF of existing cards") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     FilterPill(tr("All") + " (" + cards.size + ")", filter == null) { filter = null }
@@ -134,7 +144,7 @@ private fun CardRow(c: HotspotCard) {
 }
 
 @Composable
-private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onDesign: () -> Unit) {
+private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, onDesign: () -> Unit) {
     val info by vm.hotspotInfo.collectAsStateWithLifecycle()
     val monitor by vm.monitorInstalled.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
@@ -248,8 +258,8 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onDesign: () -> Unit)
                 )
             },
             enabled = !loading, modifier = Modifier.fillMaxWidth()
-        ) { Text("Create cards") }
-        OutlinedButton(onClick = onDone, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+        ) { Text("Create the cards and go to the PDF") }
+        OutlinedButton(onClick = onBack, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Back") }
     }
 
     if (pickProfile) {
@@ -282,7 +292,7 @@ private fun CharsPills(mode: Int, onPick: (Int) -> Unit) {
 }
 
 @Composable
-private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDesign: () -> Unit, onDone: () -> Unit) {
+private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDesign: () -> Unit, finishLabel: String, onDone: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val network by vm.networkName.collectAsStateWithLifecycle()
     val store = remember { com.ispmanager.app.data.CardTemplate(context) }
@@ -348,8 +358,23 @@ private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDesign: () -
             onClick = { try { shareCardsPdf(context, faces, spec) } catch (e: Exception) { vm.message.value = e.message ?: tr("Request failed") } },
             enabled = faces.isNotEmpty() && per > 0, modifier = Modifier.fillMaxWidth()
         ) { Text("Make PDF and share") }
-        OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+        OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text(finishLabel) }
     }
 }
 
 private fun validityCode(value: String, unit: String): String = (value.toIntOrNull() ?: 1).toString() + unit
+
+/** The three steps of making cards, with the current one marked. */
+@Composable
+private fun Stepper(step: Int) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        listOf(tr("Design"), tr("Details"), "PDF").forEachIndexed { i, label ->
+            val n = i + 1
+            val on = n == step
+            val done = n < step
+            Pill(n.toString(), Color.White, if (on) Ui.Primary else if (done) Ui.Good else Ui.Muted)
+            Text(label, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, color = if (on) Ui.Primary else Ui.Muted, fontSize = 14.sp)
+            if (n < 3) Text("›", color = Ui.Muted)
+        }
+    }
+}

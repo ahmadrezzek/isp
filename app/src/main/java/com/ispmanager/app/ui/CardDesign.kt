@@ -60,7 +60,7 @@ internal fun SizeField(value: String, onChange: (String) -> Unit, label: String)
 
 /** The look of the cards: size, one of ten ready-made luxury designs or the owner's own picture. Saved on the phone as it is changed. */
 @Composable
-fun CardDesignScreen(vm: AppViewModel, onDone: () -> Unit) {
+fun CardDesignScreen(vm: AppViewModel, onDone: () -> Unit, doneLabel: String = "Done") {
     val context = LocalContext.current
     val network by vm.networkName.collectAsStateWithLifecycle()
     val store = remember { CardTemplate(context) }
@@ -179,7 +179,7 @@ fun CardDesignScreen(vm: AppViewModel, onDone: () -> Unit) {
                 FilterPill(tr("Package"), spec.showProfile) { change(spec.copy(showProfile = !spec.showProfile)) }
             }
         }
-        Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+        Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text(doneLabel) }
     }
 }
 
