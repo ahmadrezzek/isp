@@ -14,8 +14,11 @@ import java.io.File
 data class SheetSpec(
     val widthMm: Float = 85f,
     val heightMm: Float = 50f,
-    val marginMm: Float = 8f,
+    /** The least space kept free around the cards. */
+    val marginMm: Float = 5f,
     val gapMm: Float = 2f,
+    /** True: the block of cards is centred on the page. False: it starts at the margin. */
+    val centered: Boolean = true,
     /** 0 = plain frame, 1 = coloured header, 2 = compact, 3 = own picture, 10..19 = ready-made luxury designs. */
     val design: Int = 10,
     val showPrice: Boolean = true,
@@ -58,13 +61,16 @@ object CardSheet {
         val per = perPage(s)
         if (per == 0) return
         val cols = columns(s)
+        val rws = rows(s)
+        val offX = if (s.centered) (A4_W_MM - (cols * s.widthMm + (cols - 1) * s.gapMm)) / 2 else s.marginMm
+        val offY = if (s.centered) (A4_H_MM - (rws * s.heightMm + (rws - 1) * s.gapMm)) / 2 else s.marginMm
         for (i in 0 until per) {
             val idx = page * per + i
             if (idx >= faces.size) break
             val col = i % cols
             val row = i / cols
-            val x = (s.marginMm + col * (s.widthMm + s.gapMm)) * PT * scale
-            val y = (s.marginMm + row * (s.heightMm + s.gapMm)) * PT * scale
+            val x = (offX + col * (s.widthMm + s.gapMm)) * PT * scale
+            val y = (offY + row * (s.heightMm + s.gapMm)) * PT * scale
             drawCard(c, faces[idx], RectF(x, y, x + s.widthMm * PT * scale, y + s.heightMm * PT * scale), s)
         }
     }

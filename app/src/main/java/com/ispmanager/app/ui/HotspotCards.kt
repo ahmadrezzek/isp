@@ -300,10 +300,11 @@ private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDesign: () -
     val batches = cards.map { it.batch }.distinct().sortedDescending()
     var batch by remember { mutableStateOf<String?>(batches.firstOrNull()) }
     var onlyNew by remember { mutableStateOf(true) }
-    var margin by remember { mutableStateOf("8") }
+    var margin by remember { mutableStateOf("5") }
+    var centered by remember { mutableStateOf(true) }
     var gap by remember { mutableStateOf("2") }
 
-    val spec = saved.copy(marginMm = (margin.toFloatOrNull() ?: 8f).coerceIn(0f, 30f), gapMm = (gap.toFloatOrNull() ?: 2f).coerceIn(0f, 20f))
+    val spec = saved.copy(marginMm = (margin.toFloatOrNull() ?: 5f).coerceIn(0f, 30f), gapMm = (gap.toFloatOrNull() ?: 2f).coerceIn(0f, 20f), centered = centered)
     val chosen = cards.filter { (batch == null || it.batch == batch) && (!onlyNew || it.state == CardState.NEW) }.sortedBy { it.name }
     val faces = chosen.map { com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, it.name, it.password, it.validity, it.price, it.profile) }
     val per = com.ispmanager.app.data.CardSheet.perPage(spec)
@@ -330,12 +331,21 @@ private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDesign: () -
         }
         SectionCard("Page") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f)) { SizeField(margin, { margin = it }, "Page margin") }
+                Box(Modifier.weight(1f)) { SizeField(margin, { margin = it }, "Least page margin") }
                 Box(Modifier.weight(1f)) { SizeField(gap, { gap = it }, "Gap between cards") }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterPill(tr("Centre on the page"), centered) { centered = true }
+                FilterPill(tr("Start at the margin"), !centered) { centered = false }
+            }
             Text(
-                if (per == 0) tr("The card is bigger than the page.") else tr("%s cards per page, %s pages", per, pages),
+                if (per == 0) tr("The card is bigger than the page.")
+                else tr("%s cards per page (%s x %s), %s pages", per, com.ispmanager.app.data.CardSheet.columns(spec), com.ispmanager.app.data.CardSheet.rows(spec), pages),
                 color = if (per == 0) Ui.Bad else Ui.Muted, fontSize = 13.sp
+            )
+            Text(
+                tr("Printed size: %s x %s mm. When printing the PDF, choose actual size (100%%), not fit to page.", com.ispmanager.app.data.CommentCodec.fmtFee(spec.widthMm.toDouble()), com.ispmanager.app.data.CommentCodec.fmtFee(spec.heightMm.toDouble())),
+                color = Ui.Muted, fontSize = 12.sp
             )
         }
         SectionCard("Preview") {
