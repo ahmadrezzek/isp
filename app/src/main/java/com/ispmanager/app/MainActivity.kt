@@ -28,6 +28,15 @@ class MainActivity : FragmentActivity() {
         var onPicked: ((android.net.Uri?) -> Unit)? = null
     }
 
+    /** Opens the system file picker for [mime] and calls [done] with the chosen file, or null. */
+    fun pickFile(mime: String, done: (android.net.Uri?) -> Unit) {
+        onPicked = done
+        val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(android.content.Intent.CATEGORY_OPENABLE).setType(mime)
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, PICK_FILE)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         if (requestCode == PICK_FILE) {

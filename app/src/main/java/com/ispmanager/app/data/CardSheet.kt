@@ -21,7 +21,10 @@ data class SheetSpec(
     val showPrice: Boolean = true,
     val showValidity: Boolean = true,
     val showProfile: Boolean = false,
-    val accent: Int = Color.rgb(11, 94, 215)
+    val accent: Int = Color.rgb(11, 94, 215),
+    /** The picture used when design is 3, and where the values go on it. */
+    val template: Bitmap? = null,
+    val fields: List<FieldPos> = FieldPos.defaults()
 )
 
 /** What goes on one card. */
@@ -91,6 +94,27 @@ object CardSheet {
             if (parts.isNotEmpty()) { fit(soft, parts.joinToString("   ·   "), inner, h * 0.085f); c.drawText(parts.joinToString("   ·   "), cx, baseline, soft) }
         }
 
+        if (s.design == 3 && s.template != null) {
+            c.drawBitmap(s.template, null, r, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+            for (fp in s.fields) {
+                if (!fp.show) continue
+                val text = when (fp.key) {
+                    "user" -> f.user
+                    "pass" -> f.password.ifBlank { f.user }
+                    "valid" -> if (f.validity.isBlank()) "" else validityText(f.validity)
+                    else -> if (f.price.isBlank()) "" else "$" + f.price
+                }
+                if (text.isEmpty()) continue
+                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = if (fp.white) Color.WHITE else Color.BLACK; textAlign = Paint.Align.CENTER
+                    typeface = if (fp.key == "user" || fp.key == "pass") Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) else Typeface.DEFAULT_BOLD
+                }
+                fit(p, text, w * 0.9f, h * fp.size)
+                c.drawText(text, r.left + fp.x * w, r.top + fp.y * h + p.textSize * 0.35f, p)
+            }
+            c.drawRect(r, line)
+            return
+        }
         when (s.design) {
             2 -> {
                 c.drawRect(r, line)
@@ -134,6 +158,16 @@ object CardSheet {
                 c.drawRect(r, line)
             }
         }
+    }
+
+    /** One card as a picture, for placing the values on a template. */
+    fun previewCard(face: CardFace, s: SheetSpec, widthPx: Int): Bitmap {
+        val hPx = (widthPx * s.heightMm / s.widthMm).toInt().coerceAtLeast(1)
+        val bmp = Bitmap.createBitmap(widthPx, hPx, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(Color.WHITE)
+        drawCard(c, face, RectF(0f, 0f, widthPx.toFloat(), hPx.toFloat()), s)
+        return bmp
     }
 
     /** One page as a picture for the on-screen preview. */
