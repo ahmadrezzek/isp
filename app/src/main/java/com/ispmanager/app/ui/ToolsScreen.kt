@@ -60,7 +60,7 @@ private fun MenuItem(title: String, subtitle: String, onClick: () -> Unit) {
 }
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit, onHotspot: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit) {
+fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit, onHotspot: () -> Unit, onSales: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { MonitorPrefs(context) }
     val subs by vm.subscribers.collectAsStateWithLifecycle()
@@ -143,6 +143,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
             MenuItem("Router connection", "Address, port, username and password. Switch between routers", onRouter)
             MenuItem("Speeds", "PPP profiles: add, edit or remove packages", onSpeeds)
             MenuItem("Hotspot", "Status, devices that skip the login, unknown DHCP servers", onHotspot)
+            MenuItem("Sales", "Daily and monthly sales: hotspot cards and broadband apart", onSales)
 
             GroupLabel("Appearance")
             SectionCard("Language") {

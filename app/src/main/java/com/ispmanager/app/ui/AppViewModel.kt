@@ -120,6 +120,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ConnectionStore(app)
     private val appPrefs = AppPrefs(app)
     private val eventLog = EventLog(app)
+    private val salesStore = com.ispmanager.app.data.SalesStore(app)
+    val sales = MutableStateFlow(salesStore.all())
     private val activityLog = ActivityLog(app)
     private val usageStore = UsageStore(app)
     private val qualityStore = QualityStore(app)
@@ -752,10 +754,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         exec { a -> hotspotTest.value = a.runSelfTest() }
     }
 
-    fun loadCards() = exec { a -> cards.value = a.listCards() }
+    /** Writes every card that has been used into the sales ledger (once per card). */
+    private fun recordCardSales(list: List<com.ispmanager.app.data.HotspotCard>) {
+        val entries = list.mapNotNull { c ->
+            val first = c.firstTime ?: return@mapNotNull null
+            val price = c.price.toDoubleOrNull() ?: return@mapNotNull null
+            com.ispmanager.app.data.SaleEntry("hs:" + c.name + ":" + c.batch, first.toLocalDate().toString(), com.ispmanager.app.data.SaleEntry.HOTSPOT, price, c.name)
+        }
+        sales.value = salesStore.addNew(entries)
+    }
+
+    /** Broadband: the sale is the day the month is marked paid. Marking it unpaid again takes it back out. */
+    private fun recordPayment(s: Subscriber, year: Int, month: Int, paid: Boolean) {
+        val id = "bb:" + s.username + ":" + year + "-" + month
+        sales.value = if (paid) salesStore.addNew(listOf(com.ispmanager.app.data.SaleEntry(id, LocalDate.now().toString(), com.ispmanager.app.data.SaleEntry.BROADBAND, s.info.fee ?: 0.0, s.username)))
+        else salesStore.remove(id)
+    }
+
+    fun loadCards() = exec { a -> cards.value = a.listCards().also { recordCardSales(it) } }
 
     fun deleteCards(list: List<com.ispmanager.app.data.HotspotCard>) = exec(tr("Removed")) { a ->
         logAct(tr("%s hotspot cards removed", list.size))
+        recordCardSales(list)
         list.forEach { a.deleteHotspotUser(it.id) }
         cards.value = a.listCards()
     }
@@ -940,6 +960,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         offerUndo(tr("Payment of %s", s.label), listOf(s))
         logAct(if (paid) tr("%s: month %s marked paid", s.label, month) else tr("%s: month %s marked unpaid", s.label, month))
         a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
+        recordPayment(s, year, month, paid)
         load(a)
     }
 
@@ -1032,6 +1053,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun bulkPaid(list: List<Subscriber>, year: Int, month: Int, paid: Boolean, onDone: () -> Unit) =
         bulk(list, if (paid) tr("Marked paid") else tr("Marked unpaid"), onDone) { a, s ->
             a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
+            recordPayment(s, year, month, paid)
         }
 
     fun bulkSector(list: List<Subscriber>, sector: Int, onDone: () -> Unit) =

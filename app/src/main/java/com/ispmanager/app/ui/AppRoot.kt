@@ -60,6 +60,7 @@ sealed interface Screen {
     data class SectorForm(val id: String?) : Screen
     data object Speeds : Screen
     data object Hotspot : Screen
+    data object Sales : Screen
     data object DishTools : Screen
     data object RouterSettings : Screen
     data object Activity : Screen
@@ -160,7 +161,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                 is Screen.SectorDetail -> Screen.Network
                 Screen.DishTools -> Screen.Network
                 is Screen.Detail -> Screen.List
-                Screen.Speeds, Screen.Hotspot, Screen.RouterSettings, Screen.Activity, Screen.ApiGuide -> Screen.Settings
+                Screen.Speeds, Screen.Hotspot, Screen.Sales, Screen.RouterSettings, Screen.Activity, Screen.ApiGuide -> Screen.Settings
                 else -> Screen.Home
             }
         )
@@ -232,6 +233,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                         onRouter = { go(Screen.RouterSettings) },
                         onSpeeds = { go(Screen.Speeds) },
                         onHotspot = { go(Screen.Hotspot) },
+                        onSales = { go(Screen.Sales) },
                         onActivity = { go(Screen.Activity) },
                         onApiGuide = { go(Screen.ApiGuide) }
                     )
@@ -260,6 +262,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                 )
                 Screen.Speeds -> SpeedsScreen(vm, onBack = { go(Screen.Settings) })
                 Screen.Hotspot -> HotspotScreen(vm, onBack = { go(Screen.Settings) })
+                Screen.Sales -> SalesScreen(vm, onBack = { go(Screen.Settings) })
                 Screen.RouterSettings -> RouterScreen(
                     vm,
                     onConnected = { go(Screen.Home) },
