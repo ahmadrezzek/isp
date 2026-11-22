@@ -913,6 +913,7 @@ object ArabicStrings {
         "Discount (USD per month, fixed amount)" to "حسم (دولار شهرياً، مبلغ ثابت)",
         "Taken off the monthly fee for this subscriber. Leave empty for none." to "يُخصم من الرسوم الشهرية لهذا المشترك. اتركه فارغاً إن لم يكن هناك حسم.",
         "discount $%s" to "حسم $%s",
+        "Port %s · last 15 minutes" to "المنفذ %s · آخر 15 دقيقة",
         "Line and dish" to "الخط والصحن",
         "Complaint report" to "تقرير الشكوى",
         "Measures the real traffic for 2 minutes, checks the line and writes an Arabic report you can send to the subscriber." to "يقيس الترافيك الفعلي لمدة دقيقتين ويفحص الخط ويكتب تقريراً بالعربية يمكن إرساله للمشترك.",

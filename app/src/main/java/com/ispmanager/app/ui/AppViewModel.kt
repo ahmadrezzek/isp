@@ -1179,6 +1179,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         tickDashboard()
     }
 
+    /** One sample every 2 seconds, so 450 samples are 15 minutes. */
+    private val WAN_SAMPLES = 450
+
     suspend fun tickDashboard() {
         val a = api() ?: return
         try {
@@ -1187,7 +1190,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (wan != null) {
                 val t = a.trafficNow(listOf(wan))[wan]
                 // On the WAN port, rx is what comes in from the provider (download).
-                if (t != null) wanHistory.value = (wanHistory.value + (t.first to t.second)).takeLast(40)
+                if (t != null) wanHistory.value = (wanHistory.value + (t.first to t.second)).takeLast(WAN_SAMPLES)
             }
             if (dashTick % 5 == 0) {
                 resource.value = a.resources()

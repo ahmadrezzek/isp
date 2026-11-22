@@ -163,7 +163,7 @@ fun DashboardScreen(
                     Column(Modifier.weight(1f)) {
                         Text("WAN traffic", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Text(
-                            if (wan != null) tr("Port %s · live", wan) else tr("Looking for the WAN port..."),
+                            if (wan != null) tr("Port %s · last 15 minutes", wan) else tr("Looking for the WAN port..."),
                             color = Ui.Muted,
                             fontSize = 12.sp
                         )
