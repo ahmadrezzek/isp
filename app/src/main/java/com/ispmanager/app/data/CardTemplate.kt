@@ -44,6 +44,21 @@ class CardTemplate(private val context: Context) {
 
     fun remove() { file.delete() }
 
+    /** The design the owner chose, kept on the phone so it is set once, before the cards are made. */
+    fun spec(): SheetSpec = SheetSpec(
+        widthMm = prefs.getFloat("w", 85f), heightMm = prefs.getFloat("h", 50f), design = prefs.getInt("design", 10),
+        showPrice = prefs.getBoolean("price", true), showValidity = prefs.getBoolean("valid", true), showProfile = prefs.getBoolean("profile", false),
+        template = bitmap(), fields = fields()
+    )
+
+    fun saveSpec(s: SheetSpec) {
+        prefs.edit().putFloat("w", s.widthMm).putFloat("h", s.heightMm).putInt("design", s.design)
+            .putBoolean("price", s.showPrice).putBoolean("valid", s.showValidity).putBoolean("profile", s.showProfile).apply()
+    }
+
+    fun unit(): String = prefs.getString("unit", "") ?: ""
+    fun saveUnit(u: String) { prefs.edit().putString("unit", u).apply() }
+
     fun fields(): List<FieldPos> {
         val raw = prefs.getString("fields", null) ?: return FieldPos.defaults()
         return try {

@@ -54,14 +54,19 @@ fun CardsTab(vm: AppViewModel) {
     var filter by remember { mutableStateOf<CardState?>(null) }
     var confirmExpired by remember { mutableStateOf(false) }
     var printing by remember { mutableStateOf(false) }
+    var designing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.loadCards() }
 
+    if (designing) {
+        CardDesignScreen(vm, onDone = { designing = false })
+        return
+    }
     if (printing) {
-        CardPrint(vm, cards, onDone = { printing = false })
+        CardPrint(vm, cards, onDesign = { designing = true }, onDone = { printing = false })
         return
     }
     if (creating) {
-        CardForm(vm, onDone = { creating = false })
+        CardForm(vm, onDone = { creating = false }, onDesign = { designing = true })
         return
     }
 
@@ -73,7 +78,10 @@ fun CardsTab(vm: AppViewModel) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { creating = true }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Create cards") }
-                OutlinedButton(onClick = { printing = true }, enabled = cards.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text("Cards PDF (A4)") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { designing = true }, modifier = Modifier.weight(1f)) { Text("Card design") }
+                    OutlinedButton(onClick = { printing = true }, enabled = cards.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("Cards PDF (A4)") }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     FilterPill(tr("All") + " (" + cards.size + ")", filter == null) { filter = null }
                     FilterPill(tr("New") + " (" + cards.count { it.state == CardState.NEW } + ")", filter == CardState.NEW) { filter = CardState.NEW }
@@ -115,7 +123,7 @@ private fun CardRow(c: HotspotCard) {
             }
         }
         if (c.password.isNotBlank() && c.password != c.name) Text(tr("Password") + ": " + c.password, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-        if (c.price.isNotBlank()) Text(tr("Price") + ": $" + c.price, fontSize = 13.sp)
+        if (c.price.isNotBlank()) Text(tr("Price") + ": " + c.price, fontSize = 13.sp)
         Text(c.profile + if (c.validity.isNotBlank()) "  ·  " + tr("Valid for") + " " + c.validity else "", color = Ui.Muted, fontSize = 12.sp)
         if (c.firstAt.isNotBlank()) {
             val first = c.firstTime
@@ -126,7 +134,7 @@ private fun CardRow(c: HotspotCard) {
 }
 
 @Composable
-private fun CardForm(vm: AppViewModel, onDone: () -> Unit) {
+private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onDesign: () -> Unit) {
     val info by vm.hotspotInfo.collectAsStateWithLifecycle()
     val monitor by vm.monitorInstalled.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
@@ -144,6 +152,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit) {
     var valid by remember { mutableStateOf("1") }
     var unit by remember { mutableStateOf("d") }
     var price by remember { mutableStateOf("") }
+    val designTick = remember { System.nanoTime() }
     var limitH by remember { mutableStateOf("") }
     var limitMb by remember { mutableStateOf("") }
 
@@ -162,6 +171,15 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionCard("Card design") {
+            val sample = com.ispmanager.app.data.CardFace(vm.networkName.value.ifBlank { "Wi-Fi" }, "482915", "482915", validityCode(valid, unit), price.trim(), "")
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val spec = remember(designTick) { com.ispmanager.app.data.CardTemplate(ctx).spec() }
+            val thumb = remember(sample, spec) { com.ispmanager.app.data.CardSheet.previewCard(sample, spec, 600) }
+            androidx.compose.foundation.Image(bitmap = thumb.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxWidth(0.7f).aspectRatio(thumb.width.toFloat() / thumb.height))
+            Text("Choose the picture and the look of the card first. The cards are printed with it.", color = Ui.Muted, fontSize = 12.sp)
+            OutlinedButton(onClick = onDesign, modifier = Modifier.fillMaxWidth()) { Text("Change the design") }
+        }
         SectionCard("Package") {
             OutlinedButton(onClick = { pickProfile = true }, enabled = profiles.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
                 Text(profileName.ifBlank { tr("Choose a package") })
@@ -173,8 +191,8 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit) {
         }
         SectionCard("Price") {
             OutlinedTextField(
-                price, { price = normalizeDigits(it).filter { c -> c.isDigit() || c == '.' }.take(8) }, label = { Text("Price of each card (USD)") }, singleLine = true, textStyle = numberStyle(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), supportingText = { Text("Optional. Saved on every card and used in the sales figures.") }, modifier = Modifier.fillMaxWidth()
+                price, { price = normalizeDigits(it).take(16) }, label = { Text("Price of each card") }, singleLine = true,
+                supportingText = { Text("Write it as it should be printed, with your own currency. For example 5000 SYP.") }, modifier = Modifier.fillMaxWidth()
             )
         }
         SectionCard("User name") {
@@ -224,7 +242,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit) {
                 vm.generateCards(
                     CardSpec(
                         profile = profileName, count = countN ?: 1, prefix = prefix, nameLen = nameN ?: 6, nameMode = nameMode,
-                        passMode = passMode, passLen = passN ?: 6, passMode2 = passChars, price = price.toDoubleOrNull()?.let { com.ispmanager.app.data.CommentCodec.fmtFee(it) }.orEmpty(), validityValue = validN ?: 1, validityUnit = unit,
+                        passMode = passMode, passLen = passN ?: 6, passMode2 = passChars, price = price.trim(), validityValue = validN ?: 1, validityUnit = unit,
                         limitHours = limitH.toIntOrNull(), limitMb = limitMb.toIntOrNull()
                     ), onDone
                 )
@@ -264,32 +282,18 @@ private fun CharsPills(mode: Int, onPick: (Int) -> Unit) {
 }
 
 @Composable
-private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDone: () -> Unit) {
+private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDesign: () -> Unit, onDone: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val network by vm.networkName.collectAsStateWithLifecycle()
+    val store = remember { com.ispmanager.app.data.CardTemplate(context) }
+    val saved = remember { store.spec() }
     val batches = cards.map { it.batch }.distinct().sortedDescending()
     var batch by remember { mutableStateOf<String?>(batches.firstOrNull()) }
     var onlyNew by remember { mutableStateOf(true) }
-    var w by remember { mutableStateOf("85") }
-    var h by remember { mutableStateOf("50") }
     var margin by remember { mutableStateOf("8") }
     var gap by remember { mutableStateOf("2") }
-    var design by remember { mutableStateOf(1) }
-    var price by remember { mutableStateOf(true) }
-    var validity by remember { mutableStateOf(true) }
-    var profile by remember { mutableStateOf(false) }
-    val store = remember { com.ispmanager.app.data.CardTemplate(context) }
-    var templateBmp by remember { mutableStateOf(store.bitmap()) }
-    var fields by remember { mutableStateOf(store.fields()) }
-    var selected by remember { mutableStateOf("user") }
-    LaunchedEffect(design, templateBmp) { if (design == 3 && templateBmp == null) design = 3 }
 
-    val spec = com.ispmanager.app.data.SheetSpec(
-        widthMm = (w.toFloatOrNull() ?: 85f).coerceIn(30f, 200f), heightMm = (h.toFloatOrNull() ?: 50f).coerceIn(20f, 280f),
-        marginMm = (margin.toFloatOrNull() ?: 8f).coerceIn(0f, 30f), gapMm = (gap.toFloatOrNull() ?: 2f).coerceIn(0f, 20f),
-        design = design, showPrice = price, showValidity = validity, showProfile = profile,
-        template = templateBmp, fields = fields
-    )
+    val spec = saved.copy(marginMm = (margin.toFloatOrNull() ?: 8f).coerceIn(0f, 30f), gapMm = (gap.toFloatOrNull() ?: 2f).coerceIn(0f, 20f))
     val chosen = cards.filter { (batch == null || it.batch == batch) && (!onlyNew || it.state == CardState.NEW) }.sortedBy { it.name }
     val faces = chosen.map { com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, it.name, it.password, it.validity, it.price, it.profile) }
     val per = com.ispmanager.app.data.CardSheet.perPage(spec)
@@ -307,16 +311,14 @@ private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDone: () -> 
             }
             Text(tr("%s cards selected", chosen.size), color = Ui.Muted, fontSize = 13.sp)
         }
-        SectionCard("Card size (mm)") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                FilterPill("85 x 50", w == "85" && h == "50") { w = "85"; h = "50" }
-                FilterPill("70 x 40", w == "70" && h == "40") { w = "70"; h = "40" }
-                FilterPill("55 x 35", w == "55" && h == "35") { w = "55"; h = "35" }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f)) { SizeField(w, { w = it }, "Width") }
-                Box(Modifier.weight(1f)) { SizeField(h, { h = it }, "Height") }
-            }
+        SectionCard("Card design") {
+            val sample = faces.firstOrNull() ?: com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, "482915", "482915", "1d", "", "")
+            val thumb = remember(sample, saved) { com.ispmanager.app.data.CardSheet.previewCard(sample, saved, 600) }
+            androidx.compose.foundation.Image(bitmap = thumb.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxWidth(0.7f).aspectRatio(thumb.width.toFloat() / thumb.height))
+            Text(tr("Card size: %s x %s mm", com.ispmanager.app.data.CommentCodec.fmtFee(saved.widthMm.toDouble()), com.ispmanager.app.data.CommentCodec.fmtFee(saved.heightMm.toDouble())), color = Ui.Muted, fontSize = 13.sp)
+            OutlinedButton(onClick = onDesign, modifier = Modifier.fillMaxWidth()) { Text("Change the design") }
+        }
+        SectionCard("Page") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1f)) { SizeField(margin, { margin = it }, "Page margin") }
                 Box(Modifier.weight(1f)) { SizeField(gap, { gap = it }, "Gap between cards") }
@@ -326,26 +328,6 @@ private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDone: () -> 
                 color = if (per == 0) Ui.Bad else Ui.Muted, fontSize = 13.sp
             )
         }
-        SectionCard("Design") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                FilterPill(tr("Header"), design == 1) { design = 1 }
-                FilterPill(tr("Plain"), design == 0) { design = 0 }
-                FilterPill(tr("Compact"), design == 2) { design = 2 }
-                FilterPill(tr("My template"), design == 3) { design = 3 }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                FilterPill(tr("Price"), price) { price = !price }
-                FilterPill(tr("Valid for"), validity) { validity = !validity }
-                FilterPill(tr("Package"), profile) { profile = !profile }
-            }
-        }
-        if (design == 3) TemplateEditor(
-            vm, store, templateBmp, fields, selected, spec, faces.firstOrNull() ?: com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, "123456", "123456", "1d", "5", ""),
-            onSelect = { selected = it },
-            onFields = { fields = it; store.saveFields(it) },
-            onTemplate = { templateBmp = it },
-            onShape = { ratio -> h = com.ispmanager.app.data.CommentCodec.fmtFee(((w.toFloatOrNull() ?: 85f) * ratio).toDouble().let { Math.round(it * 10) / 10.0 }) }
-        )
         SectionCard("Preview") {
             if (faces.isEmpty() || per == 0) {
                 Text("Nothing to show.", color = Ui.Muted)
@@ -370,82 +352,4 @@ private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDone: () -> 
     }
 }
 
-@Composable
-private fun SizeField(value: String, onChange: (String) -> Unit, label: String) {
-    OutlinedTextField(
-        value = value, onValueChange = { onChange(normalizeDigits(it).filter { c -> c.isDigit() || c == '.' }.take(5)) },
-        label = { Text(label) }, singleLine = true, textStyle = numberStyle(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth()
-    )
-}
-
-private fun mainActivityOf(context: android.content.Context): com.ispmanager.app.MainActivity? {
-    var c = context
-    while (c is android.content.ContextWrapper && c !is com.ispmanager.app.MainActivity) c = c.baseContext
-    return c as? com.ispmanager.app.MainActivity
-}
-
-@Composable
-private fun TemplateEditor(
-    vm: AppViewModel,
-    store: com.ispmanager.app.data.CardTemplate,
-    template: android.graphics.Bitmap?,
-    fields: List<com.ispmanager.app.data.FieldPos>,
-    selected: String,
-    spec: com.ispmanager.app.data.SheetSpec,
-    sample: com.ispmanager.app.data.CardFace,
-    onSelect: (String) -> Unit,
-    onFields: (List<com.ispmanager.app.data.FieldPos>) -> Unit,
-    onTemplate: (android.graphics.Bitmap?) -> Unit,
-    onShape: (Float) -> Unit
-) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var boxW by remember { mutableStateOf(1) }
-    var boxH by remember { mutableStateOf(1) }
-    val cur = fields.first { it.key == selected }
-    fun update(f: (com.ispmanager.app.data.FieldPos) -> com.ispmanager.app.data.FieldPos) = onFields(fields.map { if (it.key == selected) f(it) else it })
-    fun label(k: String) = when (k) { "user" -> tr("User"); "pass" -> tr("Password"); "valid" -> tr("Valid for"); else -> tr("Price") }
-
-    SectionCard("My template") {
-        Text("Pick a picture of your card from the phone, then drag the values to their places on it.", color = Ui.Muted, fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(onClick = {
-                val a = mainActivityOf(context)
-                if (a == null) { vm.message.value = tr("Cannot open the file picker: %s", ""); return@Button }
-                try {
-                    a.pickFile("image/*") { uri ->
-                        if (uri != null) try { store.saveFrom(uri); onTemplate(store.bitmap()) } catch (e: Exception) { vm.message.value = tr("Cannot read that file: %s", e.message ?: "") }
-                    }
-                } catch (e: Exception) { vm.message.value = tr("Cannot open the file picker: %s", e.message ?: "") }
-            }, modifier = Modifier.weight(1f)) { Text(if (template == null) "Choose a picture" else "Change the picture") }
-            if (template != null) OutlinedButton(onClick = { store.remove(); onTemplate(null) }, modifier = Modifier.weight(1f)) { Text("Remove") }
-        }
-        if (template == null) {
-            Text("No picture yet. Until you choose one, the card is drawn plain.", color = Ui.Warn, fontSize = 12.sp)
-        } else {
-            OutlinedButton(onClick = { onShape(template.height.toFloat() / template.width) }, modifier = Modifier.fillMaxWidth()) { Text("Make the card the same shape as the picture") }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                com.ispmanager.app.data.FieldPos.KEYS.forEach { k -> FilterPill(label(k), selected == k) { onSelect(k) } }
-            }
-            val bmp = remember(sample, spec) { com.ispmanager.app.data.CardSheet.previewCard(sample, spec.copy(design = 3), 900) }
-            androidx.compose.foundation.Image(
-                bitmap = bmp.asImageBitmap(), contentDescription = null,
-                modifier = Modifier.fillMaxWidth().aspectRatio(bmp.width.toFloat() / bmp.height).border(1.dp, Ui.Muted)
-                    .onSizeChanged { boxW = it.width.coerceAtLeast(1); boxH = it.height.coerceAtLeast(1) }
-                    .pointerInput(selected) {
-                        detectDragGestures(
-                            onDragStart = { p -> update { it.copy(x = (p.x / boxW).coerceIn(0f, 1f), y = (p.y / boxH).coerceIn(0f, 1f)) } },
-                            onDrag = { change, _ -> change.consume(); update { it.copy(x = (change.position.x / boxW).coerceIn(0f, 1f), y = (change.position.y / boxH).coerceIn(0f, 1f)) } }
-                        )
-                    }
-            )
-            Text(tr("Touch the picture to place: %s", label(selected)), color = Ui.Muted, fontSize = 12.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = { update { it.copy(size = (it.size - 0.01f).coerceAtLeast(0.03f)) } }) { Text("A-") }
-                OutlinedButton(onClick = { update { it.copy(size = (it.size + 0.01f).coerceAtMost(0.4f)) } }) { Text("A+") }
-                FilterPill(tr("White text"), cur.white) { update { it.copy(white = !it.white) } }
-                FilterPill(tr("Show"), cur.show) { update { it.copy(show = !it.show) } }
-            }
-        }
-    }
-}
+private fun validityCode(value: String, unit: String): String = (value.toIntOrNull() ?: 1).toString() + unit

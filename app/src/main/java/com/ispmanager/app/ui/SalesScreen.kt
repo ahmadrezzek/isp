@@ -34,6 +34,7 @@ fun SalesScreen(vm: AppViewModel, onBack: () -> Unit) {
     val sales by vm.sales.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(0) }
+    val unit = remember { vm.hotspotUnit() }
     // Reading the cards records the ones used since the last visit.
     LaunchedEffect(Unit) { vm.loadCards() }
 
@@ -62,15 +63,11 @@ fun SalesScreen(vm: AppViewModel, onBack: () -> Unit) {
                     Text(b.label, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(tr("Hotspot") + " (" + b.hsN + ")")
-                        Text(money(b.hsSum), fontWeight = FontWeight.SemiBold)
+                        Text(CommentCodec.fmtFee(b.hsSum) + if (unit.isBlank()) "" else " $unit", fontWeight = FontWeight.SemiBold)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(tr("Broadband") + " (" + b.bbN + ")")
                         Text(money(b.bbSum), fontWeight = FontWeight.SemiBold)
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Total", color = Ui.Muted)
-                        Text(money(b.hsSum + b.bbSum), fontWeight = FontWeight.Bold)
                     }
                 }
             }

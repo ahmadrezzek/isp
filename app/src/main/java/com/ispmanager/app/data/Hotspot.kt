@@ -89,12 +89,34 @@ object CardCodec {
     fun isCard(email: String) = email.endsWith(SUFFIX)
 
     fun encode(validity: String, batch: String, price: String): String =
-        validity + "_" + batch + "_" + price.ifBlank { "-" } + SUFFIX
+        validity + "_" + batch + "_" + encodePrice(price) + SUFFIX
+
+    /** The price is free text in any currency, so it is written as hex to stay a valid e-mail address. */
+    fun encodePrice(text: String): String =
+        if (text.isBlank()) "-" else "x" + text.trim().toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }
+
+    fun decodePrice(code: String): String {
+        if (code == "-" || code.isEmpty()) return ""
+        if (!code.startsWith("x") || (code.length - 1) % 2 != 0) return code
+        return try {
+            val hex = code.substring(1)
+            String(ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }, Charsets.UTF_8)
+        } catch (e: Exception) { code }
+    }
+
+    private fun westernDigits(t: String) = t.map { ch -> when (ch) { in '\u0660'..'\u0669' -> '0' + (ch - '\u0660'); in '\u06F0'..'\u06F9' -> '0' + (ch - '\u06F0'); else -> ch } }.joinToString("")
+
+    /** The number inside a price text such as "5000 SYP" or "2.5$", or null when there is none. */
+    fun priceNumber(text: String): Double? =
+        Regex("[0-9]+(\\.[0-9]+)?").find(westernDigits(text).replace(",", ""))?.value?.toDoubleOrNull()
+
+    /** What is left of a price text without its number, for example "SYP". */
+    fun priceUnit(text: String): String = westernDigits(text).replace(Regex("[0-9.,]+"), "").trim()
 
     /** Validity, batch and price of a card, read back from its e-mail field. */
     fun details(email: String): Triple<String, String, String> {
         val p = email.removeSuffix(SUFFIX).split("_")
-        return Triple(p.getOrElse(0) { "" }, p.getOrElse(1) { "" }, p.getOrElse(2) { "" }.let { if (it == "-") "" else it })
+        return Triple(p.getOrElse(0) { "" }, p.getOrElse(1) { "" }, decodePrice(p.getOrElse(2) { "" }))
     }
 
     fun tokens(comment: String): Map<String, String> =

@@ -755,10 +755,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Writes every card that has been used into the sales ledger (once per card). */
+    private val cardStore = com.ispmanager.app.data.CardTemplate(app)
+
+    /** The currency text of the last card price typed, for the sales figures. */
+    fun hotspotUnit(): String = cardStore.unit()
+
     private fun recordCardSales(list: List<com.ispmanager.app.data.HotspotCard>) {
         val entries = list.mapNotNull { c ->
             val first = c.firstTime ?: return@mapNotNull null
-            val price = c.price.toDoubleOrNull() ?: return@mapNotNull null
+            val price = com.ispmanager.app.data.CardCodec.priceNumber(c.price) ?: return@mapNotNull null
             com.ispmanager.app.data.SaleEntry("hs:" + c.name + ":" + c.batch, first.toLocalDate().toString(), com.ispmanager.app.data.SaleEntry.HOTSPOT, price, c.name)
         }
         sales.value = salesStore.addNew(entries)
@@ -782,6 +787,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Makes the cards one by one, so a failure in the middle keeps the ones already made. */
     fun generateCards(spec: CardSpec, onDone: () -> Unit) = exec(null, onDone) { a ->
+        if (spec.price.isNotBlank()) cardStore.saveUnit(com.ispmanager.app.data.CardCodec.priceUnit(spec.price))
         val taken = a.hotspotUserNames().toMutableSet()
         val batch = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
         val rnd = java.security.SecureRandom()
