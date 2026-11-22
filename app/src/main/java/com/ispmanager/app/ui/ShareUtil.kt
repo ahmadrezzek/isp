@@ -31,6 +31,11 @@ private fun shareCacheFile(context: Context, fileName: String, mime: String, tit
 fun shareText(context: Context, fileName: String, mime: String, text: String, title: String) =
     shareCacheFile(context, fileName, mime, title) { it.writeText(text) }
 
+/** Opens the share sheet with a PDF of printable cards. */
+fun shareCardsPdf(context: Context, faces: List<com.ispmanager.app.data.CardFace>, spec: com.ispmanager.app.data.SheetSpec) {
+    shareCacheFile(context, "cards.pdf", "application/pdf", "Share cards") { com.ispmanager.app.data.CardSheet.writePdf(it, faces, spec) }
+}
+
 /** Opens the share sheet with the receipt picture (WhatsApp, Bluetooth, etc.). */
 fun shareReceiptImage(context: Context, r: Receipt, bmp: Bitmap) {
     shareCacheFile(context, "receipt-${r.number}.png", "image/png", "Share receipt") {

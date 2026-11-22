@@ -2,6 +2,9 @@ package com.ispmanager.app.ui
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -47,8 +50,13 @@ fun CardsTab(vm: AppViewModel) {
     var creating by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf<CardState?>(null) }
     var confirmExpired by remember { mutableStateOf(false) }
+    var printing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.loadCards() }
 
+    if (printing) {
+        CardPrint(vm, cards, onDone = { printing = false })
+        return
+    }
     if (creating) {
         CardForm(vm, onDone = { creating = false })
         return
@@ -62,6 +70,7 @@ fun CardsTab(vm: AppViewModel) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { creating = true }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Create cards") }
+                OutlinedButton(onClick = { printing = true }, enabled = cards.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text("Print cards (A4)") }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     FilterPill(tr("All") + " (" + cards.size + ")", filter == null) { filter = null }
                     FilterPill(tr("New") + " (" + cards.count { it.state == CardState.NEW } + ")", filter == CardState.NEW) { filter = CardState.NEW }
@@ -249,4 +258,106 @@ private fun CharsPills(mode: Int, onPick: (Int) -> Unit) {
         FilterPill(tr("Letters"), mode == 1) { onPick(1) }
         FilterPill(tr("Letters and digits"), mode == 2) { onPick(2) }
     }
+}
+
+@Composable
+private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDone: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val network by vm.networkName.collectAsStateWithLifecycle()
+    val batches = cards.map { it.batch }.distinct().sortedDescending()
+    var batch by remember { mutableStateOf<String?>(batches.firstOrNull()) }
+    var onlyNew by remember { mutableStateOf(true) }
+    var w by remember { mutableStateOf("85") }
+    var h by remember { mutableStateOf("50") }
+    var margin by remember { mutableStateOf("8") }
+    var gap by remember { mutableStateOf("2") }
+    var design by remember { mutableStateOf(1) }
+    var price by remember { mutableStateOf(true) }
+    var validity by remember { mutableStateOf(true) }
+    var profile by remember { mutableStateOf(false) }
+
+    val spec = com.ispmanager.app.data.SheetSpec(
+        widthMm = (w.toFloatOrNull() ?: 85f).coerceIn(30f, 200f), heightMm = (h.toFloatOrNull() ?: 50f).coerceIn(20f, 280f),
+        marginMm = (margin.toFloatOrNull() ?: 8f).coerceIn(0f, 30f), gapMm = (gap.toFloatOrNull() ?: 2f).coerceIn(0f, 20f),
+        design = design, showPrice = price, showValidity = validity, showProfile = profile
+    )
+    val chosen = cards.filter { (batch == null || it.batch == batch) && (!onlyNew || it.state == CardState.NEW) }.sortedBy { it.name }
+    val faces = chosen.map { com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, it.name, it.password, it.validity, it.price, it.profile) }
+    val per = com.ispmanager.app.data.CardSheet.perPage(spec)
+    val pages = com.ispmanager.app.data.CardSheet.pages(faces.size, spec)
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionCard("Which cards") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                FilterPill(tr("All batches"), batch == null) { batch = null }
+                batches.forEach { b -> FilterPill(b.ifBlank { "-" }, batch == b) { batch = b } }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterPill(tr("New only"), onlyNew) { onlyNew = true }
+                FilterPill(tr("All states"), !onlyNew) { onlyNew = false }
+            }
+            Text(tr("%s cards selected", chosen.size), color = Ui.Muted, fontSize = 13.sp)
+        }
+        SectionCard("Card size (mm)") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                FilterPill("85 x 50", w == "85" && h == "50") { w = "85"; h = "50" }
+                FilterPill("70 x 40", w == "70" && h == "40") { w = "70"; h = "40" }
+                FilterPill("55 x 35", w == "55" && h == "35") { w = "55"; h = "35" }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) { SizeField(w, { w = it }, "Width") }
+                Box(Modifier.weight(1f)) { SizeField(h, { h = it }, "Height") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) { SizeField(margin, { margin = it }, "Page margin") }
+                Box(Modifier.weight(1f)) { SizeField(gap, { gap = it }, "Gap between cards") }
+            }
+            Text(
+                if (per == 0) tr("The card is bigger than the page.") else tr("%s cards per page, %s pages", per, pages),
+                color = if (per == 0) Ui.Bad else Ui.Muted, fontSize = 13.sp
+            )
+        }
+        SectionCard("Design") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                FilterPill(tr("Header"), design == 1) { design = 1 }
+                FilterPill(tr("Plain"), design == 0) { design = 0 }
+                FilterPill(tr("Compact"), design == 2) { design = 2 }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                FilterPill(tr("Price"), price) { price = !price }
+                FilterPill(tr("Valid for"), validity) { validity = !validity }
+                FilterPill(tr("Package"), profile) { profile = !profile }
+            }
+        }
+        SectionCard("Preview") {
+            if (faces.isEmpty() || per == 0) {
+                Text("Nothing to show.", color = Ui.Muted)
+            } else {
+                val shown = minOf(pages, 6)
+                for (p in 0 until shown) {
+                    val bmp = remember(faces, spec, p) { com.ispmanager.app.data.CardSheet.previewPage(faces, p, spec) }
+                    androidx.compose.foundation.Image(
+                        bitmap = bmp.asImageBitmap(), contentDescription = null,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(210f / 297f).border(1.dp, Ui.Muted)
+                    )
+                    Text(tr("Page %s of %s", p + 1, pages), color = Ui.Muted, fontSize = 12.sp)
+                }
+                if (pages > shown) Text(tr("Only the first %s pages are previewed. The PDF has all of them.", shown), color = Ui.Muted, fontSize = 12.sp)
+            }
+        }
+        Button(
+            onClick = { try { shareCardsPdf(context, faces, spec) } catch (e: Exception) { vm.message.value = e.message ?: tr("Request failed") } },
+            enabled = faces.isNotEmpty() && per > 0, modifier = Modifier.fillMaxWidth()
+        ) { Text("Make PDF and share") }
+        OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+    }
+}
+
+@Composable
+private fun SizeField(value: String, onChange: (String) -> Unit, label: String) {
+    OutlinedTextField(
+        value = value, onValueChange = { onChange(normalizeDigits(it).filter { c -> c.isDigit() || c == '.' }.take(5)) },
+        label = { Text(label) }, singleLine = true, textStyle = numberStyle(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth()
+    )
 }
