@@ -194,6 +194,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setTheme(v: Int) { appPrefs.theme = v; theme.value = v }
     fun setFontSize(v: Int) { appPrefs.fontSize = v; fontSize.value = v }
     fun setLock(v: Boolean) { appPrefs.lockEnabled = v; lockEnabled.value = v }
+    val salesReports = MutableStateFlow(appPrefs.salesReports)
+    fun setSalesReports(v: Boolean) { appPrefs.salesReports = v; salesReports.value = v }
     fun setAutoBackup(v: Boolean) { appPrefs.autoBackup = v; autoBackup.value = v }
     fun setCutoffDays(v: Int) { appPrefs.cutoffDays = v; cutoffDays.value = v }
     fun setReminder(v: String) { appPrefs.reminder = v; reminder.value = v }
@@ -772,12 +774,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun hotspotUnit(): String = cardStore.unit()
 
     private fun recordCardSales(list: List<com.ispmanager.app.data.HotspotCard>) {
-        val entries = list.mapNotNull { c ->
-            val first = c.firstTime ?: return@mapNotNull null
-            val price = com.ispmanager.app.data.CardCodec.priceNumber(c.price) ?: return@mapNotNull null
-            com.ispmanager.app.data.SaleEntry("hs:" + c.name + ":" + c.batch, first.toLocalDate().toString(), com.ispmanager.app.data.SaleEntry.HOTSPOT, price, c.name)
-        }
-        sales.value = salesStore.addNew(entries)
+        sales.value = salesStore.recordCards(list)
     }
 
     /** Broadband: the sale is the day the month is marked paid. Marking it unpaid again takes it back out. */

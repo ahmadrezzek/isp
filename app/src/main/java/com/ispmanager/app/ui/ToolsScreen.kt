@@ -72,6 +72,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
     val fontSize by vm.fontSize.collectAsStateWithLifecycle()
     val lockOn by vm.lockEnabled.collectAsStateWithLifecycle()
     val autoBackup by vm.autoBackup.collectAsStateWithLifecycle()
+    val salesReports by vm.salesReports.collectAsStateWithLifecycle()
     val cutoff by vm.cutoffDays.collectAsStateWithLifecycle()
     val reminder by vm.reminder.collectAsStateWithLifecycle()
     var reminderText by remember { mutableStateOf(reminder) }
@@ -278,6 +279,16 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
             }
             val version = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (e: Exception) { "" }
             Text("Build " + version, color = Ui.Muted, fontSize = 12.sp)
+
+            SectionCard("Sales reports") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Report at the end of each day and month", fontSize = 15.sp)
+                        Text("A notification with the hotspot cards and broadband payments of the day or month. Needs background alerts on.", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                    Switch(checked = salesReports, onCheckedChange = { vm.setSalesReports(it) })
+                }
+            }
 
             SectionCard("Router backup") {
                 Button(onClick = { vm.createBackup() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {

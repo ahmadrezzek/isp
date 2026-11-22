@@ -49,6 +49,16 @@ class SalesStore(context: Context) {
         return current + fresh
     }
 
+    /** Records the cards used for the first time, at the price written on the card. */
+    fun recordCards(list: List<HotspotCard>): List<SaleEntry> {
+        val entries = list.mapNotNull { c ->
+            val first = c.firstTime ?: return@mapNotNull null
+            val price = CardCodec.priceNumber(c.price) ?: return@mapNotNull null
+            SaleEntry("hs:" + c.name + ":" + c.batch, first.toLocalDate().toString(), SaleEntry.HOTSPOT, price, c.name)
+        }
+        return addNew(entries)
+    }
+
     @Synchronized
     fun remove(id: String): List<SaleEntry> {
         val left = all().filter { it.id != id }

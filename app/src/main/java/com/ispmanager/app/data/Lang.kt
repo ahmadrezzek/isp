@@ -62,6 +62,19 @@ class AppPrefs(context: android.content.Context) {
         get() = prefs.getBoolean("auto_backup", false)
         set(v) = prefs.edit().putBoolean("auto_backup", v).apply()
 
+    /** Sales report notifications at the end of each day and month. */
+    var salesReports: Boolean
+        get() = prefs.getBoolean("sales_reports", true)
+        set(v) = prefs.edit().putBoolean("sales_reports", v).apply()
+
+    var lastDailyReport: String
+        get() = prefs.getString("last_daily_report", "") ?: ""
+        set(v) = prefs.edit().putString("last_daily_report", v).apply()
+
+    var lastMonthlyReport: String
+        get() = prefs.getString("last_monthly_report", "") ?: ""
+        set(v) = prefs.edit().putString("last_monthly_report", v).apply()
+
     var lastBackup: Long
         get() = prefs.getLong("last_backup", 0L)
         set(v) = prefs.edit().putLong("last_backup", v).apply()
