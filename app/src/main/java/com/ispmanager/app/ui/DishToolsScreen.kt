@@ -148,7 +148,7 @@ private fun SettingsStep(
 
     SectionCard("Radio password (all verified)") {
         Text(
-            "Changes the login password on every verified radio, restarts it and checks that the new password works. Try one radio first.",
+            "Changes the login password on every verified radio without restarting it, and checks that the new password works. If it does not, the old one is put back. Try one radio first.",
             color = Ui.Muted, fontSize = 12.sp
         )
         OutlinedTextField(
