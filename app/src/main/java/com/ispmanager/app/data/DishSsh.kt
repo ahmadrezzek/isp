@@ -182,26 +182,41 @@ object DishSsh {
             throw DishException("Could not read the current password entry. Not changed.")
         }
         val hash = Md5Crypt.hash(newPassword, newSalt())
+        val u = c.user
+        // 1) Save the new hash in the flash, so it is also right after a restart. The radio is not restarted.
         val out = run(
             host, c,
-            "sed -i 's|^users\\.1\\.password=.*|users.1.password=$hash|' /tmp/system.cfg; " +
-                "if cfgmtd -w -p /etc/; then echo SAVED; sync; reboot; fi",
+            "grep -q '^$u:' /etc/passwd || { echo NOPASSWD; exit 1; }; " +
+                "sed -i 's|^users\\.1\\.password=.*|users.1.password=$hash|' /tmp/system.cfg; " +
+                "if cfgmtd -w -p /etc/; then echo SAVED; sync; fi",
             secrets
         )
-        if ("SAVED" !in out) throw DishException("The radio did not confirm the change.")
-        delay(25000)
-        val back = waitUntilReachable(host, c.copy(password = newPassword), 300, secrets)
-        if (back != null) return
-        // The new password was not accepted. If the old one still works, put the old entry back.
-        val old = try { probe(host, c, secrets) } catch (e: Exception) { null }
-        if (old != null) {
-            run(
-                host, c,
-                "sed -i 's|^users\\.1\\.password=.*|users.1.password=$oldHash|' /tmp/system.cfg; cfgmtd -w -p /etc/ && echo RESTORED",
-                secrets
-            )
-            throw DishException("The radio did not apply the new password. The old one was put back.")
+        if ("NOPASSWD" in out) throw DishException("The radio has no login line for this user. Not changed.")
+        if ("SAVED" !in out) {
+            run(host, c, "sed -i 's|^users\\.1\\.password=.*|users.1.password=$oldHash|' /tmp/system.cfg", secrets)
+            throw DishException("The radio did not confirm the change.")
         }
+        // 2) Make it work now: change the user's line in the live password file. Written with cat so a link is kept.
+        val live = run(
+            host, c,
+            "OLDLINE=\$(grep '^$u:' /etc/passwd | head -n1); echo \"OLDLINE=\$OLDLINE\"; " +
+                "sed 's|^$u:[^:]*:|$u:$hash:|' /etc/passwd > /tmp/pw.new && [ -s /tmp/pw.new ] && cat /tmp/pw.new > /etc/passwd && echo LIVE; rm -f /tmp/pw.new",
+            secrets
+        )
+        val oldLine = live.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("OLDLINE=") }?.removePrefix("OLDLINE=").orEmpty()
+        // 3) Check that the new password really logs in.
+        val newCreds = c.copy(password = newPassword)
+        val works = "LIVE" in live && try { probe(host, newCreds, secrets); true } catch (e: Exception) { false }
+        if (works) return
+        // The new password was not accepted now. Put the old entries back, using whichever password still works.
+        val restoreCmd = "sed -i 's|^users\\.1\\.password=.*|users.1.password=$oldHash|' /tmp/system.cfg; cfgmtd -w -p /etc/; " +
+            (if (oldLine.length > u.length + 3 && oldLine.startsWith("$u:") && oldLine.all { it.code in 32..126 && it !in "'\"\\|&`" })
+                "printf '%s\\n' '$oldLine' > /tmp/pw.old; grep -v '^$u:' /etc/passwd >> /tmp/pw.old; cat /tmp/pw.old > /etc/passwd; rm -f /tmp/pw.old; " else "") +
+            "echo RESTORED"
+        val restored = try { run(host, c, restoreCmd, secrets) } catch (e: Exception) {
+            try { run(host, newCreds, restoreCmd, secrets) } catch (e2: Exception) { "" }
+        }
+        if ("RESTORED" in restored) throw DishException("The radio did not accept the new password without a restart. The old one was put back.")
         throw DishException("The radio did not answer with either password. Check it on site.")
     }
 
