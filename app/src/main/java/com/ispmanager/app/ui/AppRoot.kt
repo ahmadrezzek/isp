@@ -78,8 +78,6 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         mutableStateOf<Screen>(if (connections.isEmpty()) Screen.RouterSettings else Screen.Home)
     }
     var netTab by remember { mutableStateOf(0) }
-    // Where Hotspot and Sales go back to: Home when opened from there, Settings otherwise.
-    val backTo = remember { mutableStateOf<Screen>(Screen.Settings) }
     var locked by remember { mutableStateOf(lockEnabled) }
 
     // Lock again when the app was in the background for a while.
@@ -130,6 +128,8 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
 @Composable
 private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netTab: Int, setNetTab: (Int) -> Unit) {
     val snackbar = remember { SnackbarHostState() }
+    // Where Hotspot and Sales go back to: Home when opened from there, Settings otherwise.
+    val backTo = remember { mutableStateOf<Screen>(Screen.Settings) }
     val message by vm.message.collectAsStateWithLifecycle()
     val sectors by vm.sectors.collectAsStateWithLifecycle()
     val dishes by vm.dishes.collectAsStateWithLifecycle()
