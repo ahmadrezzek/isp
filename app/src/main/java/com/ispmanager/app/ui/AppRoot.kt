@@ -79,7 +79,7 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
     }
     var netTab by remember { mutableStateOf(0) }
     // Where Hotspot and Sales go back to: Home when opened from there, Settings otherwise.
-    var backTo by remember { mutableStateOf<Screen>(Screen.Settings) }
+    val backTo = remember { mutableStateOf<Screen>(Screen.Settings) }
     var locked by remember { mutableStateOf(lockEnabled) }
 
     // Lock again when the app was in the background for a while.
@@ -163,7 +163,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                 is Screen.SectorDetail -> Screen.Network
                 Screen.DishTools -> Screen.Network
                 is Screen.Detail -> Screen.List
-                Screen.Hotspot, Screen.Sales -> backTo
+                Screen.Hotspot, Screen.Sales -> backTo.value
                 Screen.Speeds, Screen.RouterSettings, Screen.Activity, Screen.ApiGuide -> Screen.Settings
                 else -> Screen.Home
             }
@@ -210,8 +210,8 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                     onAdd = { go(Screen.Form(null)) },
                     onOpenAlerts = { setNetTab(4); go(Screen.Network) },
                     onOpenSettings = { go(Screen.Settings) },
-                    onOpenHotspot = { backTo = Screen.Home; go(Screen.Hotspot) },
-                    onOpenSales = { backTo = Screen.Home; go(Screen.Sales) }
+                    onOpenHotspot = { backTo.value = Screen.Home; go(Screen.Hotspot) },
+                    onOpenSales = { backTo.value = Screen.Home; go(Screen.Sales) }
                 )
                 Screen.List -> SubscribersScreen(
                     vm,
@@ -235,8 +235,8 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                     vm,
                     onRouter = { go(Screen.RouterSettings) },
                     onSpeeds = { go(Screen.Speeds) },
-                    onHotspot = { backTo = Screen.Settings; go(Screen.Hotspot) },
-                    onSales = { backTo = Screen.Settings; go(Screen.Sales) },
+                    onHotspot = { backTo.value = Screen.Settings; go(Screen.Hotspot) },
+                    onSales = { backTo.value = Screen.Settings; go(Screen.Sales) },
                     onActivity = { go(Screen.Activity) },
                     onApiGuide = { go(Screen.ApiGuide) }
                 )
@@ -263,8 +263,8 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                     onSaved = { go(if (s.id != null) Screen.SectorDetail(s.id) else Screen.Network) }
                 )
                 Screen.Speeds -> SpeedsScreen(vm, onBack = { go(Screen.Settings) })
-                Screen.Hotspot -> HotspotScreen(vm, onBack = { go(backTo) })
-                Screen.Sales -> SalesScreen(vm, onBack = { go(backTo) })
+                Screen.Hotspot -> HotspotScreen(vm, onBack = { go(backTo.value) })
+                Screen.Sales -> SalesScreen(vm, onBack = { go(backTo.value) })
                 Screen.RouterSettings -> RouterScreen(
                     vm,
                     onConnected = { go(Screen.Home) },
