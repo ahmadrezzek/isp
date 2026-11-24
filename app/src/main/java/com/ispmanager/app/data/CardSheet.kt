@@ -31,7 +31,7 @@ data class SheetSpec(
 )
 
 /** What goes on one card. */
-data class CardFace(val network: String, val user: String, val password: String, val validity: String, val price: String, val profile: String)
+data class CardFace(val network: String, val user: String, val password: String, val validity: String, val price: String, val profile: String, val phone: String = "")
 
 /** Lays cards out on A4 pages and draws them. Used both for the preview picture and for the PDF, so they match. */
 object CardSheet {
@@ -102,10 +102,11 @@ object CardSheet {
             if (s.showValidity && f.validity.isNotBlank()) parts += tr("Valid for") + " " + validityText(f.validity)
             if (s.showPrice && f.price.isNotBlank()) parts += f.price
             if (s.showProfile && f.profile.isNotBlank()) parts += f.profile
+            if (f.phone.isNotBlank()) parts += f.phone
             if (parts.isNotEmpty()) { fit(soft, parts.joinToString("   ·   "), inner, h * 0.085f); c.drawText(parts.joinToString("   ·   "), cx, baseline, soft) }
         }
 
-        if (s.design in 10..19) { drawLuxury(c, f, r, LUX[s.design - 10], s); c.drawRect(r, line); return }
+        if (s.design in 10..19) { CardDesigns.draw(s.design - 10, c, f, r, s); c.drawRect(r, line); return }
         if (s.design == 3 && s.template != null) {
             c.drawBitmap(s.template, null, r, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
             for (fp in s.fields) {
@@ -113,6 +114,8 @@ object CardSheet {
                 val text = when (fp.key) {
                     "user" -> f.user
                     "pass" -> f.password.ifBlank { f.user }
+                    "network" -> f.network
+                    "phone" -> f.phone
                     "valid" -> if (f.validity.isBlank()) "" else validityText(f.validity)
                     else -> f.price
                 }
@@ -209,18 +212,10 @@ object CardSheet {
 
     val LUX = listOf(
         Lux("Black and gold", 0xFF0B0B0F.toInt(), 0xFF2A2412.toInt(), 0xFFD4AF37.toInt(), 0xFFF5E6B3.toInt(), 0),
-        Lux("Emerald", 0xFF052E27.toInt(), 0xFF0B5D4B.toInt(), 0xFFE6C86E.toInt(), 0xFFF2F2E8.toInt(), 1),
-        Lux("Royal blue", 0xFF0A1A3F.toInt(), 0xFF1B3A82.toInt(), 0xFFE0C16C.toInt(), 0xFFFFFFFF.toInt(), 0),
-        Lux("Rose gold", 0xFF2B1B1F.toInt(), 0xFF5A3A40.toInt(), 0xFFE8B4A0.toInt(), 0xFFFBEFEA.toInt(), 2),
-        Lux("Pearl", 0xFFFAF7F0.toInt(), 0xFFE8E1D2.toInt(), 0xFFA0782C.toInt(), 0xFF2B2B2B.toInt(), 0),
-        Lux("Carbon", 0xFF121212.toInt(), 0xFF2B2B2B.toInt(), 0xFFC0C0C0.toInt(), 0xFFFFFFFF.toInt(), 1),
-        Lux("Burgundy", 0xFF3B0A18.toInt(), 0xFF6E1631.toInt(), 0xFFD9B26F.toInt(), 0xFFFFF3E0.toInt(), 2),
-        Lux("Ocean", 0xFF03334E.toInt(), 0xFF0A7C99.toInt(), 0xFFBDEFF7.toInt(), 0xFFFFFFFF.toInt(), 1),
-        Lux("Amethyst", 0xFF2A1250.toInt(), 0xFF5B2A9E.toInt(), 0xFFE9D27A.toInt(), 0xFFFFFFFF.toInt(), 0),
-        Lux("Silver", 0xFFE9ECEF.toInt(), 0xFFB8BEC6.toInt(), 0xFF3A4A5C.toInt(), 0xFF1E2833.toInt(), 2)
+        Lux("Emerald stripe", 0xFF052E27.toInt(), 0xFF0B5D4B.toInt(), 0xFFE6C86E.toInt(), 0xFFF2F2E8.toInt(), 1)
     )
 
-    private fun drawLuxury(c: Canvas, f: CardFace, r: RectF, t: Lux, s: SheetSpec) {
+    internal fun drawLuxury(c: Canvas, f: CardFace, r: RectF, t: Lux, s: SheetSpec) {
         val h = r.height()
         val w = r.width()
         val radius = h * 0.07f
@@ -240,7 +235,12 @@ object CardSheet {
                 val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = t.c1; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
                 fit(ink, f.network, h * 0.8f, h * 0.12f)
                 c.save(); c.rotate(-90f, r.left + stripe / 2, r.centerY())
-                c.drawText(f.network, r.left + stripe / 2, r.centerY() + ink.textSize * 0.35f, ink)
+                c.drawText(f.network, r.left + stripe / 2, r.centerY() + ink.textSize * 0.35f - (if (f.phone.isBlank()) 0f else h * 0.04f), ink)
+                if (f.phone.isNotBlank()) {
+                    val ph = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = t.c1; textAlign = Paint.Align.CENTER }
+                    fit(ph, f.phone, h * 0.8f, h * 0.075f)
+                    c.drawText(f.phone, r.left + stripe / 2, r.centerY() + ink.textSize * 0.35f + h * 0.08f, ph)
+                }
                 c.restore()
                 left = r.left + stripe
             }
@@ -277,6 +277,7 @@ object CardSheet {
             val ly = y + h * 0.05f
             c.drawLine(cx - inner * 0.3f, ly, cx - dm * 2, ly, gold); c.drawLine(cx + dm * 2, ly, cx + inner * 0.3f, ly, gold); diamond(cx, ly)
             y = ly + h * 0.04f
+            if (f.phone.isNotBlank()) { fit(label, f.phone, inner, h * 0.065f); c.drawText(f.phone, cx, ly + h * 0.085f, label); y += h * 0.06f }
         } else y = r.top + h * 0.17f
         val same = f.password.isBlank() || f.password == f.user
         if (same) {

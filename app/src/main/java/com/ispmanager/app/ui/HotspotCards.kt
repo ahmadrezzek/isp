@@ -182,7 +182,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionCard("Card design") {
-            val sample = com.ispmanager.app.data.CardFace(vm.networkName.value.ifBlank { "Wi-Fi" }, "482915", "482915", validityCode(valid, unit), price.trim(), "")
+            val sample = com.ispmanager.app.data.CardFace(vm.networkName.value.ifBlank { "Wi-Fi" }, "482915", "482915", validityCode(valid, unit), price.trim(), "", vm.networkPhone.value)
             val ctx = androidx.compose.ui.platform.LocalContext.current
             val spec = remember(designTick) { com.ispmanager.app.data.CardTemplate(ctx).spec() }
             val thumb = remember(sample, spec) { com.ispmanager.app.data.CardSheet.previewCard(sample, spec, 600) }
@@ -295,6 +295,7 @@ private fun CharsPills(mode: Int, onPick: (Int) -> Unit) {
 private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDesign: () -> Unit, finishLabel: String, onDone: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val network by vm.networkName.collectAsStateWithLifecycle()
+    val phone by vm.networkPhone.collectAsStateWithLifecycle()
     val store = remember { com.ispmanager.app.data.CardTemplate(context) }
     val saved = remember { store.spec() }
     val batches = cards.map { it.batch }.distinct().sortedDescending()
@@ -306,7 +307,7 @@ private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDesign: () -
 
     val spec = saved.copy(marginMm = (margin.toFloatOrNull() ?: 5f).coerceIn(0f, 30f), gapMm = (gap.toFloatOrNull() ?: 2f).coerceIn(0f, 20f), centered = centered)
     val chosen = cards.filter { (batch == null || it.batch == batch) && (!onlyNew || it.state == CardState.NEW) }.sortedBy { it.name }
-    val faces = chosen.map { com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, it.name, it.password, it.validity, it.price, it.profile) }
+    val faces = chosen.map { com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, it.name, it.password, it.validity, it.price, it.profile, phone) }
     val per = com.ispmanager.app.data.CardSheet.perPage(spec)
     val pages = com.ispmanager.app.data.CardSheet.pages(faces.size, spec)
 
@@ -323,7 +324,7 @@ private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDesign: () -
             Text(tr("%s cards selected", chosen.size), color = Ui.Muted, fontSize = 13.sp)
         }
         SectionCard("Card design") {
-            val sample = faces.firstOrNull() ?: com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, "482915", "482915", "1d", "", "")
+            val sample = faces.firstOrNull() ?: com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, "482915", "482915", "1d", "", "", phone)
             val thumb = remember(sample, saved) { com.ispmanager.app.data.CardSheet.previewCard(sample, saved, 600) }
             androidx.compose.foundation.Image(bitmap = thumb.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxWidth(0.7f).aspectRatio(thumb.width.toFloat() / thumb.height))
             Text(tr("Card size: %s x %s mm", com.ispmanager.app.data.CommentCodec.fmtFee(saved.widthMm.toDouble()), com.ispmanager.app.data.CommentCodec.fmtFee(saved.heightMm.toDouble())), color = Ui.Muted, fontSize = 13.sp)

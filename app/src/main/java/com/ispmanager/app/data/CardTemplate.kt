@@ -11,12 +11,14 @@ import java.io.File
 /** One value printed on a template card. x and y are the centre as a share of the card (0..1); size is a share of the card height. */
 data class FieldPos(val key: String, val x: Float, val y: Float, val size: Float, val white: Boolean, val show: Boolean) {
     companion object {
-        val KEYS = listOf("user", "pass", "valid", "price")
+        val KEYS = listOf("user", "pass", "valid", "price", "network", "phone")
         fun defaults() = listOf(
             FieldPos("user", 0.5f, 0.42f, 0.14f, false, true),
             FieldPos("pass", 0.5f, 0.62f, 0.14f, false, true),
             FieldPos("valid", 0.3f, 0.85f, 0.08f, false, true),
-            FieldPos("price", 0.75f, 0.85f, 0.08f, false, true)
+            FieldPos("price", 0.75f, 0.85f, 0.08f, false, true),
+            FieldPos("network", 0.5f, 0.1f, 0.09f, false, true),
+            FieldPos("phone", 0.5f, 0.94f, 0.06f, false, true)
         )
     }
 }

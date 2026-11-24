@@ -63,12 +63,13 @@ internal fun SizeField(value: String, onChange: (String) -> Unit, label: String)
 fun CardDesignScreen(vm: AppViewModel, onDone: () -> Unit, doneLabel: String = "Done") {
     val context = LocalContext.current
     val network by vm.networkName.collectAsStateWithLifecycle()
+    val phone by vm.networkPhone.collectAsStateWithLifecycle()
     val store = remember { CardTemplate(context) }
     var spec by remember { mutableStateOf(store.spec()) }
     var w by remember { mutableStateOf(CommentCodec.fmtFee(spec.widthMm.toDouble())) }
     var h by remember { mutableStateOf(CommentCodec.fmtFee(spec.heightMm.toDouble())) }
     var selected by remember { mutableStateOf("user") }
-    val sample = CardFace(network.ifBlank { "Wi-Fi" }, "482915", "482915", "1d", "5000", "")
+    val sample = CardFace(network.ifBlank { "Wi-Fi" }, "482915", "482915", "1d", "5000", "", phone)
 
     fun change(s: SheetSpec) { spec = s; store.saveSpec(s) }
     fun setSize(nw: String, nh: String) {
@@ -78,7 +79,7 @@ fun CardDesignScreen(vm: AppViewModel, onDone: () -> Unit, doneLabel: String = "
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionCard("Card design") {
-            val bmp = remember(spec, network) { CardSheet.previewCard(sample, spec, 900) }
+            val bmp = remember(spec, network, phone) { CardSheet.previewCard(sample, spec, 900) }
             var boxW by remember { mutableStateOf(1) }
             var boxH by remember { mutableStateOf(1) }
             val own = spec.design == 3 && spec.template != null
@@ -105,15 +106,15 @@ fun CardDesignScreen(vm: AppViewModel, onDone: () -> Unit, doneLabel: String = "
 
         SectionCard("Ready-made designs") {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                CardSheet.LUX.forEachIndexed { i, t ->
-                    val thumb = remember(network, i, spec.widthMm, spec.heightMm) { CardSheet.previewCard(sample, spec.copy(design = 10 + i), 360) }
+                com.ispmanager.app.data.CardDesigns.NAMES.forEachIndexed { i, name ->
+                    val thumb = remember(network, phone, i, spec.widthMm, spec.heightMm) { CardSheet.previewCard(sample, spec.copy(design = 10 + i), 360) }
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(150.dp).clickable { change(spec.copy(design = 10 + i)) }) {
                         Image(
                             bitmap = thumb.asImageBitmap(), contentDescription = null,
                             modifier = Modifier.fillMaxWidth().aspectRatio(thumb.width.toFloat() / thumb.height)
                                 .border(if (spec.design == 10 + i) 3.dp else 1.dp, if (spec.design == 10 + i) Ui.Primary else Ui.Muted)
                         )
-                        Text(tr(t.name), fontSize = 12.sp, color = if (spec.design == 10 + i) Ui.Primary else Ui.Muted)
+                        Text(tr(name), fontSize = 12.sp, color = if (spec.design == 10 + i) Ui.Primary else Ui.Muted)
                     }
                 }
             }
@@ -183,4 +184,4 @@ fun CardDesignScreen(vm: AppViewModel, onDone: () -> Unit, doneLabel: String = "
     }
 }
 
-private fun fieldLabel(k: String) = when (k) { "user" -> tr("User"); "pass" -> tr("Password"); "valid" -> tr("Valid for"); else -> tr("Price") }
+private fun fieldLabel(k: String) = when (k) { "user" -> tr("User"); "pass" -> tr("Password"); "valid" -> tr("Valid for"); "network" -> tr("Network name"); "phone" -> tr("Phone number"); else -> tr("Price") }
