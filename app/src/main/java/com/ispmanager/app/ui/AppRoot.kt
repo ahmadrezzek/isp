@@ -78,6 +78,8 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         mutableStateOf<Screen>(if (connections.isEmpty()) Screen.RouterSettings else Screen.Home)
     }
     var netTab by remember { mutableStateOf(0) }
+    // Where Hotspot and Sales go back to: Home when opened from there, Settings otherwise.
+    var backTo by remember { mutableStateOf<Screen>(Screen.Settings) }
     var locked by remember { mutableStateOf(lockEnabled) }
 
     // Lock again when the app was in the background for a while.
@@ -161,7 +163,8 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                 is Screen.SectorDetail -> Screen.Network
                 Screen.DishTools -> Screen.Network
                 is Screen.Detail -> Screen.List
-                Screen.Speeds, Screen.Hotspot, Screen.Sales, Screen.RouterSettings, Screen.Activity, Screen.ApiGuide -> Screen.Settings
+                Screen.Hotspot, Screen.Sales -> backTo
+                Screen.Speeds, Screen.RouterSettings, Screen.Activity, Screen.ApiGuide -> Screen.Settings
                 else -> Screen.Home
             }
         )
@@ -206,7 +209,9 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                     onOpenSector = { go(Screen.SectorDetail(it)) },
                     onAdd = { go(Screen.Form(null)) },
                     onOpenAlerts = { setNetTab(4); go(Screen.Network) },
-                    onOpenSettings = { go(Screen.Settings) }
+                    onOpenSettings = { go(Screen.Settings) },
+                    onOpenHotspot = { backTo = Screen.Home; go(Screen.Hotspot) },
+                    onOpenSales = { backTo = Screen.Home; go(Screen.Sales) }
                 )
                 Screen.List -> SubscribersScreen(
                     vm,
@@ -226,18 +231,15 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                     onOpenSector = { go(Screen.SectorDetail(it)) }
                 )
                 Screen.Billing -> PaymentsScreen(vm, onOpenSub = { go(Screen.Detail(it)) })
-                Screen.Settings -> androidx.compose.foundation.layout.Column {
-                    Bar("Settings")
-                    SettingsScreen(
-                        vm,
-                        onRouter = { go(Screen.RouterSettings) },
-                        onSpeeds = { go(Screen.Speeds) },
-                        onHotspot = { go(Screen.Hotspot) },
-                        onSales = { go(Screen.Sales) },
-                        onActivity = { go(Screen.Activity) },
-                        onApiGuide = { go(Screen.ApiGuide) }
-                    )
-                }
+                Screen.Settings -> SettingsScreen(
+                    vm,
+                    onRouter = { go(Screen.RouterSettings) },
+                    onSpeeds = { go(Screen.Speeds) },
+                    onHotspot = { backTo = Screen.Settings; go(Screen.Hotspot) },
+                    onSales = { backTo = Screen.Settings; go(Screen.Sales) },
+                    onActivity = { go(Screen.Activity) },
+                    onApiGuide = { go(Screen.ApiGuide) }
+                )
                 is Screen.Detail -> DetailScreen(
                     vm, s.id,
                     onBack = { go(Screen.List) },
@@ -261,8 +263,8 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                     onSaved = { go(if (s.id != null) Screen.SectorDetail(s.id) else Screen.Network) }
                 )
                 Screen.Speeds -> SpeedsScreen(vm, onBack = { go(Screen.Settings) })
-                Screen.Hotspot -> HotspotScreen(vm, onBack = { go(Screen.Settings) })
-                Screen.Sales -> SalesScreen(vm, onBack = { go(Screen.Settings) })
+                Screen.Hotspot -> HotspotScreen(vm, onBack = { go(backTo) })
+                Screen.Sales -> SalesScreen(vm, onBack = { go(backTo) })
                 Screen.RouterSettings -> RouterScreen(
                     vm,
                     onConnected = { go(Screen.Home) },

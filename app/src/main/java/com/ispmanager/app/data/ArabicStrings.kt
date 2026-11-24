@@ -972,6 +972,8 @@ object ArabicStrings {
         "Status, cards and their validity, devices that skip the login, unknown DHCP servers" to "الحالة، الكروت وصلاحيتها، الأجهزة المستثناة من الدخول، خوادم DHCP الغريبة",
         "Dishes watched by the router (Netwatch): %s" to "الأطباق التي يراقبها الراوتر (Netwatch): %s",
         "Subscribers with a dish IP saved: %s" to "المشتركون الذين لهم IP طبق محفوظ: %s",
+        "Today's sales" to "مبيعات اليوم",
+        "Open Hotspot" to "فتح الهوتسبوت",
         "Line and dish" to "الخط والصحن",
         "Complaint report" to "تقرير الشكوى",
         "Measures the real traffic for 2 minutes, checks the line and writes an Arabic report you can send to the subscriber." to "يقيس الترافيك الفعلي لمدة دقيقتين ويفحص الخط ويكتب تقريراً بالعربية يمكن إرساله للمشترك.",

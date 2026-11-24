@@ -188,7 +188,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
 
     androidx.activity.compose.BackHandler(enabled = page != null) { page = null }
     Column(Modifier.fillMaxSize()) {
-        if (page != null) Bar(settingsTitle(page!!), onBack = { page = null })
+        Bar(if (page == null) tr("Settings") else settingsTitle(page!!), onBack = if (page != null) ({ page = null }) else null)
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)

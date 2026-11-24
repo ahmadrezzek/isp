@@ -54,7 +54,9 @@ fun DashboardScreen(
     onOpenSector: (String) -> Unit,
     onAdd: () -> Unit,
     onOpenAlerts: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenHotspot: () -> Unit = {},
+    onOpenSales: () -> Unit = {}
 ) {
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val sectors by vm.sectors.collectAsStateWithLifecycle()
@@ -65,6 +67,7 @@ fun DashboardScreen(
     val top by vm.topUsers.collectAsStateWithLifecycle()
     val error by vm.dashError.collectAsStateWithLifecycle()
     val language by vm.language.collectAsStateWithLifecycle()
+    val salesList by vm.sales.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val owner = LocalLifecycleOwner.current
     val connected = vm.activeConn() != null
@@ -155,6 +158,26 @@ fun DashboardScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 StatCard("Unpaid", unpaid.size.toString(), tr("%s due soon", dueSoon), Ui.Warn, Modifier.weight(1f), onOpenClients)
                 StatCard("Collected", "$" + String.format(Locale.US, "%,.0f", collected), tr("of $%s", String.format(Locale.US, "%,.0f", expected)), Ui.Primary, Modifier.weight(1f), onOpenClients)
+            }
+
+            // Today's sales, and a way into the hotspot.
+            run {
+                val todayKey = today.toString()
+                val todays = salesList.filter { it.date == todayKey }
+                val hs = todays.filter { it.kind == com.ispmanager.app.data.SaleEntry.HOTSPOT }
+                val bb = todays.filter { it.kind != com.ispmanager.app.data.SaleEntry.HOTSPOT }
+                val unit = remember { vm.hotspotUnit() }
+                fun f(d: Double) = com.ispmanager.app.data.CommentCodec.fmtFee(d)
+                SectionCard {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenSales)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Today's sales", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text(tr("Hotspot: %s cards, %s", hs.size, f(hs.sumOf { it.amount }) + if (unit.isBlank()) "" else " $unit"), color = Ui.Muted, fontSize = 13.sp)
+                            Text(tr("Broadband: %s payments, $%s", bb.size, f(bb.sumOf { it.amount })), color = Ui.Muted, fontSize = 13.sp)
+                        }
+                    }
+                    OutlinedButton(onClick = onOpenHotspot, modifier = Modifier.fillMaxWidth()) { Text("Open Hotspot") }
+                }
             }
 
             // Live WAN graph.
