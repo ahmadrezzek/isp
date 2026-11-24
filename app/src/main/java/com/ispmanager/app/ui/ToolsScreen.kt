@@ -27,6 +27,23 @@ import androidx.compose.runtime.Composable
 import com.ispmanager.app.data.Lang
 import com.ispmanager.app.data.tr
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,17 +63,50 @@ import com.ispmanager.app.data.MonitorPrefs
 import com.ispmanager.app.service.MonitorService
 
 @Composable
-private fun MenuItem(title: String, subtitle: String, onClick: () -> Unit) {
+private fun MenuItem(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
     Surface(
         color = Ui.Card,
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().border(1.dp, Ui.Line, RoundedCornerShape(16.dp)).clickable(onClick = onClick)
     ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-            Text(subtitle, color = Ui.Muted, fontSize = 13.sp)
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Surface(color = Ui.Primary.copy(alpha = 0.12f), shape = androidx.compose.foundation.shape.CircleShape, modifier = Modifier.size(42.dp)) {
+                Box(contentAlignment = Alignment.Center) { Icon(icon, contentDescription = null, tint = Ui.Primary) }
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                Text(subtitle, color = Ui.Muted, fontSize = 13.sp)
+            }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Ui.Muted)
         }
     }
+}
+
+private fun settingsTitle(page: String) = when (page) {
+    "router" -> tr("Router and network")
+    "services" -> tr("Hotspot and sales")
+    "billing" -> tr("Subscribers and billing")
+    "monitor" -> tr("Monitoring and alerts")
+    "backup" -> tr("Backup")
+    "security" -> tr("Security")
+    else -> tr("Appearance")
+}
+
+/** The first page of Settings: the settings grouped by what they are for. */
+@Composable
+private fun SettingsHub(onPage: (String) -> Unit, onActivity: () -> Unit, summary: String) {
+    SectionCard {
+        Text(tr("Your network"), color = Ui.Muted, fontSize = 12.sp)
+        Text(summary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+    }
+    MenuItem(Icons.Filled.Router, "Router and network", "Router connection, network name and phone, WAN port", { onPage("router") })
+    MenuItem(Icons.Filled.Wifi, "Hotspot and sales", "Hotspot cards, packages, sales and sales reports", { onPage("services") })
+    MenuItem(Icons.Filled.People, "Subscribers and billing", "Late subscribers, reminder message, import and export", { onPage("billing") })
+    MenuItem(Icons.Filled.Notifications, "Monitoring and alerts", "Background alerts, dish monitoring", { onPage("monitor") })
+    MenuItem(Icons.Filled.Backup, "Backup", "Backups on the router, daily automatic backup", { onPage("backup") })
+    MenuItem(Icons.Filled.Lock, "Security", "App lock", { onPage("security") })
+    MenuItem(Icons.Filled.Palette, "Appearance", "Language, theme, text size", { onPage("appearance") })
+    MenuItem(Icons.Filled.History, "Activity log", "What you changed in the app and when", onActivity)
 }
 
 @Composable
@@ -132,21 +182,193 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
         }
     }
 
+    var page by remember { mutableStateOf<String?>(null) }
     val withDish = subs.count { it.info.dishIp.isNotBlank() }
-    val monitored = subs.count { s -> dishes.any { it.user == s.username } }
+    val monitored = dishes.size
 
+    androidx.activity.compose.BackHandler(enabled = page != null) { page = null }
     Column(Modifier.fillMaxSize()) {
+        if (page != null) Bar(settingsTitle(page!!), onBack = { page = null })
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            GroupLabel("Connection")
-            MenuItem("Router connection", "Address, port, username and password. Switch between routers", onRouter)
-            MenuItem("Speeds", "PPP profiles: add, edit or remove packages", onSpeeds)
-            MenuItem("Hotspot", "Status, devices that skip the login, unknown DHCP servers", onHotspot)
-            MenuItem("Sales", "Daily and monthly sales: hotspot cards and broadband apart", onSales)
+            if (page == null) {
+                SettingsHub(
+                    onPage = { page = it }, onActivity = onActivity,
+                    summary = if (netNameSaved.isBlank()) tr("Set your network name and phone in Router and network.") else netNameSaved + if (netPhoneSaved.isBlank()) "" else "  ·  " + netPhoneSaved
+                )
+                val version = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (e: Exception) { "" }
+                Text("Build " + version, color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp))
+            } else when (page) {
+                "router" -> {
+                    MenuItem(Icons.Filled.Router, "Router connection", "Address, port, username and password. Switch between routers", onRouter)
+                    MenuItem(Icons.Filled.VpnKey, "Limited router user", "Create a safer user for this app instead of admin", onApiGuide)
+            SectionCard("Network details") {
+                Text("Printed on every payment receipt.", color = Ui.Muted, fontSize = 12.sp)
+                OutlinedTextField(
+                    value = netName, onValueChange = { netName = it.take(40) },
+                    label = { Text("Network name") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = netPhone, onValueChange = { netPhone = normalizeDigits(it).take(20) },
+                    textStyle = numberStyle(),
+                    label = { Text("Phone number") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = country, onValueChange = { country = normalizeDigits(it).filter { c -> c.isDigit() }.take(4) },
+                    textStyle = numberStyle(),
+                    label = { Text("Country calling code") },
+                    supportingText = { Text("Digits only, without + or 00. Added to subscriber numbers that start with 0, so WhatsApp can open them. Leave empty to use numbers as typed.") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(onClick = { vm.setNetwork(netName.trim(), netPhone.trim()); vm.setCountryCode(country); vm.message.value = tr("Saved") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Save network details")
+                }
+            }
+            SectionCard("WAN port (dashboard graph)") {
+                val autoLabel = tr("Automatic (default route)")
+                PickerField(
+                    label = tr("WAN port"),
+                    value = if (wan.isBlank()) autoLabel else wan,
+                    options = listOf("") + ports.map { it.name },
+                    optionLabel = { if (it.isBlank()) autoLabel else it },
+                    onPick = { wan = it; vm.setWanPort(it) }
+                )
+                Text("The dashboard graph shows the traffic of this port.", color = Ui.Muted, fontSize = 12.sp)
+            }
 
-            GroupLabel("Appearance")
+                }
+                "services" -> {
+                    MenuItem(Icons.Filled.Wifi, "Hotspot", "Status, cards and their validity, devices that skip the login, unknown DHCP servers", onHotspot)
+                    MenuItem(Icons.Filled.Speed, "Speeds", "PPP profiles: add, edit or remove packages", onSpeeds)
+                    MenuItem(Icons.Filled.BarChart, "Sales", "Daily and monthly sales: hotspot cards and broadband apart", onSales)
+            SectionCard("Sales reports") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Report at the end of each day and month", fontSize = 15.sp)
+                        Text("A notification with the hotspot cards and broadband payments of the day or month. Needs background alerts on.", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                    Switch(checked = salesReports, onCheckedChange = { vm.setSalesReports(it) })
+                }
+            }
+
+                }
+                "billing" -> {
+            SectionCard("Late subscribers") {
+                OutlinedButton(onClick = { pickCutoff = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(tr("Show in the cut-off list after %s days late", cutoff))
+                }
+                OutlinedTextField(
+                    value = reminderText,
+                    onValueChange = { reminderText = it },
+                    label = { Text("Reminder message") },
+                    supportingText = { Text("Use {name}, {months}, {count}, {total} and {day}. Leave empty for the default text.") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(onClick = { vm.setReminder(reminderText.trim()); vm.message.value = tr("Saved") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Save reminder message")
+                }
+            }
+
+            SectionCard("Import and export") {
+                Button(onClick = { shareText(context, "subscribers.csv", "text/csv", vm.exportCsv(), "Export subscribers") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Export subscribers (CSV)")
+                }
+                OutlinedButton(onClick = { pickFile() }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Import subscribers from CSV")
+                }
+                TextButton(
+                    onClick = { shareText(context, "import-template.csv", "text/csv", Csv.TEMPLATE, "Import template") },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Share an empty import template") }
+                Text("Passwords are never exported. Imported subscribers that already exist are skipped.", color = Ui.Muted, fontSize = 12.sp)
+            }
+                }
+                "monitor" -> {
+            SectionCard("Background alerts") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Notify me about outages", fontSize = 15.sp)
+                        Text("A sector or dish stops replying, a port loses link or slows down.", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                    Switch(checked = alertsOn, onCheckedChange = { on ->
+                        if (on) {
+                            val needs = Build.VERSION.SDK_INT >= 33 &&
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            if (needs) permission.launch(Manifest.permission.POST_NOTIFICATIONS) else startAlerts()
+                        } else {
+                            prefs.enabled = false
+                            alertsOn = false
+                            MonitorService.stop(context)
+                        }
+                    })
+                }
+                OutlinedButton(onClick = { pickInterval = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(tr("Check every") + " " + if (interval >= 60) tr("%s min", interval / 60) else tr("%s s", interval))
+                }
+                Text("A small notification stays visible while this is on, so Android keeps the app running.", color = Ui.Muted, fontSize = 12.sp)
+                Text("On some phones also set the app battery use to Unrestricted, otherwise Android may stop it.", color = Ui.Muted, fontSize = 12.sp)
+            }
+
+            SectionCard("Dish monitoring") {
+                Text(tr("Dishes watched by the router (Netwatch): %s", monitored), fontSize = 14.sp)
+                Text(tr("Subscribers with a dish IP saved: %s", withDish), color = Ui.Muted, fontSize = 13.sp)
+                OutlinedButton(onClick = { vm.syncAllDishes() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
+                    Text("Sync dish monitoring")
+                }
+            }
+
+                }
+                "backup" -> {
+            SectionCard("Router backup") {
+                Button(onClick = { vm.createBackup() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
+                    Text("Create backup on the router")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Daily automatic backup", fontSize = 15.sp)
+                        Text("Needs background alerts on. Keeps the last 7 days.", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                    Switch(checked = autoBackup, onCheckedChange = { vm.setAutoBackup(it) })
+                }
+                Text(
+                    "Creates a .backup and a .rsc export file inside the router. Download them with WinBox or FTP when you need them.",
+                    color = Ui.Muted,
+                    fontSize = 12.sp
+                )
+                backups.take(6).forEach {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(it.name, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Text("${it.sizeBytes / 1024} KB", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                }
+            }
+
+                }
+                "security" -> {
+            SectionCard("App lock") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Lock the app", fontSize = 15.sp)
+                        Text("Asks for your fingerprint, face or phone PIN when you open the app.", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                    Switch(checked = lockOn, onCheckedChange = { on ->
+                        if (!on) vm.setLock(false)
+                        else {
+                            val ok = androidx.biometric.BiometricManager.from(context).canAuthenticate(
+                                androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                                    androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                            ) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
+                            if (ok) vm.setLock(true) else vm.message.value = tr("Set a screen lock or fingerprint on the phone first.")
+                        }
+                    })
+                }
+            }
+                }
+                "appearance" -> {
             SectionCard("Language") {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     if (language == Lang.AR) {
@@ -176,167 +398,8 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
                 }
             }
 
-            GroupLabel("Dashboard")
-            SectionCard("WAN port (dashboard graph)") {
-                val autoLabel = tr("Automatic (default route)")
-                PickerField(
-                    label = tr("WAN port"),
-                    value = if (wan.isBlank()) autoLabel else wan,
-                    options = listOf("") + ports.map { it.name },
-                    optionLabel = { if (it.isBlank()) autoLabel else it },
-                    onPick = { wan = it; vm.setWanPort(it) }
-                )
-                Text("The dashboard graph shows the traffic of this port.", color = Ui.Muted, fontSize = 12.sp)
-            }
-
-            GroupLabel("Notifications")
-            SectionCard("Background alerts") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Notify me about outages", fontSize = 15.sp)
-                        Text("A sector or dish stops replying, a port loses link or slows down.", color = Ui.Muted, fontSize = 12.sp)
-                    }
-                    Switch(checked = alertsOn, onCheckedChange = { on ->
-                        if (on) {
-                            val needs = Build.VERSION.SDK_INT >= 33 &&
-                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                            if (needs) permission.launch(Manifest.permission.POST_NOTIFICATIONS) else startAlerts()
-                        } else {
-                            prefs.enabled = false
-                            alertsOn = false
-                            MonitorService.stop(context)
-                        }
-                    })
-                }
-                OutlinedButton(onClick = { pickInterval = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(tr("Check every") + " " + if (interval >= 60) tr("%s min", interval / 60) else tr("%s s", interval))
-                }
-                Text("A small notification stays visible while this is on, so Android keeps the app running.", color = Ui.Muted, fontSize = 12.sp)
-                Text("On some phones also set the app battery use to Unrestricted, otherwise Android may stop it.", color = Ui.Muted, fontSize = 12.sp)
-            }
-
-            GroupLabel("Billing")
-            SectionCard("Network details") {
-                Text("Printed on every payment receipt.", color = Ui.Muted, fontSize = 12.sp)
-                OutlinedTextField(
-                    value = netName, onValueChange = { netName = it.take(40) },
-                    label = { Text("Network name") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = netPhone, onValueChange = { netPhone = normalizeDigits(it).take(20) },
-                    textStyle = numberStyle(),
-                    label = { Text("Phone number") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = country, onValueChange = { country = normalizeDigits(it).filter { c -> c.isDigit() }.take(4) },
-                    textStyle = numberStyle(),
-                    label = { Text("Country calling code") },
-                    supportingText = { Text("Digits only, without + or 00. Added to subscriber numbers that start with 0, so WhatsApp can open them. Leave empty to use numbers as typed.") },
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
-                    singleLine = true, modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedButton(onClick = { vm.setNetwork(netName.trim(), netPhone.trim()); vm.setCountryCode(country); vm.message.value = tr("Saved") }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Save network details")
                 }
             }
-            SectionCard("Late subscribers") {
-                OutlinedButton(onClick = { pickCutoff = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(tr("Show in the cut-off list after %s days late", cutoff))
-                }
-                OutlinedTextField(
-                    value = reminderText,
-                    onValueChange = { reminderText = it },
-                    label = { Text("Reminder message") },
-                    supportingText = { Text("Use {name}, {months}, {count}, {total} and {day}. Leave empty for the default text.") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedButton(onClick = { vm.setReminder(reminderText.trim()); vm.message.value = tr("Saved") }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Save reminder message")
-                }
-            }
-
-            GroupLabel("Data")
-            SectionCard("Dish monitoring") {
-                Text(tr("%s of %s subscribers with a dish IP are watched by the router (Netwatch).", monitored, withDish), fontSize = 14.sp)
-                OutlinedButton(onClick = { vm.syncAllDishes() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
-                    Text("Sync dish monitoring")
-                }
-            }
-
-            SectionCard("Import and export") {
-                Button(onClick = { shareText(context, "subscribers.csv", "text/csv", vm.exportCsv(), "Export subscribers") }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Export subscribers (CSV)")
-                }
-                OutlinedButton(onClick = { pickFile() }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Import subscribers from CSV")
-                }
-                TextButton(
-                    onClick = { shareText(context, "import-template.csv", "text/csv", Csv.TEMPLATE, "Import template") },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Share an empty import template") }
-                Text("Passwords are never exported. Imported subscribers that already exist are skipped.", color = Ui.Muted, fontSize = 12.sp)
-            }
-            val version = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (e: Exception) { "" }
-            Text("Build " + version, color = Ui.Muted, fontSize = 12.sp)
-
-            SectionCard("Sales reports") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Report at the end of each day and month", fontSize = 15.sp)
-                        Text("A notification with the hotspot cards and broadband payments of the day or month. Needs background alerts on.", color = Ui.Muted, fontSize = 12.sp)
-                    }
-                    Switch(checked = salesReports, onCheckedChange = { vm.setSalesReports(it) })
-                }
-            }
-
-            SectionCard("Router backup") {
-                Button(onClick = { vm.createBackup() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
-                    Text("Create backup on the router")
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Daily automatic backup", fontSize = 15.sp)
-                        Text("Needs background alerts on. Keeps the last 7 days.", color = Ui.Muted, fontSize = 12.sp)
-                    }
-                    Switch(checked = autoBackup, onCheckedChange = { vm.setAutoBackup(it) })
-                }
-                Text(
-                    "Creates a .backup and a .rsc export file inside the router. Download them with WinBox or FTP when you need them.",
-                    color = Ui.Muted,
-                    fontSize = 12.sp
-                )
-                backups.take(6).forEach {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(it.name, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        Text("${it.sizeBytes / 1024} KB", color = Ui.Muted, fontSize = 12.sp)
-                    }
-                }
-            }
-
-            GroupLabel("Security")
-            SectionCard("App lock") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Lock the app", fontSize = 15.sp)
-                        Text("Asks for your fingerprint, face or phone PIN when you open the app.", color = Ui.Muted, fontSize = 12.sp)
-                    }
-                    Switch(checked = lockOn, onCheckedChange = { on ->
-                        if (!on) vm.setLock(false)
-                        else {
-                            val ok = androidx.biometric.BiometricManager.from(context).canAuthenticate(
-                                androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                                    androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                            ) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
-                            if (ok) vm.setLock(true) else vm.message.value = tr("Set a screen lock or fingerprint on the phone first.")
-                        }
-                    })
-                }
-            }
-            MenuItem("Limited router user", "Create a safer user for this app instead of admin", onApiGuide)
-
-            GroupLabel("History")
-            MenuItem("Activity log", "What you changed in the app and when", onActivity)
         }
     }
 
