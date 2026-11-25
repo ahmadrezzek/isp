@@ -16,6 +16,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -33,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -175,7 +177,10 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             if (isTab) {
-                NavigationBar(containerColor = Ui.Card) {
+                NavigationBar(
+                    containerColor = Ui.Card,
+                    tonalElevation = 0.dp
+                ) {
                     TabItem(screen is Screen.Home, Icons.Filled.Home, "Home") { go(Screen.Home) }
                     TabItem(screen is Screen.List, Icons.Filled.People, "Clients") { go(Screen.List) }
                     TabItem(screen is Screen.Network, Icons.Filled.Wifi, "Network", incidents) {
@@ -293,6 +298,13 @@ private fun androidx.compose.foundation.layout.RowScope.TabItem(
             if (badge > 0) BadgedBox(badge = { Badge { androidx.compose.material3.Text(badge.toString()) } }) { Icon(icon, contentDescription = null) }
             else Icon(icon, contentDescription = null)
         },
-        label = { Text(label, fontSize = 11.sp, maxLines = 1) }
+        label = { Text(label, fontSize = 11.sp, maxLines = 1) },
+        colors = NavigationBarItemDefaults.colors(
+            selectedIconColor = Ui.Primary,
+            selectedTextColor = Ui.Primary,
+            indicatorColor = if (Ui.dark) Color(0xFF1A3A80) else Color(0xFFE6EEFF),
+            unselectedIconColor = Ui.Muted,
+            unselectedTextColor = Ui.Muted
+        )
     )
 }

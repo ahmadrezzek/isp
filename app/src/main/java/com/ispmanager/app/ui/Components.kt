@@ -1,5 +1,6 @@
 package com.ispmanager.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
@@ -31,6 +32,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
@@ -82,6 +85,29 @@ object Ui {
     val Text get() = if (dark) Color(0xFFE8EEF5) else Color(0xFF0F1B2D)
 }
 
+private val IspShapes = Shapes(
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(24.dp)
+)
+
+private val IspTypography = Typography(
+    headlineLarge = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.5).sp, lineHeight = 34.sp),
+    headlineMedium = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp),
+    headlineSmall = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp),
+    titleLarge = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp),
+    titleMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp),
+    titleSmall = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 20.sp),
+    bodyLarge = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal, lineHeight = 24.sp),
+    bodyMedium = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Normal, lineHeight = 22.sp),
+    bodySmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Normal, lineHeight = 18.sp),
+    labelLarge = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp),
+    labelMedium = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.3.sp, lineHeight = 16.sp),
+    labelSmall = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp, lineHeight = 14.sp)
+)
+
 @Composable
 fun IspTheme(dark: Boolean, content: @Composable () -> Unit) {
     Ui.dark = dark
@@ -91,12 +117,21 @@ fun IspTheme(dark: Boolean, content: @Composable () -> Unit) {
             onSurface = Ui.Text, onBackground = Ui.Text, onSurfaceVariant = Ui.Muted,
             surfaceVariant = Ui.Track, outline = Ui.Line, outlineVariant = Ui.Line,
             surfaceContainer = Ui.Card, surfaceContainerHigh = Ui.Card, onPrimary = Color(0xFF0D141D),
-            secondaryContainer = Color(0xFF263B63), onSecondaryContainer = Ui.Text
+            secondaryContainer = Color(0xFF263B63), onSecondaryContainer = Ui.Text,
+            primaryContainer = Color(0xFF1A3A80), onPrimaryContainer = Color(0xFFCCDDFF),
+            tertiaryContainer = Ui.GoodBg, onTertiaryContainer = Ui.Good,
+            errorContainer = Ui.BadBg, onErrorContainer = Ui.Bad
         ) else lightColorScheme(
             primary = Ui.Primary, background = Ui.Page, surface = Color.White,
             onSurface = Ui.Text, onBackground = Ui.Text, surfaceContainer = Color.White,
-            surfaceContainerHigh = Color.White
+            surfaceContainerHigh = Color.White, onSurfaceVariant = Ui.Muted,
+            outline = Ui.Line, outlineVariant = Ui.Line,
+            primaryContainer = Color(0xFFE6EEFF), onPrimaryContainer = Color(0xFF0038CC),
+            tertiaryContainer = Ui.GoodBg, onTertiaryContainer = Ui.Good,
+            errorContainer = Ui.BadBg, onErrorContainer = Ui.Bad
         ),
+        shapes = IspShapes,
+        typography = IspTypography,
         content = content
     )
 }
@@ -110,16 +145,17 @@ fun Bar(
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     Row(
-        Modifier.fillMaxWidth().background(Ui.Page).padding(start = if (onBack != null) 4.dp else 16.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
+        Modifier.fillMaxWidth().background(Ui.Page)
+            .padding(start = if (onBack != null) 4.dp else 20.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ui.Text)
             }
         }
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(title, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, color = Ui.Text)
             if (subtitle != null) Text(subtitle, fontSize = 12.sp, color = Ui.Muted)
         }
         actions()
@@ -144,20 +180,28 @@ fun Avatar(name: String, ring: Color, size: Dp = 42.dp) {
 fun SegmentTabs(labels: List<String>, selected: Int, badges: Map<Int, Int> = emptyMap(), onSelect: (Int) -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-            .background(Ui.Track, RoundedCornerShape(14.dp)).padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+            .background(Ui.Track, RoundedCornerShape(16.dp)).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         labels.forEachIndexed { i, label ->
             val on = i == selected
             Box(
                 Modifier.weight(1f)
-                    .background(if (on) Ui.Card else Color.Transparent, RoundedCornerShape(11.dp))
+                    .background(
+                        if (on) Ui.Card else Color.Transparent,
+                        RoundedCornerShape(13.dp)
+                    )
                     .clickable { onSelect(i) }
-                    .padding(vertical = 9.dp),
+                    .padding(vertical = 10.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(label, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, color = if (on) Ui.Text else Ui.Muted)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        label,
+                        fontSize = 13.sp,
+                        fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                        color = if (on) Ui.Primary else Ui.Muted
+                    )
                     val n = badges[i] ?: 0
                     if (n > 0) Pill(n.toString(), Color.White, Ui.Bad)
                 }
@@ -220,7 +264,7 @@ fun Pill(text: String, fg: Color, bg: Color) {
             color = fg,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
 }
@@ -243,11 +287,13 @@ fun StatusDot(text: String, color: Color) {
 fun SectionCard(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
     Surface(
         color = Ui.Card,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth().border(1.dp, Ui.Line, RoundedCornerShape(16.dp))
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth(),
+        shadowElevation = if (Ui.dark) 0.dp else 1.dp,
+        border = if (Ui.dark) androidx.compose.foundation.BorderStroke(1.dp, Ui.Line) else null
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (title != null) Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (title != null) Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Ui.Text)
             content()
         }
     }
@@ -413,20 +459,26 @@ fun IconAction(
     tint: Color = Ui.Primary,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
+    val iconBg = tint.copy(alpha = if (Ui.dark) 0.15f else 0.10f)
     Column(
         modifier
             .clip(shape)
-            .border(1.dp, Ui.Line, shape)
             .background(Ui.Card)
+            .border(if (Ui.dark) 1.dp else 0.dp, Ui.Line, shape)
             .clickable(enabled = enabled && !busy, onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 4.dp),
+            .padding(vertical = 14.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         val c = if (enabled) tint else Ui.Muted.copy(alpha = 0.5f)
-        if (busy) androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = c)
-        else androidx.compose.material3.Icon(icon, contentDescription = tr(label), tint = c, modifier = Modifier.size(22.dp))
+        Box(
+            Modifier.size(42.dp).background(if (enabled) iconBg else Ui.Track, RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (busy) androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = c)
+            else androidx.compose.material3.Icon(icon, contentDescription = tr(label), tint = c, modifier = Modifier.size(22.dp))
+        }
         Text(label, fontSize = 11.sp, maxLines = 1, color = if (enabled) Ui.Text else Ui.Muted.copy(alpha = 0.6f))
     }
 }

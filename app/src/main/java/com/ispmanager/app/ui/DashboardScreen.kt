@@ -1,5 +1,6 @@
 package com.ispmanager.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,16 +8,27 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.MonetizationOn
+import androidx.compose.material.icons.filled.PeopleAlt
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SignalCellularAlt
+import androidx.compose.material.icons.filled.TrendingDown
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -29,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -109,32 +122,59 @@ fun DashboardScreen(
 
     Column(Modifier.fillMaxSize()) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-            // Header: date, title, router pill, language switch and settings.
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(dateText, color = Ui.Muted, fontSize = 13.sp)
-                    Text("Overview", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            // Hero header with status.
+            Box(
+                Modifier.fillMaxWidth()
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(
+                                if (Ui.dark) Color(0xFF0D1E36) else Color(0xFFE8EFFF),
+                                Ui.Page
+                            )
+                        )
+                    )
+                    .padding(horizontal = 20.dp, vertical = 20.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Top row: lang + settings
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(dateText, color = Ui.Muted, fontSize = 12.sp)
+                        }
+                        Box(
+                            Modifier
+                                .background(Ui.Card, RoundedCornerShape(50))
+                                .border(1.dp, Ui.Line, RoundedCornerShape(50))
+                                .clickable { vm.setLanguage(if (language == Lang.AR) Lang.EN else Lang.AR) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(if (language == Lang.AR) "EN" else "ع", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                        IconButton(onClick = onOpenSettings, modifier = Modifier.size(40.dp)) {
+                            Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = Ui.Muted)
+                        }
+                    }
+                    // Title + router status
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Overview", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = Ui.Text)
+                        }
+                        if (connected) {
+                            if (routerOk) Pill(tr("● Online"), Ui.Good, Ui.GoodBg)
+                            else if (error != null) Pill(tr("● Unreachable"), Ui.Bad, Ui.BadBg)
+                            else Pill(tr("● Connecting"), Ui.Off, Ui.OffBg)
+                        }
+                    }
                 }
-                if (connected) {
-                    if (routerOk) Pill(tr("Router online"), Ui.Good, Ui.GoodBg)
-                    else if (error != null) Pill(tr("Router unreachable"), Ui.Bad, Ui.BadBg)
-                    else Pill(tr("Connecting..."), Ui.Off, Ui.OffBg)
-                }
-                Box(
-                    Modifier
-                        .padding(start = 8.dp)
-                        .background(Ui.Card, RoundedCornerShape(50))
-                        .border(1.dp, Ui.Line, RoundedCornerShape(50))
-                        .clickable { vm.setLanguage(if (language == Lang.AR) Lang.EN else Lang.AR) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(if (language == Lang.AR) "EN" else "ع", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                }
-                IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, contentDescription = "Settings") }
             }
+
+            Column(
+                Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp, top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
 
             if (!connected) {
                 SectionCard {
@@ -145,20 +185,28 @@ fun DashboardScreen(
                 return@Column
             }
 
+
             error?.let {
                 Surface(color = Ui.BadBg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                     Text(it, color = Ui.Bad, fontSize = 13.sp, modifier = Modifier.padding(12.dp))
                 }
             }
 
-            // 2 x 2 numbers.
+            // 2 x 2 stat cards.
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                StatCard("Online now", online.toString(), tr("of %s total", total), Ui.Good, Modifier.weight(1f), onOpenClients)
-                StatCard("Offline", offline.toString(), if (disabled > 0) tr("%s disabled", disabled) else tr("not connected"), Ui.Bad, Modifier.weight(1f), onOpenClients)
+                StatCard("Online now", online.toString(), tr("of %s total", total),
+                    Ui.Good, Ui.GoodBg, Icons.Filled.SignalCellularAlt, Modifier.weight(1f), onOpenClients)
+                StatCard("Offline", offline.toString(),
+                    if (disabled > 0) tr("%s disabled", disabled) else tr("not connected"),
+                    Ui.Bad, Ui.BadBg, Icons.Filled.TrendingDown, Modifier.weight(1f), onOpenClients)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                StatCard("Unpaid", unpaid.size.toString(), tr("%s due soon", dueSoon), Ui.Warn, Modifier.weight(1f), onOpenClients)
-                StatCard("Collected", "$" + String.format(Locale.US, "%,.0f", collected), tr("of $%s", String.format(Locale.US, "%,.0f", expected)), Ui.Primary, Modifier.weight(1f), onOpenClients)
+                StatCard("Unpaid", unpaid.size.toString(), tr("%s due soon", dueSoon),
+                    Ui.Warn, Ui.WarnBg, Icons.Filled.Warning, Modifier.weight(1f), onOpenClients)
+                StatCard("Collected", "$" + String.format(Locale.US, "%,.0f", collected),
+                    tr("of $%s", String.format(Locale.US, "%,.0f", expected)),
+                    Ui.Primary, if (Ui.dark) Color(0xFF1A3A80) else Color(0xFFE6EEFF),
+                    Icons.Filled.MonetizationOn, Modifier.weight(1f), onOpenClients)
             }
 
             // Today's sales, and a way into the hotspot.
@@ -278,24 +326,48 @@ fun DashboardScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = onAdd, modifier = Modifier.weight(1f)) { Text("Add subscriber") }
-                OutlinedButton(onClick = onOpenClients, modifier = Modifier.weight(1f)) { Text("Bulk change") }
+                Button(onClick = onAdd, modifier = Modifier.weight(1f).height(50.dp)) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text("Add subscriber")
+                }
+                FilledTonalButton(onClick = onOpenClients, modifier = Modifier.weight(1f).height(50.dp)) {
+                    Icon(Icons.Filled.PeopleAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text("All clients")
+                }
             }
+            } // end inner Column
         }
     }
 }
 
 @Composable
-private fun StatCard(label: String, value: String, sub: String, color: Color, modifier: Modifier, onClick: () -> Unit) {
+private fun StatCard(
+    label: String, value: String, sub: String,
+    color: Color, bgColor: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier, onClick: () -> Unit
+) {
     Surface(
         color = Ui.Card,
-        shape = RoundedCornerShape(16.dp),
-        modifier = modifier.border(1.dp, Ui.Line, RoundedCornerShape(16.dp)).clickable(onClick = onClick)
+        shape = RoundedCornerShape(20.dp),
+        shadowElevation = if (Ui.dark) 0.dp else 1.dp,
+        border = if (Ui.dark) androidx.compose.foundation.BorderStroke(1.dp, Ui.Line) else null,
+        modifier = modifier.clickable(onClick = onClick)
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, color = Ui.Muted, fontSize = 12.sp)
-            Text(value, color = color, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-            Text(sub, color = Ui.Muted, fontSize = 12.sp)
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                Modifier.size(36.dp).background(bgColor, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
+            }
+            Text(value, color = color, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(label, color = Ui.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(sub, color = Ui.Muted, fontSize = 11.sp)
+            }
         }
     }
 }
@@ -312,13 +384,14 @@ private fun LegendDot(label: String, color: Color) {
 private fun Meter(label: String, percent: Int, warnAt: Int) {
     val shown = percent.coerceIn(0, 100)
     val color = if (percent >= warnAt) Ui.Bad else Ui.Primary
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, color = Ui.Muted, fontSize = 12.sp)
-            Text("$percent%", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (percent >= warnAt) Ui.Bad else Color.Unspecified)
+            Text("$percent%", fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                color = if (percent >= warnAt) Ui.Bad else Ui.Text)
         }
-        Box(Modifier.fillMaxWidth().height(6.dp).background(Ui.Track, RoundedCornerShape(3.dp))) {
-            Box(Modifier.fillMaxWidth(shown / 100f).height(6.dp).background(color, RoundedCornerShape(3.dp)))
+        Box(Modifier.fillMaxWidth().height(7.dp).background(Ui.Track, RoundedCornerShape(4.dp))) {
+            Box(Modifier.fillMaxWidth(shown / 100f).height(7.dp).background(color, RoundedCornerShape(4.dp)))
         }
     }
 }
@@ -333,15 +406,20 @@ private fun SmallValue(label: String, value: String) {
 
 @Composable
 private fun AttentionRow(title: String, sub: String, color: Color, onClick: () -> Unit) {
+    val bg = color.copy(alpha = if (Ui.dark) 0.08f else 0.06f)
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick),
+        Modifier.fillMaxWidth()
+            .background(bg, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Box(Modifier.height(36.dp).background(color, RoundedCornerShape(2.dp)).padding(horizontal = 2.dp))
+        Box(Modifier.size(width = 3.dp, height = 36.dp).background(color, RoundedCornerShape(2.dp)))
         Column(Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Ui.Text)
             Text(sub, color = Ui.Muted, fontSize = 12.sp)
         }
+        Icon(Icons.Filled.GridView, contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
     }
 }
