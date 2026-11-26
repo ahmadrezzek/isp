@@ -1,0 +1,77 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL UNIQUE,
+  phone TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  disabled INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS devices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  last_seen TEXT NOT NULL,
+  UNIQUE (account_id, client_id)
+);
+CREATE TABLE IF NOT EXISTS licenses (
+  account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  plan TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  max_routers INTEGER NOT NULL,
+  max_subscribers INTEGER NOT NULL,
+  starts_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS routers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  tunnel_index INTEGER NOT NULL UNIQUE,
+  tunnel_ip TEXT NOT NULL UNIQUE,
+  public_key TEXT,
+  enroll_hash TEXT,
+  enroll_expires TEXT,
+  enrolled_at TEXT,
+  api_user TEXT,
+  api_password_enc TEXT,
+  api_port INTEGER NOT NULL DEFAULT 443,
+  api_scheme TEXT NOT NULL DEFAULT 'https',
+  last_seen TEXT,
+  latency_ms INTEGER,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS metrics (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  router_id INTEGER NOT NULL REFERENCES routers(id) ON DELETE CASCADE,
+  at TEXT NOT NULL,
+  online INTEGER NOT NULL,
+  latency_ms INTEGER,
+  clients INTEGER,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS metrics_router_at ON metrics(router_id, at);
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  account_id INTEGER,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  detail TEXT
+);
+`;
+
+export function openDb(path) {
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  db.exec(SCHEMA);
+  return db;
+}
