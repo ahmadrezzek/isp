@@ -33,6 +33,9 @@ export function loadConfig(env = process.env, overrides = {}) {
     wgRouterosFingerprint: env.WG_ROUTEROS_FINGERPRINT || '',
     wgInterface: env.WG_INTERFACE || 'wg-isp',
     onlineSeconds: num(env.ONLINE_SECONDS, 180),
+    // Per-IP rate limits (attempts per minute).
+    registerPerMinute: num(env.REGISTER_PER_MINUTE, 5),
+    loginPerMinute: num(env.LOGIN_PER_MINUTE, 10),
     ...overrides,
   };
   if (!cfg.masterKey) {

@@ -48,10 +48,6 @@ function parse(req) {
   return { method: req.method, parts };
 }
 
-// ---- rate limiters ------------------------------------------------------------------
-const loginLimiter = new Limiter(10, 60_000);   // 10 attempts / minute per IP
-const registerLimiter = new Limiter(5, 60_000);  // 5 registrations / minute per IP
-
 // ---- auth middleware ----------------------------------------------------------------
 
 /**
@@ -102,6 +98,10 @@ function wgClientConfig(router, cfg) {
 // ---- application factory -----------------------------------------------------------
 
 export function createApp(db, cfg, wgAdapter) {
+  // Rate limiters are per app instance, so each server (and each test server) keeps its own counts.
+  const loginLimiter = new Limiter(cfg.loginPerMinute, 60_000);
+  const registerLimiter = new Limiter(cfg.registerPerMinute, 60_000);
+
   async function handle(req, res) {
     const ip = req.socket.remoteAddress ?? 'unknown';
 

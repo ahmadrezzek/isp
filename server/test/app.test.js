@@ -41,6 +41,9 @@ before(async () => {
     trialDays: 14,
     trialMaxRouters: 1,
     minPassword: 8,
+    // The suite registers about nine accounts from one IP, so the production limit would block it.
+    registerPerMinute: 1000,
+    loginPerMinute: 1000,
   });
   const db = openDb(':memory:');
   const wg = new NoneAdapter();
@@ -261,5 +264,43 @@ describe('admin', () => {
   test('GET /admin/accounts without key returns 403', async () => {
     const r = await client.get('/admin/accounts');
     assert.equal(r.status, 403);
+  });
+});
+
+// ---- rate limiting -----------------------------------------------------------------
+
+describe('rate limiting', () => {
+  let limited, limitedBase;
+  before(async () => {
+    const cfg = loadConfig({}, {
+      masterKey: 'b'.repeat(64), dbPath: ':memory:', minPassword: 8,
+      registerPerMinute: 2, loginPerMinute: 2,
+    });
+    limited = createApp(openDb(':memory:'), cfg, new NoneAdapter());
+    await new Promise((resolve) => limited.listen(0, '127.0.0.1', resolve));
+    limitedBase = `http://127.0.0.1:${limited.address().port}`;
+  });
+  after(() => new Promise((resolve) => limited.close(resolve)));
+
+  test('registration stops after the configured limit', async () => {
+    const c = makeClient(limitedBase);
+    const statuses = [];
+    for (let i = 1; i <= 3; i++) {
+      const r = await c.post('/auth/register', {
+        email: `rl${i}@example.com`, phone: `96394400000${i}`, password: 'password123',
+      });
+      statuses.push(r.status);
+    }
+    assert.deepEqual(statuses, [200, 200, 429]);
+  });
+
+  test('failed logins stop after the configured limit', async () => {
+    const c = makeClient(limitedBase);
+    const statuses = [];
+    for (let i = 0; i < 3; i++) {
+      const r = await c.post('/auth/login', { email: 'nobody@example.com', password: 'x', client_id: 'c', device_name: 'd' });
+      statuses.push(r.status);
+    }
+    assert.deepEqual(statuses, [401, 401, 429]);
   });
 });
