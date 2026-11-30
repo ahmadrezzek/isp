@@ -27,14 +27,13 @@ export function loadConfig(env = process.env, overrides = {}) {
     wgServerAddress: env.WG_SERVER_ADDRESS || '10.99.0.1',
     // How peers are added on the MikroTik in front of the server: "none" (development) or "routeros".
     wgAdapter: env.WG_ADAPTER || 'none',
-    wgRouterosUrl: env.WG_ROUTEROS_URL || 'https://192.168.50.1',
+    wgRouterosUrl: env.WG_ROUTEROS_URL || 'https://192.168.10.1:8443',
     wgRouterosUser: env.WG_ROUTEROS_USER || '',
     wgRouterosPassword: env.WG_ROUTEROS_PASSWORD || '',
     wgRouterosFingerprint: env.WG_ROUTEROS_FINGERPRINT || '',
     wgInterface: env.WG_INTERFACE || 'wg-isp',
     onlineSeconds: num(env.ONLINE_SECONDS, 180),
     // Per-IP rate limits (attempts per minute).
-    registerPerMinute: num(env.REGISTER_PER_MINUTE, 5),
     loginPerMinute: num(env.LOGIN_PER_MINUTE, 10),
     ...overrides,
   };

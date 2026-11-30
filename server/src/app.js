@@ -100,7 +100,6 @@ function wgClientConfig(router, cfg) {
 export function createApp(db, cfg, wgAdapter) {
   // Rate limiters are per app instance, so each server (and each test server) keeps its own counts.
   const loginLimiter = new Limiter(cfg.loginPerMinute, 60_000);
-  const registerLimiter = new Limiter(cfg.registerPerMinute, 60_000);
 
   async function handle(req, res) {
     const ip = req.socket.remoteAddress ?? 'unknown';
@@ -113,36 +112,37 @@ export function createApp(db, cfg, wgAdapter) {
         return ok(res, { status: 'ok', ts: nowIso() });
       }
 
-      // ---- register ----------------------------------------------------------------
-      if (method === 'POST' && parts[0] === 'auth' && parts[1] === 'register') {
-        if (registerLimiter.blocked(ip)) return err(res, 429, 'too many registrations');
+      // ---- admin: create a client account (the owner of the app creates accounts) -----
+      if (method === 'POST' && parts[0] === 'admin' && parts[1] === 'accounts' && parts.length === 2) {
+        const key = (req.headers['x-admin-key'] ?? '').trim();
+        if (!cfg.adminKey || key !== cfg.adminKey) return err(res, 403, 'forbidden');
         const body = await readBody(req);
         const email = normalizeEmail(body.email);
         const phone = normalizePhone(body.phone);
-        const name = cleanName(body.name ?? '', 60);
+        const fullName = cleanName(body.full_name ?? '', 80);
+        const networkName = cleanName(body.network_name ?? '', 80);
         const pass = String(body.password ?? '');
+        const trialDays = Number.isInteger(body.trial_days) && body.trial_days >= 0 ? body.trial_days : cfg.trialDays;
         if (!email) return err(res, 400, 'invalid email');
         if (!phone) return err(res, 400, 'invalid phone (include country code, no leading zero)');
+        if (!fullName) return err(res, 400, 'full_name is required');
+        if (!networkName) return err(res, 400, 'network_name is required');
         if (pass.length < cfg.minPassword) return err(res, 400, `password must be at least ${cfg.minPassword} characters`);
         const existing = db.prepare('SELECT id FROM accounts WHERE email = ? OR phone = ?').get(email, phone);
-        if (existing) { registerLimiter.hit(ip); return err(res, 409, 'email or phone already registered'); }
-        registerLimiter.hit(ip);
-        const hash = hashPassword(pass);
+        if (existing) return err(res, 409, 'email or phone already registered');
         const now = nowIso();
-        const expiresAt = new Date(Date.now() + cfg.trialDays * 86400_000).toISOString();
-        const insert = db.prepare(`
-          INSERT INTO accounts (email, phone, password_hash, created_at) VALUES (?, ?, ?, ?)
-        `);
-        const lic = db.prepare(`
-          INSERT INTO licenses (account_id, plan, status, max_routers, max_subscribers, starts_at, expires_at)
-          VALUES (?, 'trial', 'active', ?, 50, ?, ?)
-        `);
-        // name goes in the accounts table only if the column exists (future migration), ignored for now.
-        const result = insert.run(email, phone, hash, now);
-        const accountId = result.lastInsertRowid;
-        lic.run(accountId, cfg.trialMaxRouters, now, expiresAt);
-        db.prepare('INSERT INTO audit (at, account_id, actor, action) VALUES (?, ?, ?, ?)').run(now, accountId, email, 'register');
-        return ok(res, { message: 'account created', trial_expires_at: expiresAt });
+        const expiresAt = new Date(Date.now() + trialDays * 86400_000).toISOString();
+        const result = db.prepare(
+          'INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        ).run(email, phone, hashPassword(pass), fullName, networkName, now);
+        const accountId = Number(result.lastInsertRowid);
+        db.prepare(
+          `INSERT INTO licenses (account_id, plan, status, max_routers, max_subscribers, starts_at, expires_at)
+           VALUES (?, 'trial', 'active', ?, 50, ?, ?)`,
+        ).run(accountId, cfg.trialMaxRouters, now, expiresAt);
+        db.prepare('INSERT INTO audit (at, account_id, actor, action, detail) VALUES (?, ?, ?, ?, ?)')
+          .run(now, accountId, 'owner', 'account.create', networkName);
+        return ok(res, { id: accountId, message: 'account created', trial_expires_at: expiresAt });
       }
 
       // ---- login -------------------------------------------------------------------

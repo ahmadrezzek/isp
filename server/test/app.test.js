@@ -31,18 +31,22 @@ function makeClient(base) {
 // ---- shared server setup -----------------------------------------------------------
 
 let server, client, base;
+const ADMIN_KEY = 'admin-key-for-testing-at-least-24-chars';
+
+// Accounts are created by the app owner through the admin endpoint.
+function adminPost(body) {
+  return client.post('/admin/accounts', { full_name: 'Test Client', network_name: 'Test Net', ...body }, { 'x-admin-key': ADMIN_KEY });
+}
 
 before(async () => {
   const cfg = loadConfig({}, {
     masterKey: 'a'.repeat(64),
-    adminKey: 'admin-key-for-testing-at-least-24-chars',
+    adminKey: ADMIN_KEY,
     dbPath: ':memory:',
     maxDevices: 3,
     trialDays: 14,
     trialMaxRouters: 1,
     minPassword: 8,
-    // The suite registers about nine accounts from one IP, so the production limit would block it.
-    registerPerMinute: 1000,
     loginPerMinute: 1000,
   });
   const db = openDb(':memory:');
@@ -68,8 +72,22 @@ describe('health', () => {
 // ---- registration ------------------------------------------------------------------
 
 describe('register', () => {
-  test('valid registration returns 200', async () => {
+  test('public self-registration is no longer available', async () => {
     const r = await client.post('/auth/register', {
+      email: 'open@example.com', phone: '963933000009', password: 'password123',
+    });
+    assert.equal(r.status, 404);
+  });
+
+  test('admin creation without the admin key is refused', async () => {
+    const r = await client.post('/admin/accounts', {
+      email: 'x@example.com', phone: '963933000008', password: 'password123', full_name: 'X', network_name: 'X',
+    });
+    assert.equal(r.status, 403);
+  });
+
+  test('valid registration returns 200', async () => {
+    const r = await adminPost({
       email: 'test@example.com', phone: '963933000001', password: 'password123',
     });
     assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -77,28 +95,28 @@ describe('register', () => {
   });
 
   test('duplicate email is rejected with 409', async () => {
-    const r = await client.post('/auth/register', {
+    const r = await adminPost({
       email: 'test@example.com', phone: '963933000002', password: 'password123',
     });
     assert.equal(r.status, 409);
   });
 
   test('invalid email is rejected with 400', async () => {
-    const r = await client.post('/auth/register', {
+    const r = await adminPost({
       email: 'not-an-email', phone: '963933000003', password: 'password123',
     });
     assert.equal(r.status, 400);
   });
 
   test('short password is rejected', async () => {
-    const r = await client.post('/auth/register', {
+    const r = await adminPost({
       email: 'short@example.com', phone: '963933000004', password: 'short',
     });
     assert.equal(r.status, 400);
   });
 
   test('invalid phone (starts with 0) is rejected', async () => {
-    const r = await client.post('/auth/register', {
+    const r = await adminPost({
       email: 'phone@example.com', phone: '0933000005', password: 'password123',
     });
     assert.equal(r.status, 400);
@@ -109,7 +127,7 @@ describe('register', () => {
 
 describe('login', () => {
   before(async () => {
-    await client.post('/auth/register', {
+    await adminPost({
       email: 'login@example.com', phone: '963933100001', password: 'correctpass',
     });
   });
@@ -142,7 +160,7 @@ describe('login', () => {
 describe('account', () => {
   let tok;
   before(async () => {
-    await client.post('/auth/register', {
+    await adminPost({
       email: 'acct@example.com', phone: '963933200001', password: 'password123',
     });
     const r = await client.post('/auth/login', {
@@ -170,7 +188,7 @@ describe('account', () => {
 describe('routers', () => {
   let tok, routerId;
   before(async () => {
-    await client.post('/auth/register', {
+    await adminPost({
       email: 'rt@example.com', phone: '963933300001', password: 'password123',
     });
     const lr = await client.post('/auth/login', {
@@ -237,7 +255,7 @@ describe('routers', () => {
 describe('device revocation', () => {
   let tok;
   before(async () => {
-    await client.post('/auth/register', {
+    await adminPost({
       email: 'rev@example.com', phone: '963933400001', password: 'password123',
     });
     const r = await client.post('/auth/login', {
@@ -276,25 +294,13 @@ describe('rate limiting', () => {
   before(async () => {
     const cfg = loadConfig({}, {
       masterKey: 'b'.repeat(64), dbPath: ':memory:', minPassword: 8,
-      registerPerMinute: 2, loginPerMinute: 2,
+      loginPerMinute: 2,
     });
     limited = createApp(openDb(':memory:'), cfg, new NoneAdapter());
     await new Promise((resolve) => limited.listen(0, '127.0.0.1', resolve));
     limitedBase = `http://127.0.0.1:${limited.address().port}`;
   });
   after(() => new Promise((resolve) => limited.close(resolve)));
-
-  test('registration stops after the configured limit', async () => {
-    const c = makeClient(limitedBase);
-    const statuses = [];
-    for (let i = 1; i <= 3; i++) {
-      const r = await c.post('/auth/register', {
-        email: `rl${i}@example.com`, phone: `96394400000${i}`, password: 'password123',
-      });
-      statuses.push(r.status);
-    }
-    assert.deepEqual(statuses, [200, 200, 429]);
-  });
 
   test('failed logins stop after the configured limit', async () => {
     const c = makeClient(limitedBase);
