@@ -73,9 +73,9 @@ function authenticate(req, db) {
 // ---- tunnel IP allocation ----------------------------------------------------------
 
 function nextTunnelIndex(db) {
-  // Find the smallest positive integer not already in use.
+  // Index 1 (10.99.0.1) is the hub's own address on the CCR, so routers start at 2.
   const used = new Set(db.prepare('SELECT tunnel_index FROM routers').all().map((r) => r.tunnel_index));
-  for (let i = 1; i < 65535; i++) if (!used.has(i)) return i;
+  for (let i = 2; i < 65535; i++) if (!used.has(i)) return i;
   throw new Error('tunnel space exhausted');
 }
 

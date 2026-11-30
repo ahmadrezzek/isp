@@ -184,6 +184,8 @@ describe('routers', () => {
     assert.equal(r.status, 201, JSON.stringify(r.body));
     assert.ok(typeof r.body.id === 'number');
     assert.ok(r.body.tunnel_ip.startsWith('10.99.'));
+    // 10.99.0.1 belongs to the hub on the CCR and must never be given to a router.
+    assert.notEqual(r.body.tunnel_ip, '10.99.0.1');
     routerId = r.body.id;
   });
 
