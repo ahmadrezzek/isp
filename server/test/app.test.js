@@ -49,6 +49,7 @@ before(async () => {
     trialDays: 14,
     trialMaxRouters: 1,
     minPassword: 8,
+    licenceKeyPath: ':memory:',
     loginPerMinute: 1000,
   });
   const db = openDb(':memory:');
