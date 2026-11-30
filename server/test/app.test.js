@@ -9,6 +9,8 @@ import { loadConfig } from '../src/config.js';
 import { openDb } from '../src/db.js';
 import { NoneAdapter } from '../src/wg.js';
 import { createApp } from '../src/app.js';
+import { verifyLicence } from '../src/licence.js';
+import { createPublicKey } from 'node:crypto';
 
 // ---- test client -------------------------------------------------------------------
 
@@ -293,7 +295,7 @@ describe('rate limiting', () => {
   let limited, limitedBase;
   before(async () => {
     const cfg = loadConfig({}, {
-      masterKey: 'b'.repeat(64), dbPath: ':memory:', minPassword: 8,
+      masterKey: 'b'.repeat(64), dbPath: ':memory:', minPassword: 8, licenceKeyPath: ':memory:',
       loginPerMinute: 2,
     });
     limited = createApp(openDb(':memory:'), cfg, new NoneAdapter());
@@ -310,5 +312,68 @@ describe('rate limiting', () => {
       statuses.push(r.status);
     }
     assert.deepEqual(statuses, [401, 401, 429]);
+  });
+});
+
+// ---- licence -----------------------------------------------------------------------
+
+describe('licence', () => {
+  let tok, publicKey, accountId;
+  before(async () => {
+    const created = await adminPost({ email: 'lic@example.com', phone: '963944500001', password: 'password123' });
+    accountId = created.body.id;
+    const lr = await client.post('/auth/login', {
+      email: 'lic@example.com', password: 'password123', client_id: 'lic-dev', device_name: 'Test',
+    });
+    tok = lr.body.token;
+    const pk = await client.get('/licence/public-key');
+    publicKey = createPublicKey(pk.body.public_key);
+  });
+
+  test('a signed-in device gets a licence token the app can verify', async () => {
+    const r = await client.get('/licence/token', client.auth(tok));
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const payload = verifyLicence(r.body.token, publicKey);
+    assert.ok(payload, 'signature must verify');
+    assert.equal(payload.account_id, accountId);
+    assert.equal(payload.plan, 'trial');
+    assert.ok(Date.parse(payload.offline_until) > Date.now());
+  });
+
+  test('a tampered token fails verification', async () => {
+    const r = await client.get('/licence/token', client.auth(tok));
+    const [body, sig] = r.body.token.split('.');
+    const forged = Buffer.from(JSON.stringify({ v: 1, account_id: 999, plan: 'pro' })).toString('base64url');
+    assert.equal(verifyLicence(`${forged}.${sig}`, publicKey), null);
+    assert.equal(verifyLicence(`${body}x.${sig}`, publicKey), null);
+  });
+
+  test('the owner can extend the licence', async () => {
+    const before = await client.get('/licence/token', client.auth(tok));
+    const r = await client.post(`/admin/accounts/${accountId}/extend`, { days: 30 }, { 'x-admin-key': ADMIN_KEY });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.ok(Date.parse(r.body.expires_at) > Date.now() + 29 * 86400_000);
+    const after = verifyLicence((await client.get('/licence/token', client.auth(tok))).body.token, publicKey);
+    assert.ok(Date.parse(after.licence_expires_at) > Date.parse(verifyLicence(before.body.token, publicKey).licence_expires_at));
+  });
+
+  test('extend is refused without the admin key', async () => {
+    const r = await client.post(`/admin/accounts/${accountId}/extend`, { days: 30 });
+    assert.equal(r.status, 403);
+  });
+
+  test('an expired licence gets no token', async () => {
+    const created = await adminPost({ email: 'expired@example.com', phone: '963944500002', password: 'password123', trial_days: 0 });
+    assert.equal(created.status, 200);
+    const lr = await client.post('/auth/login', {
+      email: 'expired@example.com', password: 'password123', client_id: 'exp-dev', device_name: 'Test',
+    });
+    const r = await client.get('/licence/token', client.auth(lr.body.token));
+    assert.equal(r.status, 403);
+  });
+
+  test('a token is refused without a device session', async () => {
+    const r = await client.get('/licence/token');
+    assert.equal(r.status, 401);
   });
 });

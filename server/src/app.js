@@ -19,6 +19,7 @@
  */
 
 import { createServer } from 'node:http';
+import { loadSigningKeys, signLicence, verifyLicence } from './licence.js';
 import { hashPassword, verifyPassword, sha256, token, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, encrypt, decrypt, tunnelIpFor } from './util.js';
 
 // ---- tiny helpers -------------------------------------------------------------------
@@ -98,6 +99,7 @@ function wgClientConfig(router, cfg) {
 // ---- application factory -----------------------------------------------------------
 
 export function createApp(db, cfg, wgAdapter) {
+  const keys = loadSigningKeys(cfg.licenceKeyPath);
   // Rate limiters are per app instance, so each server (and each test server) keeps its own counts.
   const loginLimiter = new Limiter(cfg.loginPerMinute, 60_000);
 
@@ -315,6 +317,53 @@ export function createApp(db, cfg, wgAdapter) {
         }
       }
 
+      // ---- licence: public key for the app -----------------------------------------
+      if (method === 'GET' && parts[0] === 'licence' && parts[1] === 'public-key') {
+        return ok(res, { public_key: keys.publicKey.export({ type: 'spki', format: 'pem' }) });
+      }
+
+      // ---- licence: signed token for the signed-in device --------------------------
+      if (method === 'GET' && parts[0] === 'licence' && parts[1] === 'token') {
+        if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
+        const lic = db.prepare(
+          "SELECT * FROM licenses WHERE account_id = ? AND status = 'active'",
+        ).get(req.account.id);
+        if (!lic) return err(res, 403, 'no active licence');
+        const now = Date.now();
+        const expires = Date.parse(lic.expires_at);
+        if (now >= expires) return err(res, 403, 'licence expired');
+        // The app must come back online before offline_until. The grace period is set by graceDays.
+        const offlineUntil = Math.min(now + cfg.graceDays * 86_400_000, expires);
+        const token = signLicence({
+          v: 1,
+          account_id: req.account.id,
+          plan: lic.plan,
+          max_routers: lic.max_routers,
+          licence_expires_at: lic.expires_at,
+          issued_at: new Date(now).toISOString(),
+          offline_until: new Date(offlineUntil).toISOString(),
+        }, keys.privateKey);
+        return ok(res, { token, offline_until: new Date(offlineUntil).toISOString() });
+      }
+
+      // ---- admin: extend the latest licence of an account --------------------------
+      if (method === 'POST' && parts[0] === 'admin' && parts[1] === 'accounts' && parts[3] === 'extend' && parts.length === 4) {
+        const key = (req.headers['x-admin-key'] ?? '').trim();
+        if (!cfg.adminKey || key !== cfg.adminKey) return err(res, 403, 'forbidden');
+        const accountId = Number(parts[2]);
+        const body = await readBody(req);
+        const days = Number(body.days);
+        if (!Number.isInteger(days) || days <= 0 || days > 3650) return err(res, 400, 'days must be an integer from 1 to 3650');
+        const lic = db.prepare('SELECT * FROM licenses WHERE account_id = ?').get(accountId);
+        if (!lic) return err(res, 404, 'no licence for this account');
+        const base = Math.max(Date.now(), Date.parse(lic.expires_at));
+        const newExpiry = new Date(base + days * 86_400_000).toISOString();
+        db.prepare("UPDATE licenses SET expires_at = ?, status = 'active' WHERE account_id = ?").run(newExpiry, accountId);
+        db.prepare('INSERT INTO audit (at, account_id, actor, action, detail) VALUES (?, ?, ?, ?, ?)')
+          .run(nowIso(), accountId, 'owner', 'licence.extend', String(days));
+        return ok(res, { account_id: accountId, expires_at: newExpiry });
+      }
+
       // ---- admin: list accounts ----------------------------------------------------
       if (method === 'GET' && parts[0] === 'admin' && parts[1] === 'accounts') {
         const key = (req.headers['x-admin-key'] ?? '').trim();
@@ -331,6 +380,7 @@ export function createApp(db, cfg, wgAdapter) {
       return err(res, 404, 'not found');
     } catch (e) {
       if (e.message === 'body too large') return err(res, 413, 'body too large');
+      if (process.env.DEBUG_ERRORS) console.error(e);
       return err(res, 500, 'internal error');
     }
   }

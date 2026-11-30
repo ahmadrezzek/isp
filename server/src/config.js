@@ -33,6 +33,8 @@ export function loadConfig(env = process.env, overrides = {}) {
     wgRouterosFingerprint: env.WG_ROUTEROS_FINGERPRINT || '',
     wgInterface: env.WG_INTERFACE || 'wg-isp',
     onlineSeconds: num(env.ONLINE_SECONDS, 180),
+    // Ed25519 key that signs licence tokens. Created on first start.
+    licenceKeyPath: env.LICENCE_KEY_PATH || './data/licence-signing.pem',
     // Per-IP rate limits (attempts per minute).
     loginPerMinute: num(env.LOGIN_PER_MINUTE, 10),
     ...overrides,
