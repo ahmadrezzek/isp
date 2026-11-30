@@ -23,15 +23,18 @@ CREATE TABLE IF NOT EXISTS devices (
   last_seen TEXT NOT NULL,
   UNIQUE (account_id, client_id)
 );
-CREATE TABLE IF NOT EXISTS licenses (
-  account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+-- One licence per router serial. The licence follows the serial; a router replacement moves it.
+CREATE TABLE IF NOT EXISTS licences (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  serial TEXT NOT NULL UNIQUE,
   plan TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active',
-  max_routers INTEGER NOT NULL,
-  max_subscribers INTEGER NOT NULL,
   starts_at TEXT NOT NULL,
-  expires_at TEXT NOT NULL
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS licences_account ON licences(account_id);
 CREATE TABLE IF NOT EXISTS routers (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -79,5 +82,10 @@ export function openDb(path) {
   const cols = db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name);
   if (!cols.includes('full_name')) db.exec('ALTER TABLE accounts ADD COLUMN full_name TEXT');
   if (!cols.includes('network_name')) db.exec('ALTER TABLE accounts ADD COLUMN network_name TEXT');
+  // The old account-keyed licences table is dropped: the server has no production data yet.
+  db.exec('DROP TABLE IF EXISTS licenses');
+  const rcols = db.prepare('PRAGMA table_info(routers)').all().map((c) => c.name);
+  if (!rcols.includes('serial')) db.exec('ALTER TABLE routers ADD COLUMN serial TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS routers_serial ON routers(serial)');
   return db;
 }
