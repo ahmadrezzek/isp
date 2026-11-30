@@ -264,7 +264,7 @@ export function createApp(db, cfg, wgAdapter) {
       }
 
       // ---- account info ------------------------------------------------------------
-      if (method === 'GET' && parts[0] === 'account') {
+      if (method === 'GET' && parts[0] === 'account' && parts.length === 1) {
         if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
         const licences = db.prepare('SELECT id, serial, plan, status, expires_at FROM licences WHERE account_id = ?').all(req.account.id);
         const devices = db.prepare('SELECT client_id, name, last_seen FROM devices WHERE account_id = ?').all(req.account.id);
@@ -277,6 +277,15 @@ export function createApp(db, cfg, wgAdapter) {
           licences,
           devices,
         });
+      }
+
+      // ---- client activity: everything done on this account, including the owner's maintenance ----
+      if (method === 'GET' && parts[0] === 'account' && parts[1] === 'activity') {
+        if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
+        const rows = db.prepare(
+          'SELECT at, actor, action, detail FROM audit WHERE account_id = ? ORDER BY id DESC LIMIT 200',
+        ).all(req.account.id);
+        return ok(res, rows);
       }
 
       // ---- licence: public key for the app -----------------------------------------

@@ -77,8 +77,9 @@ export function createOwnerRoutes(db, cfg) {
     return row;
   }
 
-  function audit(actor, action, detail) {
-    db.prepare('INSERT INTO audit (at, account_id, actor, action, detail) VALUES (?, ?, ?, ?, ?)').run(nowIso(), null, actor, action, detail ?? null);
+  // accountId ties the entry to a client, so the client can see what the owner did on its account.
+  function audit(accountId, actor, action, detail) {
+    db.prepare('INSERT INTO audit (at, account_id, actor, action, detail) VALUES (?, ?, ?, ?, ?)').run(nowIso(), accountId ?? null, actor, action, detail ?? null);
   }
 
   function accountIdOf(parts, i) { return Number(parts[i]); }
@@ -116,7 +117,7 @@ export function createOwnerRoutes(db, cfg) {
       const raw = randomBytes(32).toString('base64url');
       const expires = new Date(Date.now() + SESSION_HOURS * 3600_000).toISOString();
       db.prepare('INSERT INTO owner_sessions (owner_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?)').run(owner.id, sha256(raw), nowIso(), expires);
-      audit(`owner:${owner.email}`, 'owner.login', ip);
+      audit(null, `owner:${owner.email}`, 'owner.login', ip);
       send(res, 200, { email: owner.email, expires_at: expires }, {
         'Set-Cookie': `${COOKIE}=${raw}; Path=/owner; HttpOnly; SameSite=Strict; Max-Age=${SESSION_HOURS * 3600}${secure}`,
       });
@@ -130,7 +131,7 @@ export function createOwnerRoutes(db, cfg) {
 
     if (method === 'POST' && parts[2] === 'logout') {
       db.prepare('DELETE FROM owner_sessions WHERE token_hash = ?').run(sha256(cookieValue(req, COOKIE)));
-      audit(actor, 'owner.logout', null);
+      audit(null, actor, 'owner.logout', null);
       send(res, 200, { message: 'signed out' }, { 'Set-Cookie': `${COOKIE}=; Path=/owner; HttpOnly; SameSite=Strict; Max-Age=0${secure}` });
       return true;
     }
@@ -172,7 +173,7 @@ export function createOwnerRoutes(db, cfg) {
       if (db.prepare('SELECT id FROM accounts WHERE email = ? OR phone = ?').get(email, phone)) return fail(res, 409, 'email or phone already registered'), true;
       const id = Number(db.prepare('INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at) VALUES (?, ?, ?, ?, ?, ?)')
         .run(email, phone, hashPassword(pass), fullName, networkName, nowIso()).lastInsertRowid);
-      audit(actor, 'account.create', `${id} ${networkName}`);
+      audit(id, actor, 'account.create', networkName);
       send(res, 200, { id });
       return true;
     }
@@ -190,7 +191,7 @@ export function createOwnerRoutes(db, cfg) {
       const expires = new Date(Date.now() + days * 86_400_000).toISOString();
       const id = Number(db.prepare("INSERT INTO licences (account_id, serial, plan, status, starts_at, expires_at, created_at) VALUES (?, ?, 'trial', 'active', ?, ?, ?)")
         .run(accountId, serial, now, expires, now).lastInsertRowid);
-      audit(actor, 'licence.create', serial);
+      audit(accountId, actor, 'licence.create', serial);
       send(res, 200, { id, serial, expires_at: expires });
       return true;
     }
@@ -204,7 +205,7 @@ export function createOwnerRoutes(db, cfg) {
       const base = Math.max(Date.now(), Date.parse(lic.expires_at));
       const expires = new Date(base + days * 86_400_000).toISOString();
       db.prepare("UPDATE licences SET expires_at = ?, status = 'active' WHERE id = ?").run(expires, lic.id);
-      audit(actor, 'licence.extend', `${lic.serial} +${days}`);
+      audit(lic.account_id, actor, 'licence.extend', `${lic.serial} +${days}`);
       send(res, 200, { id: lic.id, expires_at: expires });
       return true;
     }
@@ -218,7 +219,7 @@ export function createOwnerRoutes(db, cfg) {
       if (!r.changes) return fail(res, 404, 'account not found'), true;
       // Sign the client out everywhere after a password reset.
       db.prepare('DELETE FROM devices WHERE account_id = ?').run(accountId);
-      audit(actor, 'account.password_reset', String(accountId));
+      audit(accountId, actor, 'account.password_reset', 'password reset by owner');
       send(res, 200, { message: 'password changed; the client is signed out on all devices' });
       return true;
     }
@@ -229,8 +230,24 @@ export function createOwnerRoutes(db, cfg) {
       const disabled = body.disabled ? 1 : 0;
       const r = db.prepare('UPDATE accounts SET disabled = ? WHERE id = ?').run(disabled, accountId);
       if (!r.changes) return fail(res, 404, 'account not found'), true;
-      audit(actor, disabled ? 'account.disable' : 'account.enable', String(accountId));
+      audit(accountId, actor, disabled ? 'account.disable' : 'account.enable', null);
       send(res, 200, { id: accountId, disabled: !!disabled });
+      return true;
+    }
+
+    if (method === 'GET' && parts[2] === 'routers' && parts.length === 3) {
+      const rows = db.prepare(`
+        SELECT r.id, r.name, r.serial, r.tunnel_ip, r.enrolled_at, r.last_seen, r.latency_ms,
+               a.id AS account_id, a.email, a.network_name
+        FROM routers r JOIN accounts a ON a.id = r.account_id
+        ORDER BY r.id DESC LIMIT 300
+      `).all();
+      const limit = cfg.onlineSeconds * 1000;
+      const now = Date.now();
+      send(res, 200, rows.map((r) => ({
+        ...r,
+        online: !!r.last_seen && now - Date.parse(r.last_seen) < limit,
+      })));
       return true;
     }
 

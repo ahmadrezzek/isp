@@ -56,6 +56,7 @@
     </div>
     <nav>
       <button class="ghost" data-tab="accounts" aria-current="page">الحسابات</button>
+      <button class="ghost" data-tab="routers">الراوترات</button>
       <button class="ghost" data-tab="audit">سجل التدقيق</button>
     </nav>
     <div id="msg" role="status"></div>
@@ -79,6 +80,15 @@
         </form>
       </div>
       <div id="accounts"></div>
+    </section>
+
+    <section id="tab-routers" class="hidden">
+      <div class="card table-wrap">
+        <table>
+          <thead><tr><th>الحالة</th><th>السيريال</th><th>الشبكة</th><th>النفق</th><th>آخر اتصال (UTC)</th><th>زمن الاستجابة</th></tr></thead>
+          <tbody id="routerRows"></tbody>
+        </table>
+      </div>
     </section>
 
     <section id="tab-audit" class="hidden">

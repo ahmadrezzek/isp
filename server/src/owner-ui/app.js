@@ -72,7 +72,9 @@
     const tab = b.dataset.tab;
     $('#tab-accounts').classList.toggle('hidden', tab !== 'accounts');
     $('#tab-audit').classList.toggle('hidden', tab !== 'audit');
+    $('#tab-routers').classList.toggle('hidden', tab !== 'routers');
     if (tab === 'audit') loadAudit();
+    if (tab === 'routers') loadRouters();
     if (tab === 'accounts') loadAccounts();
   }));
 
@@ -196,6 +198,22 @@
         el('td', { text: r.actor }),
         el('td', { text: r.action }),
         el('td', { text: r.detail ?? '' }),
+      )));
+    } catch (err) { say(err.message, true); }
+  }
+
+  // ---- routers ----------------------------------------------------------------------
+  async function loadRouters() {
+    try {
+      const rows = await api('GET', '/routers');
+      const body = $('#routerRows');
+      body.replaceChildren(...rows.map((r) => el('tr', {},
+        el('td', {}, el('span', { class: r.online ? 'ok' : 'bad', text: r.online ? 'متصل' : 'غير متصل' })),
+        el('td', {}, el('code', { text: r.serial ?? '—' })),
+        el('td', {}, el('div', { text: r.network_name }), el('div', { class: 'muted', text: r.email })),
+        el('td', {}, el('code', { text: r.tunnel_ip })),
+        el('td', { text: r.last_seen ? new Date(r.last_seen).toLocaleString('ar') : 'لم يتصل بعد' }),
+        el('td', { text: r.latency_ms != null ? `${r.latency_ms} ms` : '—' }),
       )));
     } catch (err) { say(err.message, true); }
   }

@@ -176,3 +176,67 @@ describe('owner actions', () => {
     assert.equal(after.status, 401);
   });
 });
+
+describe('routers and client activity', () => {
+  let ownerCookie, clientToken, otherAccountId, clientAccountId;
+
+  test('owner signs in again and creates a client with a licence and a router', async () => {
+    const r = await call('POST', '/owner/api/login', { email: OWNER_EMAIL, password: OWNER_PASS, code: totpAt(secret, Date.now()) });
+    assert.equal(r.status, 200);
+    ownerCookie = r.headers.get('set-cookie').split(';')[0];
+
+    const a = await call('POST', '/owner/api/accounts', {
+      full_name: 'Client Two', email: 'client2@example.com', phone: '963933700002',
+      network_name: 'Net Two', password: 'client-pass-2',
+    }, { Cookie: ownerCookie });
+    clientAccountId = a.body.id;
+
+    const other = await call('POST', '/owner/api/accounts', {
+      full_name: 'Other', email: 'other@example.com', phone: '963933700003',
+      network_name: 'Net Three', password: 'other-pass-3',
+    }, { Cookie: ownerCookie });
+    otherAccountId = other.body.id;
+
+    await call('POST', `/owner/api/accounts/${clientAccountId}/licences`, { serial: 'ROUTERTWO1', days: 30 }, { Cookie: ownerCookie });
+
+    const login = await call('POST', '/auth/login', { email: 'client2@example.com', password: 'client-pass-2', client_id: 'c2', device_name: 'phone' });
+    clientToken = login.body.token;
+    const add = await call('POST', '/routers', { serial: 'ROUTERTWO1', name: 'Tower' }, { Authorization: `Bearer ${clientToken}` });
+    assert.equal(add.status, 201, add.text);
+  });
+
+  test('the owner sees the router, marked offline because it has never reported', async () => {
+    const r = await call('GET', '/owner/api/routers', undefined, { Cookie: ownerCookie });
+    assert.equal(r.status, 200);
+    const row = r.body.find((x) => x.serial === 'ROUTERTWO1');
+    assert.ok(row, 'router listed');
+    assert.equal(row.online, false);
+    assert.equal(row.email, 'client2@example.com');
+  });
+
+  test('a router that reported recently is marked online', async () => {
+    const enroll = await call('POST', `/routers/${(await call('GET', '/routers', undefined, { Authorization: `Bearer ${clientToken}` })).body[0].id}/enroll`, {}, { Authorization: `Bearer ${clientToken}` });
+    const rid = enroll.body.tunnel_ip && (await call('GET', '/routers', undefined, { Authorization: `Bearer ${clientToken}` })).body[0].id;
+    const ping = await call('POST', `/routers/${rid}/ping`, { public_key: 'BBBB'.repeat(11), latency_ms: 9 }, { Authorization: `Bearer ${enroll.body.enroll_token}` });
+    assert.equal(ping.status, 200, ping.text);
+    const r = await call('GET', '/owner/api/routers', undefined, { Cookie: ownerCookie });
+    assert.equal(r.body.find((x) => x.serial === 'ROUTERTWO1').online, true);
+  });
+
+  test('the client sees owner actions on its own account, not other accounts', async () => {
+    const r = await call('GET', '/account/activity', undefined, { Authorization: `Bearer ${clientToken}` });
+    assert.equal(r.status, 200);
+    const actions = r.body.map((x) => x.action);
+    assert.ok(actions.includes('account.create'), 'client sees its creation');
+    assert.ok(actions.includes('licence.create'), 'client sees the licence added by the owner');
+    assert.ok(r.body.every((x) => !String(x.detail).includes('Net Three')), 'no other account leaks');
+    const owners = r.body.filter((x) => String(x.actor).startsWith('owner:'));
+    assert.ok(owners.length >= 2, 'owner actions are visible to the client');
+  });
+
+  test('account info still works at its own path', async () => {
+    const r = await call('GET', '/account', undefined, { Authorization: `Bearer ${clientToken}` });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.email, 'client2@example.com');
+  });
+});
