@@ -61,4 +61,25 @@ object ServerApi {
     fun logout(token: String) {
         call("DELETE", "/auth/device", token = token)
     }
+
+    /** Adds a router by serial. The serial must have a licence of this account. Returns the router id. */
+    fun addRouter(token: String, serial: String, name: String): Int =
+        call("POST", "/routers", JSONObject().put("serial", serial).put("name", name), token = token).getInt("id")
+
+    /** Enrollment script for one router. Paste it into the router's terminal. Valid for a limited time. */
+    fun routerScript(token: String, routerId: Int): String {
+        val req = Request.Builder().url(BuildConfig.SERVER_URL + "/routers/$routerId/script")
+            .header("Authorization", "Bearer $token").get().build()
+        val res = try { http.newCall(req).execute() } catch (e: IOException) {
+            throw ServerException("could not reach the server")
+        }
+        val text = try { res.use { it.body?.string().orEmpty() } } catch (e: IOException) {
+            throw ServerException("could not reach the server")
+        }
+        if (!res.isSuccessful) {
+            val msg = try { JSONObject(text).optString("error", "HTTP ${res.code}") } catch (_: Exception) { "HTTP ${res.code}" }
+            throw ServerException(msg, res.code)
+        }
+        return text
+    }
 }

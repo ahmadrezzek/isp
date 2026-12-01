@@ -68,6 +68,7 @@ sealed interface Screen {
     data object RouterSettings : Screen
     data object Activity : Screen
     data object ApiGuide : Screen
+    data object AddRouter : Screen
 }
 
 @Composable
@@ -167,7 +168,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                 Screen.DishTools -> Screen.Network
                 is Screen.Detail -> Screen.List
                 Screen.Hotspot, Screen.Sales -> backTo.value
-                Screen.Speeds, Screen.RouterSettings, Screen.Activity, Screen.ApiGuide -> Screen.Settings
+                Screen.Speeds, Screen.RouterSettings, Screen.Activity, Screen.ApiGuide, Screen.AddRouter -> Screen.Settings
                 else -> Screen.Home
             }
         )
@@ -244,7 +245,8 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                     onHotspot = { backTo.value = Screen.Settings; go(Screen.Hotspot) },
                     onSales = { backTo.value = Screen.Settings; go(Screen.Sales) },
                     onActivity = { go(Screen.Activity) },
-                    onApiGuide = { go(Screen.ApiGuide) }
+                    onApiGuide = { go(Screen.ApiGuide) },
+                    onAddRouter = { go(Screen.AddRouter) }
                 )
                 is Screen.Detail -> DetailScreen(
                     vm, s.id,
@@ -278,6 +280,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                 )
                 Screen.Activity -> ActivityScreen(vm, onBack = { go(Screen.Settings) })
                 Screen.ApiGuide -> ApiGuideScreen(onBack = { go(Screen.Settings) })
+                Screen.AddRouter -> AddRouterScreen(onDone = { go(Screen.Settings) })
             }
           }
         }

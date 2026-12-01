@@ -1086,6 +1086,18 @@ object ArabicStrings {
         "password must be at least 8 characters" to "كلمة المرور يجب أن تكون 8 أحرف على الأقل",
         "email or phone already registered" to "البريد أو الهاتف مسجّل مسبقاً",
         "too many login attempts" to "محاولات كثيرة، حاول لاحقاً",
-        "too many attempts" to "محاولات كثيرة، حاول لاحقاً"
+        "too many attempts" to "محاولات كثيرة، حاول لاحقاً",
+        // add router by serial
+        "Add router" to "إضافة راوتر",
+        "Add router by serial" to "إضافة راوتر بالسيريال",
+        "Register a licensed router and get its setup script" to "سجّل راوتراً مرخّصاً واحصل على سكربت إعداده",
+        "Enter the serial number of the router. It must be licensed to your account." to "أدخل الرقم التسلسلي للراوتر. يجب أن يكون مرخّصاً لحسابك.",
+        "Router name" to "اسم الراوتر",
+        "Router serial" to "السيريال",
+        "Enter the router serial" to "أدخل سيريال الراوتر",
+        "Sign in again" to "سجّل الدخول من جديد",
+        "Router added. Now set it up:" to "تمت إضافة الراوتر. الآن جهّزه:",
+        "1. Open the router in Winbox and go to New Terminal.\n2. Copy the script below and paste it into the terminal, then press Enter.\n3. Wait for the message \"enrolled\". The router then sends its status every minute." to "1. افتح الراوتر في Winbox ثم اختر New Terminal.\n2. انسخ السكربت أدناه والصقه في الطرفية ثم اضغط Enter.\n3. انتظر رسالة \"enrolled\". بعدها يرسل الراوتر حالته كل دقيقة.",
+        "Copy script" to "نسخ السكربت"
     )
 }
