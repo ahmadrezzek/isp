@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import com.ispmanager.app.ui.AccountGate
 import com.ispmanager.app.ui.AppRoot
 import java.io.File
 
@@ -65,7 +66,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         setContent {
             var shown by remember { mutableStateOf(previous) }
-            AppRoot()
+            AccountGate { AppRoot() }
             shown?.let { text ->
                 AlertDialog(
                     onDismissRequest = { crashFile.delete(); shown = null },

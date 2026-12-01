@@ -1,0 +1,61 @@
+package com.ispmanager.app.data
+
+import com.ispmanager.app.BuildConfig
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/** code 0 means the server could not be reached (no network). */
+class ServerException(message: String, val code: Int = 0) : Exception(message)
+
+/** Calls to the ARAM-TEK licensing server. Blocking: run on Dispatchers.IO. */
+object ServerApi {
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    private fun call(method: String, path: String, body: JSONObject? = null, token: String? = null): JSONObject {
+        val req = Request.Builder().url(BuildConfig.SERVER_URL + path)
+        if (token != null) req.header("Authorization", "Bearer $token")
+        if (method == "GET") req.get()
+        else req.method(method, (body ?: JSONObject()).toString().toRequestBody(jsonType))
+        try {
+            http.newCall(req.build()).execute().use { res ->
+                val text = res.body?.string().orEmpty()
+                val data = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+                if (!res.isSuccessful) throw ServerException(data.optString("error", "HTTP ${res.code}"), res.code)
+                return data
+            }
+        } catch (e: IOException) {
+            throw ServerException("could not reach the server")
+        }
+    }
+
+    fun publicKey(): String = call("GET", "/licence/public-key").getString("public_key")
+
+    /** Returns the session token. Throws ServerException (403 "account pending activation" while waiting). */
+    fun login(email: String, password: String, clientId: String, deviceName: String): String =
+        call("POST", "/auth/login", JSONObject()
+            .put("email", email).put("password", password)
+            .put("client_id", clientId).put("device_name", deviceName)).getString("token")
+
+    fun signup(email: String, phone: String, fullName: String, networkName: String, password: String) {
+        call("POST", "/auth/signup", JSONObject()
+            .put("email", email).put("phone", phone).put("full_name", fullName)
+            .put("network_name", networkName).put("password", password))
+    }
+
+    /** One signed licence token per active licence of the account. */
+    fun licenceTokens(token: String): JSONArray = call("GET", "/licence/tokens", token = token).getJSONArray("licences")
+
+    fun logout(token: String) {
+        call("DELETE", "/auth/device", token = token)
+    }
+}

@@ -14,6 +14,8 @@ android {
         targetSdk = 35
         versionCode = 2
         versionName = "1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        buildConfigField("String", "SERVER_URL", "\"https://aramtek.tech\"")
+        buildConfigField("String", "OWNER_WHATSAPP", "\"963998163193\"")
     }
 
     buildTypes {
@@ -30,6 +32,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -48,4 +51,5 @@ dependencies {
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("com.github.mwiede:jsch:0.2.20")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 }
