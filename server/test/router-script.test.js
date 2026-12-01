@@ -37,7 +37,7 @@ describe('script generation', () => {
     assert.match(s, /:local rid 7/);
     assert.match(s, /:local enrollToken "abc_DEF-123"/);
     assert.match(s, new RegExp(`public-key="${SERVER_KEY.replace(/[+/=]/g, '\\$&')}"`));
-    assert.match(s, /allowed-address=10\.99\.0\.1\/32/);
+    assert.match(s, /allowed-address=10\.99\.0\.0\/16/);
     assert.match(s, /address=10\.99\.0\.9\/32/);
     assert.match(s, /check-certificate=yes/);
     assert.match(s, /heartbeat/);

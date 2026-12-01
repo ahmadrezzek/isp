@@ -50,6 +50,10 @@ function heartbeatSource(baseUrl, routerId) {
   ].join('\n');
 }
 
+// Whole tunnel network. The router accepts packets from the hub and from phones that reach it through the hub.
+// Must match the hub's WireGuard network (10.99.0.0/16).
+const TUNNEL_NET = '10.99.0.0/16';
+
 export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endpoint, endpointPort, serverTunnelIp, tunnelIp, baseUrl }) {
   const base = safeUrl(baseUrl);
   const rid = safeNumber(routerId);
@@ -75,7 +79,7 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
     ':if ([:len [find name="wg-isp"]] = 0) do={add name="wg-isp" listen-port=13231 comment="ARAM-TEK"}',
     ':local pub [/interface wireguard get [find name="wg-isp"] public-key]',
     '/interface wireguard peers',
-    `:if ([:len [find comment="aramtek-server"]] = 0) do={add interface="wg-isp" public-key="${serverKey}" endpoint-address=${ep} endpoint-port=${port} allowed-address=${hubTunnel}/32 persistent-keepalive=25s comment="aramtek-server"}`,
+    `:if ([:len [find comment="aramtek-server"]] = 0) do={add interface="wg-isp" public-key="${serverKey}" endpoint-address=${ep} endpoint-port=${port} allowed-address=${TUNNEL_NET} persistent-keepalive=25s comment="aramtek-server"}`,
     '/ip address',
     `:if ([:len [find interface="wg-isp"]] = 0) do={add address=${ownTunnel}/32 interface="wg-isp" comment="aramtek"}`,
     ':local res [/tool fetch url=($base . "/routers/" . $rid . "/ping") http-method=post http-header-field=("Authorization: Bearer " . $enrollToken . ",Content-Type: application/json") http-data=("{\\"public_key\\":\\"" . $pub . "\\"}") output=user as-value check-certificate=yes]',
