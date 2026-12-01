@@ -36,11 +36,9 @@ object ServerApi {
         } catch (e: IOException) {
             throw ServerException("could not reach the server")
         }
-        res.use {
-            val data = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
-            if (!it.isSuccessful) throw ServerException(data.optString("error", "HTTP ${it.code}"), it.code)
-            return data
-        }
+        val data = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+        if (!res.isSuccessful) throw ServerException(data.optString("error", "HTTP ${res.code}"), res.code)
+        return data
     }
 
     fun publicKey(): String = call("GET", "/licence/public-key").getString("public_key")
