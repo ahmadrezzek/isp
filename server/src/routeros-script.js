@@ -46,7 +46,9 @@ function heartbeatSource(baseUrl, routerId) {
     ':local c [/system resource get cpu-load]',
     ':local f [/system resource get free-memory]',
     ':local t [/system resource get total-memory]',
-    `/tool fetch url="${baseUrl}/routers/${routerId}/heartbeat" http-method=post http-header-field=("Authorization: Bearer " . $RTOKEN . ",Content-Type: application/json") http-data=("{\\"cpu\\":" . $c . ",\\"mem_free\\":" . $f . ",\\"mem_total\\":" . $t . "}") output=none check-certificate=yes`,
+    // $RTOKEN is replaced by the literal "<token>" (quoted) once the real token is known, so the
+    // stored scheduler script holds a real string literal, not a bare word RouterOS would try to parse.
+    `/tool fetch url="${baseUrl}/routers/${routerId}/heartbeat" http-method=post http-header-field=("Authorization: Bearer " . "$RTOKEN" . ",Content-Type: application/json") http-data=("{\\"cpu\\":" . $c . ",\\"mem_free\\":" . $f . ",\\"mem_total\\":" . $t . "}") output=none check-certificate=yes`,
   ].join('\n');
 }
 

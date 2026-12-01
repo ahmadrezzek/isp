@@ -43,6 +43,25 @@ describe('script generation', () => {
     assert.match(s, /heartbeat/);
   });
 
+  test('the heartbeat token is embedded as a quoted literal, not a bare word RouterOS would try to parse', () => {
+    const s = buildEnrollScript({
+      routerId: 7, enrollToken: 'abc_DEF-123', serverPublicKey: SERVER_KEY, endpoint: '149.50.231.168',
+      endpointPort: 51820, serverTunnelIp: '10.99.0.1', tunnelIp: '10.99.0.9', baseUrl: 'https://aramtek.tech',
+    });
+    const m = s.match(/:local ev \("([\s\S]*)" \. \$rtoken \. "([\s\S]*)"\)/);
+    assert.ok(m, 'ev expression present');
+    // Undo RouterOS's own string-literal escaping (the inverse of rsEscape), as the router would at run time.
+    const unescape = (t) => t.replace(/\\(.)/g, '$1');
+    const before = unescape(m[1]);
+    const after = unescape(m[2]);
+    const TOKEN = 'FAKE-ROUTER-TOKEN-VALUE-0001';
+    const storedScript = before + TOKEN + after;
+    assert.match(storedScript, new RegExp(`"${TOKEN}"`), 'the token must sit inside its own quoted literal');
+    assert.doesNotMatch(storedScript, new RegExp(`[^"]${TOKEN}[^"]`), 'the token must not appear as a bare, unquoted word');
+    // $c/$f/$t must stay as real variable references in the stored script, not be spliced in early.
+    assert.match(storedScript, /\$c|\$f|\$t/);
+  });
+
   test('unsafe input is refused rather than written into the script', () => {
     assert.throws(() => buildEnrollScript({
       routerId: 1, enrollToken: 'x"; /system reset-configuration; "', serverPublicKey: SERVER_KEY,
