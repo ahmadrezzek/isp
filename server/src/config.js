@@ -21,6 +21,8 @@ export function loadConfig(env = process.env, overrides = {}) {
     publicUrl: env.PUBLIC_URL || 'https://api.example.com',
     // WireGuard
     tunnelBase: env.TUNNEL_BASE || '10.99.0.0',
+    // Phones get addresses in their own range inside the hub network (never the routers' range).
+    vpnBase: env.VPN_BASE || '10.99.200.0',
     wgEndpoint: env.WG_ENDPOINT || 'api.example.com',
     wgPort: num(env.WG_PORT, 51820),
     wgServerPublicKey: env.WG_SERVER_PUBLIC_KEY || '',

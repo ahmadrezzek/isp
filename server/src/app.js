@@ -380,6 +380,39 @@ export function createApp(db, cfg, wgAdapter) {
         return json(res, 201, { id, name, serial, tunnel_ip: tunnelIp });
       }
 
+      // ---- phone VPN: the app generates its own key pair; the server registers only the public key ----
+      if (method === 'POST' && parts[0] === 'account' && parts[1] === 'vpn' && parts.length === 2) {
+        if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
+        const body = await readBody(req);
+        const pub = String(body.public_key ?? '');
+        if (!/^[A-Za-z0-9+/]{43}=$/.test(pub)) return err(res, 400, 'invalid public key');
+        const existing = db.prepare('SELECT account_id, tunnel_ip FROM vpn_peers WHERE public_key = ?').get(pub);
+        if (existing && existing.account_id !== req.account.id) return err(res, 409, 'key already registered');
+        let tunnelIp = existing?.tunnel_ip;
+        if (!tunnelIp) {
+          const n = db.prepare('SELECT COUNT(*) AS n FROM vpn_peers').get().n;
+          if (n >= 250) return err(res, 503, 'no VPN addresses left');
+          tunnelIp = tunnelIpFor(cfg.vpnBase, n + 2);
+          db.prepare('INSERT INTO vpn_peers (account_id, public_key, tunnel_ip, created_at) VALUES (?, ?, ?, ?)')
+            .run(req.account.id, pub, tunnelIp, nowIso());
+          try {
+            await wgAdapter.addPeer({ publicKey: pub, tunnelIp, comment: `phone ${req.account.email}` });
+          } catch (e) {
+            db.prepare('DELETE FROM vpn_peers WHERE public_key = ?').run(pub);
+            return err(res, 502, 'could not register the phone with the hub, try again');
+          }
+          audit(req.account.id, req.account.email, 'vpn.register', tunnelIp);
+        }
+        return ok(res, {
+          tunnel_ip: tunnelIp,
+          server_public_key: cfg.wgServerPublicKey,
+          endpoint: cfg.wgEndpoint,
+          endpoint_port: cfg.wgPort,
+          hub_address: cfg.wgServerAddress,
+          allowed_ips: `${cfg.tunnelBase}/16`,
+        });
+      }
+
       // ---- single-router endpoints ---------------------------------------------------
       if (parts[0] === 'routers' && parts.length >= 2) {
         const routerId = Number(parts[1]);
