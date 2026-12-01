@@ -22,19 +22,21 @@ object LicenceCheck {
     }
 
     /** Returns the payload if the signature is valid, otherwise null. */
-    fun verify(token: String, pem: String): JSONObject? = try {
+    fun verify(token: String, pem: String): JSONObject? {
         val dot = token.indexOf('.')
         if (dot <= 0) return null
-        val body = token.substring(0, dot)
-        val sig = Base64.getUrlDecoder().decode(token.substring(dot + 1))
-        val signer = Ed25519Signer()
-        signer.init(false, Ed25519PublicKeyParameters(rawKey(pem), 0))
-        val bodyBytes = body.toByteArray(Charsets.UTF_8)
-        signer.update(bodyBytes, 0, bodyBytes.size)
-        if (!signer.verifySignature(sig)) null
-        else JSONObject(String(Base64.getUrlDecoder().decode(body), Charsets.UTF_8))
-    } catch (_: Exception) {
-        null
+        return try {
+            val body = token.substring(0, dot)
+            val sig = Base64.getUrlDecoder().decode(token.substring(dot + 1))
+            val signer = Ed25519Signer()
+            signer.init(false, Ed25519PublicKeyParameters(rawKey(pem), 0))
+            val bodyBytes = body.toByteArray(Charsets.UTF_8)
+            signer.update(bodyBytes, 0, bodyBytes.size)
+            if (!signer.verifySignature(sig)) null
+            else JSONObject(String(Base64.getUrlDecoder().decode(body), Charsets.UTF_8))
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** Number of licences in [list] (items with a "token" field) that are valid right now. */

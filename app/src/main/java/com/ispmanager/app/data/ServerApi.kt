@@ -26,15 +26,20 @@ object ServerApi {
         if (token != null) req.header("Authorization", "Bearer $token")
         if (method == "GET") req.get()
         else req.method(method, (body ?: JSONObject()).toString().toRequestBody(jsonType))
-        try {
-            http.newCall(req.build()).execute().use { res ->
-                val text = res.body?.string().orEmpty()
-                val data = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
-                if (!res.isSuccessful) throw ServerException(data.optString("error", "HTTP ${res.code}"), res.code)
-                return data
-            }
+        val res = try {
+            http.newCall(req.build()).execute()
         } catch (e: IOException) {
             throw ServerException("could not reach the server")
+        }
+        val text = try {
+            res.use { it.body?.string().orEmpty() }
+        } catch (e: IOException) {
+            throw ServerException("could not reach the server")
+        }
+        res.use {
+            val data = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+            if (!it.isSuccessful) throw ServerException(data.optString("error", "HTTP ${it.code}"), it.code)
+            return data
         }
     }
 
