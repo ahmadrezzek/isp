@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>لوحة الشبكة — ARAM-TEK</title>
+<link rel="stylesheet" href="/web/site.css">
+</head>
+<body>
+<main>
+  <header class="top">
+    <span class="brand" id="brand">ARAM-TEK</span>
+    <button class="btn ghost" id="logout" type="button">خروج</button>
+  </header>
+  <h1 id="title">شبكتي</h1>
+  <p id="err" class="bad" role="alert"></p>
+
+  <section id="live" class="card hidden"></section>
+
+  <div class="grid">
+    <section class="card">
+      <h2>حسابي</h2>
+      <div id="account"></div>
+    </section>
+    <section class="card">
+      <h2>التراخيص</h2>
+      <div id="licences"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>الراوترات</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>الحالة</th><th>الاسم</th><th>السيريال</th><th>آخر ظهور (UTC)</th><th>زمن الاستجابة</th></tr></thead>
+        <tbody id="routers"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>المشتركون والإحصاءات</h2>
+    <p class="muted">تظهر هنا قائمة المشتركين وحالتهم وحركة الشبكة عندما يكون الراوتر متصلاً بالخادم. هذه الميزة قيد التطوير.</p>
+  </section>
+
+  <section class="card">
+    <h2>سجل النشاط</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>الوقت (UTC)</th><th>الإجراء</th><th>التفاصيل</th></tr></thead>
+        <tbody id="activity"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" id="appCard">
+    <h2>التطبيق</h2>
+    <div id="appLink"></div>
+  </section>
+</main>
+<script src="/web/dashboard.js"></script>
+</body>
+</html>

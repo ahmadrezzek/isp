@@ -28,6 +28,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { loadSigningKeys, signLicence } from './licence.js';
 import { hashPassword, verifyPassword, sha256, token, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, tunnelIpFor } from './util.js';
 import { createOwnerRoutes } from './owner.js';
+import { createWebRoutes } from './web.js';
 
 // ---- tiny helpers -------------------------------------------------------------------
 
@@ -116,6 +117,7 @@ export function createApp(db, cfg, wgAdapter) {
   // Rate limiters are per app instance, so each server (and each test server) keeps its own counts.
   const loginLimiter = new Limiter(cfg.loginPerMinute, 60_000);
   const ownerRoutes = createOwnerRoutes(db, cfg);
+  const webRoutes = createWebRoutes(db, cfg, ownerRoutes);
 
   // Constant-time check of the owner's admin key.
   const adminAuthorised = (req) => {
@@ -146,6 +148,9 @@ export function createApp(db, cfg, wgAdapter) {
       if (method === 'GET' && parts[0] === 'health') {
         return ok(res, { status: 'ok', ts: nowIso() });
       }
+
+      // ---- public website: landing, login for both roles, client dashboard (see web.js) ---
+      if (await webRoutes(req, res, parts, method)) return;
 
       // ---- owner panel (own login with password + TOTP; see owner.js) --------------
       if (await ownerRoutes(req, res, parts, method)) return;

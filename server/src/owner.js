@@ -84,8 +84,30 @@ export function createOwnerRoutes(db, cfg) {
 
   function accountIdOf(parts, i) { return Number(parts[i]); }
 
+  // Password, then TOTP. Sets the owner session cookie and sends the response.
+  async function loginWithBody(req, res, body) {
+      const ip = req.socket.remoteAddress ?? 'unknown';
+      if (limiter.blocked(ip)) return fail(res, 429, 'too many attempts'), true;
+      const owner = db.prepare('SELECT * FROM owners WHERE email = ?').get(normalizeEmail(body.email) ?? '');
+      const pass = String(body.password ?? '');
+      // Always run the password check to avoid a timing oracle on the email.
+      const passOk = verifyPassword(pass, owner?.password_hash ?? hashPassword('dummy-owner'));
+      if (!owner || !passOk) { limiter.hit(ip); return fail(res, 401, 'invalid credentials'), true; }
+      const secret = decrypt(cfg.masterKey, owner.totp_secret_enc);
+      if (!verifyTotp(secret, body.code)) { limiter.hit(ip); return fail(res, 401, 'invalid credentials'), true; }
+      limiter.clear(ip);
+      const raw = randomBytes(32).toString('base64url');
+      const expires = new Date(Date.now() + SESSION_HOURS * 3600_000).toISOString();
+      db.prepare('INSERT INTO owner_sessions (owner_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?)').run(owner.id, sha256(raw), nowIso(), expires);
+      audit(null, `owner:${owner.email}`, 'owner.login', ip);
+      send(res, 200, { role: 'owner', email: owner.email, expires_at: expires }, {
+        'Set-Cookie': `${COOKIE}=${raw}; Path=/owner; HttpOnly; SameSite=Strict; Max-Age=${SESSION_HOURS * 3600}${secure}`,
+      });
+      return true;
+  }
+
   /** Returns true when the request was handled. */
-  return async function handleOwner(req, res, parts, method) {
+  async function handleOwner(req, res, parts, method) {
     if (parts[0] !== 'owner') return false;
 
     // ---- static UI ----------------------------------------------------------------
@@ -103,25 +125,7 @@ export function createOwnerRoutes(db, cfg) {
 
     // ---- login: password, then TOTP. Two-factor is mandatory. ---------------------
     if (method === 'POST' && parts[2] === 'login') {
-      const ip = req.socket.remoteAddress ?? 'unknown';
-      if (limiter.blocked(ip)) return fail(res, 429, 'too many attempts'), true;
-      const body = await readJson(req);
-      const owner = db.prepare('SELECT * FROM owners WHERE email = ?').get(normalizeEmail(body.email) ?? '');
-      const pass = String(body.password ?? '');
-      // Always run the password check to avoid a timing oracle on the email.
-      const passOk = verifyPassword(pass, owner?.password_hash ?? hashPassword('dummy-owner'));
-      if (!owner || !passOk) { limiter.hit(ip); return fail(res, 401, 'invalid credentials'), true; }
-      const secret = decrypt(cfg.masterKey, owner.totp_secret_enc);
-      if (!verifyTotp(secret, body.code)) { limiter.hit(ip); return fail(res, 401, 'invalid credentials'), true; }
-      limiter.clear(ip);
-      const raw = randomBytes(32).toString('base64url');
-      const expires = new Date(Date.now() + SESSION_HOURS * 3600_000).toISOString();
-      db.prepare('INSERT INTO owner_sessions (owner_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?)').run(owner.id, sha256(raw), nowIso(), expires);
-      audit(null, `owner:${owner.email}`, 'owner.login', ip);
-      send(res, 200, { email: owner.email, expires_at: expires }, {
-        'Set-Cookie': `${COOKIE}=${raw}; Path=/owner; HttpOnly; SameSite=Strict; Max-Age=${SESSION_HOURS * 3600}${secure}`,
-      });
-      return true;
+      return loginWithBody(req, res, await readJson(req)), true;
     }
 
     // Everything below needs a valid session.
@@ -258,7 +262,9 @@ export function createOwnerRoutes(db, cfg) {
     }
 
     return fail(res, 404, 'not found'), true;
-  };
+  }
+  handleOwner.loginWithBody = loginWithBody;
+  return handleOwner;
 }
 
 // ---- CLI -----------------------------------------------------------------------------

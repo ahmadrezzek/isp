@@ -35,6 +35,9 @@ export function loadConfig(env = process.env, overrides = {}) {
     onlineSeconds: num(env.ONLINE_SECONDS, 180),
     // Ed25519 key that signs licence tokens. Created on first start.
     licenceKeyPath: env.LICENCE_KEY_PATH || './data/licence-signing.pem',
+    // Public site: download link for the Android app and the owner's WhatsApp number (digits, with country code).
+    apkUrl: env.APK_URL || '',
+    ownerWhatsapp: (env.OWNER_WHATSAPP || '').replace(/\D/g, ''),
     // Per-IP rate limits (attempts per minute).
     loginPerMinute: num(env.LOGIN_PER_MINUTE, 10),
     ...overrides,
