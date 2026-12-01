@@ -108,5 +108,14 @@ export function openDb(path) {
   const rcols = db.prepare('PRAGMA table_info(routers)').all().map((c) => c.name);
   if (!rcols.includes('serial')) db.exec('ALTER TABLE routers ADD COLUMN serial TEXT');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS routers_serial ON routers(serial)');
+  // Long-term router token (hashed), issued at enrollment; the router uses it for heartbeats after the enroll token expires.
+  if (!rcols.includes('router_token_hash') && !db.prepare('PRAGMA table_info(routers)').all().some((c) => c.name === 'router_token_hash')) {
+    db.exec('ALTER TABLE routers ADD COLUMN router_token_hash TEXT');
+  }
+  const mcols = db.prepare('PRAGMA table_info(metrics)').all().map((c) => c.name);
+  if (!mcols.includes('cpu')) db.exec('ALTER TABLE metrics ADD COLUMN cpu INTEGER');
+  if (!mcols.includes('mem_free_kb')) db.exec('ALTER TABLE metrics ADD COLUMN mem_free_kb INTEGER');
+  if (!mcols.includes('mem_total_kb')) db.exec('ALTER TABLE metrics ADD COLUMN mem_total_kb INTEGER');
+  db.exec('CREATE INDEX IF NOT EXISTS metrics_router_latest ON metrics(router_id, id)');
   return db;
 }

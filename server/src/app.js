@@ -29,6 +29,7 @@ import { loadSigningKeys, signLicence } from './licence.js';
 import { hashPassword, verifyPassword, sha256, token, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, tunnelIpFor } from './util.js';
 import { createOwnerRoutes } from './owner.js';
 import { createWebRoutes } from './web.js';
+import { buildEnrollScript } from './routeros-script.js';
 
 // ---- tiny helpers -------------------------------------------------------------------
 
@@ -422,39 +423,83 @@ export function createApp(db, cfg, wgAdapter) {
           return ok(res, { enroll_token: raw, expires_at: expires, wg_config: wgConfig, tunnel_ip: router.tunnel_ip });
         }
 
-        // POST /routers/:id/ping — the router's heartbeat. Authenticated by enroll token (Authorization: Bearer <enroll_token>).
+        // GET /routers/:id/script — a fresh one-time enroll token inside a RouterOS script the customer pastes.
+        if (method === 'GET' && parts.length === 3 && parts[2] === 'script') {
+          if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
+          const router = db.prepare('SELECT * FROM routers WHERE id = ? AND account_id = ?').get(routerId, req.account.id);
+          if (!router) return err(res, 404, 'not found');
+          if (!cfg.wgServerPublicKey || !cfg.publicUrl.startsWith('https://') || cfg.publicUrl.includes('example.com')) {
+            return err(res, 503, 'server is not configured for enrollment (PUBLIC_URL and WG_SERVER_PUBLIC_KEY must be set)');
+          }
+          const raw = token(32);
+          const expires = new Date(Date.now() + cfg.enrollTokenHours * 3600_000).toISOString();
+          db.prepare('UPDATE routers SET enroll_hash = ?, enroll_expires = ? WHERE id = ?').run(sha256(raw), expires, routerId);
+          audit(req.account.id, req.account.email, 'router.script', router.serial ?? router.name);
+          const script = buildEnrollScript({
+            routerId, enrollToken: raw,
+            serverPublicKey: cfg.wgServerPublicKey,
+            endpoint: cfg.wgEndpoint, endpointPort: cfg.wgPort,
+            serverTunnelIp: cfg.wgServerAddress,
+            tunnelIp: router.tunnel_ip,
+            baseUrl: cfg.publicUrl,
+          });
+          res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(script) });
+          res.end(script);
+          return;
+        }
+
+        // POST /routers/:id/ping — enrollment. The one-time enroll token authenticates the router.
+        // The first call with its public key adds the WireGuard peer on the hub and returns the long-term router token.
         if (method === 'POST' && parts[2] === 'ping') {
           const auth = req.headers['authorization'] ?? '';
           if (!auth.startsWith('Bearer ')) return err(res, 401, 'unauthorised');
           const raw = auth.slice(7).trim();
-          const h = sha256(raw);
-          const router = db.prepare('SELECT * FROM routers WHERE id = ? AND enroll_hash = ?').get(routerId, h);
+          const router = db.prepare('SELECT * FROM routers WHERE id = ? AND enroll_hash = ?').get(routerId, sha256(raw));
           if (!router) return err(res, 401, 'invalid enroll token');
           if (router.enroll_expires && new Date(router.enroll_expires) < new Date()) return err(res, 401, 'enroll token expired');
           const body = await readBody(req);
           const publicKey = cleanName(body.public_key ?? '', 100);
-          const latency = typeof body.latency_ms === 'number' ? Math.round(body.latency_ms) : null;
-          const now = nowIso();
-          const firstPing = !router.enrolled_at;
-          if (publicKey && !router.public_key) {
+          if (!publicKey) return err(res, 400, 'public_key is required');
+          if (router.public_key && router.public_key !== publicKey) {
+            return err(res, 409, 'this router is already enrolled with another key; run the script again from the app');
+          }
+          if (!router.public_key) {
             const owner = db.prepare('SELECT email FROM accounts WHERE id = ?').get(router.account_id);
             try {
-              await wgAdapter.addPeer({
-                publicKey,
-                tunnelIp: router.tunnel_ip,
-                comment: `${owner?.email ?? 'unknown'} ${router.serial ?? router.id}`,
-              });
+              await wgAdapter.addPeer({ publicKey, tunnelIp: router.tunnel_ip, comment: `${owner?.email ?? 'unknown'} ${router.serial ?? router.id}` });
             } catch (e) {
               return err(res, 502, `wg peer registration failed: ${e.message}`);
             }
-            db.prepare('UPDATE routers SET public_key = ?, enrolled_at = ?, last_seen = ?, latency_ms = ? WHERE id = ?')
-              .run(publicKey, now, now, latency, router.id);
-          } else {
-            db.prepare('UPDATE routers SET last_seen = ?, latency_ms = ? WHERE id = ?').run(now, latency, router.id);
           }
-          if (firstPing) audit(router.account_id, `router:${router.id}`, 'router.enrolled', router.serial ?? router.name);
-          db.prepare('INSERT INTO metrics (router_id, at, online, latency_ms) VALUES (?, ?, ?, ?)').run(router.id, now, 1, latency);
-          return ok(res, { message: 'ok', tunnel_ip: router.tunnel_ip });
+          const longToken = token(32);
+          const now = nowIso();
+          // The enroll token is single-use: clearing it here means a second run needs a new script.
+          db.prepare(`
+            UPDATE routers SET public_key = ?, enrolled_at = COALESCE(enrolled_at, ?), router_token_hash = ?,
+              enroll_hash = NULL, enroll_expires = NULL, last_seen = ? WHERE id = ?
+          `).run(publicKey, now, sha256(longToken), now, router.id);
+          audit(router.account_id, `router:${router.id}`, 'router.enrolled', router.serial ?? router.name);
+          return ok(res, { message: 'ok', tunnel_ip: router.tunnel_ip, router_token: longToken });
+        }
+
+        // POST /routers/:id/heartbeat — every minute from the router. Authenticated by the long-term router token.
+        if (method === 'POST' && parts[2] === 'heartbeat') {
+          const auth = req.headers['authorization'] ?? '';
+          if (!auth.startsWith('Bearer ')) return err(res, 401, 'unauthorised');
+          const router = db.prepare('SELECT * FROM routers WHERE id = ? AND router_token_hash = ?').get(routerId, sha256(auth.slice(7).trim()));
+          if (!router) return err(res, 401, 'invalid router token');
+          const body = await readBody(req);
+          const num = (v, max) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.min(Math.round(Number(v)), max) : null);
+          const cpu = num(body.cpu, 100);
+          // RouterOS reports memory in bytes; stored in kilobytes.
+          const toKb = (bytes) => { const n = num(bytes, 2 ** 40); return n === null ? null : Math.round(n / 1024); };
+          const memFree = toKb(body.mem_free);
+          const memTotal = toKb(body.mem_total);
+          const now = nowIso();
+          db.prepare('UPDATE routers SET last_seen = ? WHERE id = ?').run(now, router.id);
+          db.prepare('INSERT INTO metrics (router_id, at, online, cpu, mem_free_kb, mem_total_kb) VALUES (?, ?, 1, ?, ?, ?)')
+            .run(router.id, now, cpu, memFree, memTotal);
+          return ok(res, { message: 'ok' });
         }
       }
 

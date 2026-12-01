@@ -242,7 +242,10 @@ export function createOwnerRoutes(db, cfg) {
     if (method === 'GET' && parts[2] === 'routers' && parts.length === 3) {
       const rows = db.prepare(`
         SELECT r.id, r.name, r.serial, r.tunnel_ip, r.enrolled_at, r.last_seen, r.latency_ms,
-               a.id AS account_id, a.email, a.network_name
+               a.id AS account_id, a.email, a.network_name,
+               (SELECT cpu FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS cpu,
+               (SELECT mem_free_kb FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS mem_free_kb,
+               (SELECT mem_total_kb FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS mem_total_kb
         FROM routers r JOIN accounts a ON a.id = r.account_id
         ORDER BY r.id DESC LIMIT 300
       `).all();
