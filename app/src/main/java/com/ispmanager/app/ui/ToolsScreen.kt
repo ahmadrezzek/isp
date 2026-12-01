@@ -110,7 +110,7 @@ private fun SettingsHub(onPage: (String) -> Unit, onActivity: () -> Unit, summar
 }
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit, onHotspot: () -> Unit, onSales: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit, onAddRouter: () -> Unit) {
+fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit, onHotspot: () -> Unit, onSales: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit, onAddRouter: () -> Unit, onRouters: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { MonitorPrefs(context) }
     val subs by vm.subscribers.collectAsStateWithLifecycle()
@@ -204,6 +204,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
                 "router" -> {
                     MenuItem(Icons.Filled.Router, "Router connection", "Address, port, username and password. Switch between routers", onRouter)
                     MenuItem(Icons.Filled.VpnKey, "Limited router user", "Create a safer user for this app instead of admin", onApiGuide)
+                    MenuItem(Icons.Filled.Router, "My routers", "Routers on your account and whether they are online", onRouters)
                     MenuItem(Icons.Filled.Router, "Add router by serial", "Register a licensed router and get its setup script", onAddRouter)
             SectionCard("Network details") {
                 Text("Printed on every payment receipt.", color = Ui.Muted, fontSize = 12.sp)

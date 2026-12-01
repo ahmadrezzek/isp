@@ -62,6 +62,20 @@ object ServerApi {
         call("DELETE", "/auth/device", token = token)
     }
 
+    /** Routers of this account: id, name, serial, tunnel_ip, last_seen (ISO time or null), latency_ms. */
+    fun routers(token: String): JSONArray {
+        val req = Request.Builder().url(BuildConfig.SERVER_URL + "/routers")
+            .header("Authorization", "Bearer $token").get().build()
+        val res = try { http.newCall(req).execute() } catch (e: IOException) {
+            throw ServerException("could not reach the server")
+        }
+        val text = try { res.use { it.body?.string().orEmpty() } } catch (e: IOException) {
+            throw ServerException("could not reach the server")
+        }
+        if (!res.isSuccessful) throw ServerException("HTTP ${res.code}", res.code)
+        return JSONArray(text)
+    }
+
     /** Adds a router by serial. The serial must have a licence of this account. Returns the router id. */
     fun addRouter(token: String, serial: String, name: String): Int =
         call("POST", "/routers", JSONObject().put("serial", serial).put("name", name), token = token).getInt("id")
