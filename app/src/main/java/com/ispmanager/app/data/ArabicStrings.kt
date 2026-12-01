@@ -1109,6 +1109,17 @@ object ArabicStrings {
         "Serial" to "السيريال",
         "Latency" to "زمن الاستجابة",
         "Last seen" to "آخر ظهور",
-        "Not connected yet. Run the setup script on the router." to "لم يتصل بعد. شغّل سكربت الإعداد على الراوتر."
+        "Not connected yet. Run the setup script on the router." to "لم يتصل بعد. شغّل سكربت الإعداد على الراوتر.",
+        // remote access
+        "Remote access" to "الوصول عن بُعد",
+        "Reach your routers from outside the local network" to "الوصول إلى راوتراتك من خارج الشبكة المحلية",
+        "Connect this phone to your network from outside. Only traffic to the router network goes through the tunnel; the rest of the internet is unaffected." to "اربط هذا الهاتف بشبكتك من خارجها. تمرّ عبر النفق حركة شبكة الراوترات فقط، ولا يتأثر باقي الإنترنت.",
+        "Connected" to "متصل",
+        "Not connected" to "غير متصل",
+        "Disconnect" to "قطع الاتصال",
+        "Connect" to "اتصال",
+        "Could not start the connection" to "تعذّر بدء الاتصال",
+        "Could not stop the connection" to "تعذّر إيقاف الاتصال",
+        "Permission to use the VPN was not granted" to "لم يُمنح إذن استخدام VPN"
     )
 }

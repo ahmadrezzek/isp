@@ -96,4 +96,8 @@ object ServerApi {
         }
         return text
     }
+
+    /** Registers this phone's public key. The server returns the tunnel address and hub settings. */
+    fun registerVpn(token: String, publicKey: String): JSONObject =
+        call("POST", "/account/vpn", JSONObject().put("public_key", publicKey), token = token)
 }

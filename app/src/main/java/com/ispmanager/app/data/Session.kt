@@ -39,4 +39,14 @@ class Session(context: Context) {
     fun clearSession() {
         prefs.edit().remove("token").remove("licences").apply()
     }
+
+    /** The phone's WireGuard private key. Generated on this phone and never sent anywhere. */
+    var vpnPrivateKey: String?
+        get() = prefs.getString("vpn_private", null)
+        set(v) { prefs.edit().putString("vpn_private", v).apply() }
+
+    /** Hub settings and tunnel address returned by the server, as JSON. */
+    var vpnInfo: String?
+        get() = prefs.getString("vpn_info", null)
+        set(v) { prefs.edit().putString("vpn_info", v).apply() }
 }

@@ -70,6 +70,7 @@ sealed interface Screen {
     data object ApiGuide : Screen
     data object AddRouter : Screen
     data object Routers : Screen
+    data object RemoteAccess : Screen
 }
 
 @Composable
@@ -169,7 +170,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                 Screen.DishTools -> Screen.Network
                 is Screen.Detail -> Screen.List
                 Screen.Hotspot, Screen.Sales -> backTo.value
-                Screen.Speeds, Screen.RouterSettings, Screen.Activity, Screen.ApiGuide, Screen.AddRouter, Screen.Routers -> Screen.Settings
+                Screen.Speeds, Screen.RouterSettings, Screen.Activity, Screen.ApiGuide, Screen.AddRouter, Screen.Routers, Screen.RemoteAccess -> Screen.Settings
                 else -> Screen.Home
             }
         )
@@ -248,7 +249,8 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                     onActivity = { go(Screen.Activity) },
                     onApiGuide = { go(Screen.ApiGuide) },
                     onAddRouter = { go(Screen.AddRouter) },
-                    onRouters = { go(Screen.Routers) }
+                    onRouters = { go(Screen.Routers) },
+                    onRemoteAccess = { go(Screen.RemoteAccess) }
                 )
                 is Screen.Detail -> DetailScreen(
                     vm, s.id,
@@ -283,6 +285,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                 Screen.Activity -> ActivityScreen(vm, onBack = { go(Screen.Settings) })
                 Screen.ApiGuide -> ApiGuideScreen(onBack = { go(Screen.Settings) })
                 Screen.AddRouter -> AddRouterScreen(onDone = { go(Screen.Routers) })
+                Screen.RemoteAccess -> RemoteAccessScreen(onBack = { go(Screen.Settings) })
                 Screen.Routers -> RoutersScreen(onBack = { go(Screen.Settings) }, onAdd = { go(Screen.AddRouter) })
             }
           }
