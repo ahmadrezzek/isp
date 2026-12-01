@@ -15,7 +15,7 @@ const KEY = 'c'.repeat(64);
 
 function seed(path) {
   const db = openDb(path);
-  db.prepare("INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at) VALUES ('a@x.com', '963933000001', 'h', 'A', 'N', '2026-11-30T00:00:00Z')").run();
+  db.prepare("INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at, activated_at) VALUES ('a@x.com', '963933000001', 'h', 'A', 'N', '2026-11-30T00:00:00Z', '2026-11-30T00:00:00Z')").run();
   return db;
 }
 

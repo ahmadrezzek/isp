@@ -62,7 +62,7 @@ function siteLinks(cfg) {
   const waBlock = wa
     ? `<a class="btn ghost" href="https://wa.me/${esc(wa)}" rel="noopener">تواصل معنا عبر واتساب</a>`
     : '';
-  return { apkBlock, waBlock, apk };
+  return { apkBlock, waBlock, apk, waNumber: wa };
 }
 
 export function createWebRoutes(db, cfg, ownerRoutes) {
@@ -76,7 +76,7 @@ export function createWebRoutes(db, cfg, ownerRoutes) {
       SELECT s.id AS session_id, s.expires_at, a.* FROM web_sessions s JOIN accounts a ON a.id = s.account_id
       WHERE s.token_hash = ?
     `).get(sha256(raw));
-    if (!row || Date.parse(row.expires_at) < Date.now() || row.disabled) return null;
+    if (!row || Date.parse(row.expires_at) < Date.now() || row.disabled || !row.activated_at) return null;
     return row;
   }
 
@@ -95,6 +95,9 @@ export function createWebRoutes(db, cfg, ownerRoutes) {
     const acc = email ? db.prepare('SELECT * FROM accounts WHERE email = ?').get(email) : null;
     const pass = String(body.password ?? '');
     const passOk = verifyPassword(pass, acc?.password_hash ?? DUMMY);
+    if (acc && passOk && !acc.disabled && !acc.activated_at) {
+      return fail(res, 403, 'account pending activation');
+    }
     if (!acc || !passOk || acc.disabled) {
       limiter.hit(ip);
       return fail(res, 401, 'invalid credentials');
@@ -146,6 +149,18 @@ export function createWebRoutes(db, cfg, ownerRoutes) {
     }
     if (method === 'GET' && parts.length === 1 && parts[0] === 'login') { page(res, 'login.html'); return true; }
     if (method === 'GET' && parts.length === 1 && parts[0] === 'dashboard') { page(res, 'dashboard.html'); return true; }
+    if (method === 'GET' && parts.length === 1 && parts[0] === 'signup') {
+      const wa = siteLinks(cfg).waNumber;
+      const html = readFileSync(join(UI, 'signup.html'), 'utf8').replace('{{WA_NUMBER}}', wa);
+      res.writeHead(200, htmlHeaders());
+      res.end(html);
+      return true;
+    }
+    if (method === 'GET' && parts[0] === 'web' && parts[1] === 'signup.js') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+      res.end(readFileSync(join(UI, 'signup.js')));
+      return true;
+    }
     if (method === 'GET' && parts[0] === 'web' && parts[1] === 'site.css') {
       res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
       res.end(readFileSync(join(UI, 'site.css')));

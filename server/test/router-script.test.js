@@ -64,8 +64,8 @@ describe('enrollment and heartbeat over HTTP', () => {
     });
     db = openDb(':memory:');
     const acc = Number(db.prepare(
-      'INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-    ).run('rs@example.com', '963933900001', hashPassword('router-pass-1'), 'RS', 'RS Net', nowIso()).lastInsertRowid);
+      'INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at, activated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run('rs@example.com', '963933900001', hashPassword('router-pass-1'), 'RS', 'RS Net', nowIso(), nowIso()).lastInsertRowid);
     db.prepare("INSERT INTO licences (account_id, serial, plan, status, starts_at, expires_at, created_at) VALUES (?, 'SCRIPTSN01', 'trial', 'active', ?, ?, ?)")
       .run(acc, nowIso(), new Date(Date.now() + 86_400_000).toISOString(), nowIso());
     server = createApp(db, cfg, new NoneAdapter());

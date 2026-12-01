@@ -78,7 +78,7 @@ function authenticate(req, db) {
   const device = db.prepare('SELECT * FROM devices WHERE token_hash = ?').get(h);
   if (!device) return null;
   const account = db.prepare('SELECT * FROM accounts WHERE id = ?').get(device.account_id);
-  if (!account || account.disabled) return null;
+  if (!account || account.disabled || !account.activated_at) return null;
   // Update last_seen (best effort).
   db.prepare('UPDATE devices SET last_seen = ? WHERE id = ?').run(nowIso(), device.id);
   req.device = device;
@@ -175,8 +175,8 @@ export function createApp(db, cfg, wgAdapter) {
         }
         const now = nowIso();
         const accountId = Number(db.prepare(
-          'INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-        ).run(email, phone, hashPassword(pass), fullName, networkName, now).lastInsertRowid);
+          'INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at, activated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        ).run(email, phone, hashPassword(pass), fullName, networkName, now, now).lastInsertRowid);
         audit(accountId, 'owner', 'account.create', networkName);
         return ok(res, { id: accountId, message: 'account created' });
       }
@@ -230,6 +230,31 @@ export function createApp(db, cfg, wgAdapter) {
         return ok(res, { id: lic.id, serial: lic.serial, expires_at: newExpiry });
       }
 
+      // ---- self sign-up: the account stays pending until the owner activates it ------
+      if (method === 'POST' && parts[0] === 'auth' && parts[1] === 'signup') {
+        if (loginLimiter.blocked(ip)) return err(res, 429, 'too many attempts');
+        const body = await readBody(req);
+        const email = normalizeEmail(body.email);
+        const phone = normalizePhone(body.phone);
+        const fullName = cleanName(body.full_name ?? '', 80);
+        const networkName = cleanName(body.network_name ?? '', 80);
+        const pass = String(body.password ?? '');
+        if (!email) return err(res, 400, 'invalid email');
+        if (!phone) return err(res, 400, 'invalid phone (include country code, no leading zero)');
+        if (!fullName) return err(res, 400, 'full name is required');
+        if (!networkName) return err(res, 400, 'network name is required');
+        if (pass.length < Math.max(8, cfg.minPassword)) return err(res, 400, 'password must be at least 8 characters');
+        if (db.prepare('SELECT id FROM accounts WHERE email = ? OR phone = ?').get(email, phone)) {
+          loginLimiter.hit(ip);
+          return err(res, 409, 'email or phone already registered');
+        }
+        const id = Number(db.prepare(
+          'INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        ).run(email, phone, hashPassword(pass), fullName, networkName, nowIso()).lastInsertRowid);
+        audit(id, email, 'account.signup', networkName);
+        return json(res, 201, { id, pending: true, message: 'account created; it becomes active after the owner confirms it' });
+      }
+
       // ---- login -------------------------------------------------------------------
       if (method === 'POST' && parts[0] === 'auth' && parts[1] === 'login') {
         if (loginLimiter.blocked(ip)) return err(res, 429, 'too many login attempts');
@@ -245,6 +270,7 @@ export function createApp(db, cfg, wgAdapter) {
         const passOk = verifyPassword(pass, hash);
         if (!account || !passOk) { loginLimiter.hit(ip); return err(res, 401, 'invalid credentials'); }
         if (account.disabled) return err(res, 403, 'account disabled');
+        if (!account.activated_at) return err(res, 403, 'account pending activation');
         // Check device cap.
         const deviceCount = db.prepare('SELECT COUNT(*) AS n FROM devices WHERE account_id = ?').get(account.id).n;
         const existing = db.prepare('SELECT * FROM devices WHERE account_id = ? AND client_id = ?').get(account.id, clientId);

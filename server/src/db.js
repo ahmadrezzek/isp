@@ -103,6 +103,12 @@ export function openDb(path) {
   const cols = db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name);
   if (!cols.includes('full_name')) db.exec('ALTER TABLE accounts ADD COLUMN full_name TEXT');
   if (!cols.includes('network_name')) db.exec('ALTER TABLE accounts ADD COLUMN network_name TEXT');
+  // Accounts created by the owner are active at once. Self sign-ups stay pending until the owner activates them.
+  const acc2 = db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name);
+  if (!acc2.includes('activated_at')) {
+    db.exec('ALTER TABLE accounts ADD COLUMN activated_at TEXT');
+    db.exec('UPDATE accounts SET activated_at = created_at');
+  }
   // The old account-keyed licences table is dropped: the server has no production data yet.
   db.exec('DROP TABLE IF EXISTS licenses');
   const rcols = db.prepare('PRAGMA table_info(routers)').all().map((c) => c.name);

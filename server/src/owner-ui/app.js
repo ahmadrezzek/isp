@@ -104,6 +104,17 @@
 
     const card = el('div', { class: 'card' }, head);
     if (a.disabled) card.append(el('p', { class: 'bad', text: 'الحساب معطّل' }));
+    if (!a.activated_at) {
+      const act = el('button', { text: 'تفعيل الحساب' });
+      act.addEventListener('click', async () => {
+        try {
+          await api('POST', `/accounts/${a.id}/activate`);
+          say('تم تفعيل الحساب');
+          loadAccounts();
+        } catch (err) { say(err.message, true); }
+      });
+      card.append(el('div', { class: 'row' }, el('p', { class: 'bad', text: 'بانتظار التفعيل: فعّله بعد التأكد من هويته' }), act));
+    }
 
     if (!a.licences.length) {
       card.append(el('p', { class: 'muted', text: 'لا توجد تراخيص بعد.' }));

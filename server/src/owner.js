@@ -146,7 +146,7 @@ export function createOwnerRoutes(db, cfg) {
 
     if (method === 'GET' && parts[2] === 'accounts' && parts.length === 3) {
       const rows = db.prepare(`
-        SELECT a.id, a.email, a.phone, a.full_name, a.network_name, a.created_at, a.disabled
+        SELECT a.id, a.email, a.phone, a.full_name, a.network_name, a.created_at, a.disabled, a.activated_at
         FROM accounts a ORDER BY a.id DESC LIMIT 300
       `).all();
       const lic = db.prepare('SELECT id, account_id, serial, plan, status, expires_at FROM licences ORDER BY id').all();
@@ -175,8 +175,8 @@ export function createOwnerRoutes(db, cfg) {
       if (!fullName || !networkName) return fail(res, 400, 'name and network name are required'), true;
       if (pass.length < cfg.minPassword) return fail(res, 400, `password must be at least ${cfg.minPassword} characters`), true;
       if (db.prepare('SELECT id FROM accounts WHERE email = ? OR phone = ?').get(email, phone)) return fail(res, 409, 'email or phone already registered'), true;
-      const id = Number(db.prepare('INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(email, phone, hashPassword(pass), fullName, networkName, nowIso()).lastInsertRowid);
+      const id = Number(db.prepare('INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at, activated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(email, phone, hashPassword(pass), fullName, networkName, nowIso(), nowIso()).lastInsertRowid);
       audit(id, actor, 'account.create', networkName);
       send(res, 200, { id });
       return true;
@@ -225,6 +225,18 @@ export function createOwnerRoutes(db, cfg) {
       db.prepare('DELETE FROM devices WHERE account_id = ?').run(accountId);
       audit(accountId, actor, 'account.password_reset', 'password reset by owner');
       send(res, 200, { message: 'password changed; the client is signed out on all devices' });
+      return true;
+    }
+
+    if (method === 'POST' && parts[2] === 'accounts' && parts[4] === 'activate') {
+      const accountId = accountIdOf(parts, 3);
+      const acc = db.prepare('SELECT id, activated_at FROM accounts WHERE id = ?').get(accountId);
+      if (!acc) return fail(res, 404, 'account not found'), true;
+      if (!acc.activated_at) {
+        db.prepare('UPDATE accounts SET activated_at = ? WHERE id = ?').run(nowIso(), accountId);
+        audit(accountId, actor, 'account.activate', null);
+      }
+      send(res, 200, { id: accountId, activated: true });
       return true;
     }
 

@@ -27,8 +27,8 @@ const cookieOf = (r) => r.headers.get('set-cookie')?.split(';')[0];
 
 function addAccount(email, phone, name, net, pass, disabled = 0) {
   return Number(db.prepare(
-    'INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at, disabled) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  ).run(email, phone, hashPassword(pass), name, net, nowIso(), disabled).lastInsertRowid);
+    'INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at, disabled, activated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(email, phone, hashPassword(pass), name, net, nowIso(), disabled, nowIso()).lastInsertRowid);
 }
 
 before(async () => {
