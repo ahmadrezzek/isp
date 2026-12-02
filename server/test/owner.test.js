@@ -223,6 +223,28 @@ describe('routers and client activity', () => {
     assert.equal(r.body.find((x) => x.serial === 'ROUTERTWO1').online, true);
   });
 
+  test('the owner can remove a router, and the client no longer sees it', async () => {
+    const before = await call('GET', '/routers', undefined, { Authorization: `Bearer ${clientToken}` });
+    const routerId = before.body.find((x) => x.serial === 'ROUTERTWO1').id;
+
+    const missing = await call('DELETE', '/owner/api/routers/999999', undefined, { Cookie: ownerCookie });
+    assert.equal(missing.status, 404);
+
+    const r = await call('DELETE', `/owner/api/routers/${routerId}`, undefined, { Cookie: ownerCookie });
+    assert.equal(r.status, 200, r.text);
+
+    const after = await call('GET', '/routers', undefined, { Authorization: `Bearer ${clientToken}` });
+    assert.ok(!after.body.find((x) => x.id === routerId), 'router gone for the client');
+
+    const audit = await call('GET', '/owner/api/audit', undefined, { Cookie: ownerCookie });
+    assert.ok(audit.body.some((x) => x.action === 'router.remove' && x.account_id === clientAccountId));
+  });
+
+  test('deleting a router requires the owner session', async () => {
+    const r = await call('DELETE', '/owner/api/routers/1');
+    assert.equal(r.status, 401);
+  });
+
   test('the client sees owner actions on its own account, not other accounts', async () => {
     const r = await call('GET', '/account/activity', undefined, { Authorization: `Bearer ${clientToken}` });
     assert.equal(r.status, 200);

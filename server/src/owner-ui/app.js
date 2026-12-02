@@ -214,6 +214,35 @@
   }
 
   // ---- routers ----------------------------------------------------------------------
+  function deleteRouterButton(r) {
+    const btn = el('button', { class: 'ghost', text: 'حذف' });
+    let armed = false;
+    let resetTimer = null;
+    btn.addEventListener('click', async () => {
+      if (!armed) {
+        armed = true;
+        btn.textContent = 'اضغط للتأكيد';
+        btn.classList.add('bad');
+        resetTimer = setTimeout(() => { armed = false; btn.textContent = 'حذف'; btn.classList.remove('bad'); }, 4000);
+        return;
+      }
+      clearTimeout(resetTimer);
+      btn.disabled = true;
+      try {
+        await api('DELETE', `/routers/${r.id}`);
+        say(`حُذف الراوتر ${r.serial ?? r.id}`);
+        loadRouters();
+      } catch (err) {
+        say(err.message, true);
+        btn.disabled = false;
+        armed = false;
+        btn.textContent = 'حذف';
+        btn.classList.remove('bad');
+      }
+    });
+    return btn;
+  }
+
   async function loadRouters() {
     try {
       const rows = await api('GET', '/routers');
@@ -225,6 +254,7 @@
         el('td', {}, el('code', { text: r.tunnel_ip })),
         el('td', { text: r.last_seen ? new Date(r.last_seen).toLocaleString('ar') : 'لم يتصل بعد' }),
         el('td', { text: r.latency_ms != null ? `${r.latency_ms} ms` : '—' }),
+        el('td', {}, deleteRouterButton(r)),
       )));
     } catch (err) { say(err.message, true); }
   }

@@ -65,7 +65,7 @@ export function createOwner(db, cfg, email, password) {
   return { secret, uri: otpauthUri(secret, e) };
 }
 
-export function createOwnerRoutes(db, cfg) {
+export function createOwnerRoutes(db, cfg, wgAdapter) {
   const limiter = new Limiter(cfg.loginPerMinute, 60_000);
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
 
@@ -267,6 +267,19 @@ export function createOwnerRoutes(db, cfg) {
         ...r,
         online: !!r.last_seen && now - Date.parse(r.last_seen) < limit,
       })));
+      return true;
+    }
+
+    if (method === 'DELETE' && parts[2] === 'routers' && parts.length === 4) {
+      const routerId = Number(parts[3]);
+      const router = db.prepare('SELECT * FROM routers WHERE id = ?').get(routerId);
+      if (!router) return fail(res, 404, 'router not found'), true;
+      if (router.public_key) {
+        try { await wgAdapter.removePeer({ publicKey: router.public_key }); } catch (e) { /* log but don't block */ }
+      }
+      db.prepare('DELETE FROM routers WHERE id = ?').run(routerId);
+      audit(router.account_id, actor, 'router.remove', router.serial ?? router.name);
+      send(res, 200, { message: 'router removed' });
       return true;
     }
 

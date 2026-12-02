@@ -117,7 +117,7 @@ export function createApp(db, cfg, wgAdapter) {
   const keys = loadSigningKeys(cfg.licenceKeyPath);
   // Rate limiters are per app instance, so each server (and each test server) keeps its own counts.
   const loginLimiter = new Limiter(cfg.loginPerMinute, 60_000);
-  const ownerRoutes = createOwnerRoutes(db, cfg);
+  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter);
   const webRoutes = createWebRoutes(db, cfg, ownerRoutes);
 
   // Constant-time check of the owner's admin key.
