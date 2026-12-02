@@ -1,9 +1,6 @@
 package com.ispmanager.app.ui
 
-import android.app.Activity
-import android.net.VpnService
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import com.ispmanager.app.MainActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -102,14 +99,12 @@ fun RemoteAccessScreen(onBack: () -> Unit) {
         }
     }
 
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == Activity.RESULT_OK) connect()
-        else status = tr("Permission to use the VPN was not granted")
-    }
-
+    // A plain startActivityForResult via MainActivity, like file picking: the androidx
+    // ActivityResultContracts launcher crashes in this activity (see MainActivity.requestVpnPermission).
     fun start() {
-        val intent = VpnService.prepare(context)
-        if (intent != null) permission.launch(intent) else connect()
+        (context as? MainActivity)?.requestVpnPermission { granted ->
+            if (granted) connect() else status = tr("Permission to use the VPN was not granted")
+        } ?: connect()
     }
 
     fun stop() {

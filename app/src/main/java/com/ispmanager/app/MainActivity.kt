@@ -25,8 +25,11 @@ import java.io.File
 class MainActivity : FragmentActivity() {
     companion object {
         const val PICK_FILE = 4711
+        const val VPN_PERMISSION = 4712
         /** Called with the chosen file, or null when the person backed out. */
         var onPicked: ((android.net.Uri?) -> Unit)? = null
+        /** Called with whether VPN permission was granted. */
+        var onVpnPermission: ((Boolean) -> Unit)? = null
     }
 
     /** Opens the system file picker for [mime] and calls [done] with the chosen file, or null. */
@@ -38,12 +41,35 @@ class MainActivity : FragmentActivity() {
         startActivityForResult(intent, PICK_FILE)
     }
 
+    /**
+     * Shows the system VPN confirmation dialog if needed, then calls [done] with whether
+     * permission is granted. Uses a plain startActivityForResult, like pickFile: the
+     * androidx ActivityResultContracts launcher crashes in this activity
+     * ("Can only use lower 16 bits for requestCode").
+     */
+    fun requestVpnPermission(done: (Boolean) -> Unit) {
+        val intent = android.net.VpnService.prepare(this)
+        if (intent == null) {
+            done(true)
+            return
+        }
+        onVpnPermission = done
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, VPN_PERMISSION)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         if (requestCode == PICK_FILE) {
             val cb = onPicked
             onPicked = null
             cb?.invoke(if (resultCode == RESULT_OK) data?.data else null)
+            return
+        }
+        if (requestCode == VPN_PERMISSION) {
+            val cb = onVpnPermission
+            onVpnPermission = null
+            cb?.invoke(resultCode == RESULT_OK)
             return
         }
         @Suppress("DEPRECATION")
