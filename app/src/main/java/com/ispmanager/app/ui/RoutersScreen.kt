@@ -53,7 +53,7 @@ private fun parseRows(arr: org.json.JSONArray): List<RouterRow> = (0 until arr.l
 
 /** The account's routers with their online state, from the server. */
 @Composable
-fun RoutersScreen(onBack: () -> Unit, onAdd: () -> Unit) {
+fun RoutersScreen(onBack: () -> Unit, onAdd: () -> Unit, onScript: (Int) -> Unit) {
     val context = LocalContext.current
     val session = remember { Session(context) }
     var rows by remember { mutableStateOf<List<RouterRow>?>(null) }
@@ -81,7 +81,7 @@ fun RoutersScreen(onBack: () -> Unit, onAdd: () -> Unit) {
         when {
             list == null && error == null -> CircularProgressIndicator()
             list != null && list.isEmpty() -> Text(tr("No routers yet. Add one by its serial."))
-            list != null -> list.forEach { RouterCard(it) }
+            list != null -> list.forEach { RouterCard(it, onScript) }
         }
         Button(onClick = onAdd, modifier = Modifier.fillMaxWidth()) { Text(tr("Add router by serial")) }
         OutlinedButton(onClick = { reload++ }, modifier = Modifier.fillMaxWidth()) { Text(tr("Refresh")) }
@@ -90,7 +90,7 @@ fun RoutersScreen(onBack: () -> Unit, onAdd: () -> Unit) {
 }
 
 @Composable
-private fun RouterCard(r: RouterRow) {
+private fun RouterCard(r: RouterRow, onScript: (Int) -> Unit) {
     val now = System.currentTimeMillis()
     val online = r.lastSeenMs != null && now - r.lastSeenMs < ONLINE_MS
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -104,5 +104,8 @@ private fun RouterCard(r: RouterRow) {
             else (r.latencyMs?.let { "${tr("Latency")}: $it ms  ·  " } ?: "") + tr("Last seen") + ": " +
                 java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(r.lastSeenMs))
         )
+        OutlinedButton(onClick = { onScript(r.id) }, modifier = Modifier.fillMaxWidth()) {
+            Text(tr("Get a new setup script"))
+        }
     }
 }

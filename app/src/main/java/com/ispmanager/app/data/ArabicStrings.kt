@@ -1097,7 +1097,8 @@ object ArabicStrings {
         "Enter the router serial" to "أدخل سيريال الراوتر",
         "Sign in again" to "سجّل الدخول من جديد",
         "Router added. Now set it up:" to "تمت إضافة الراوتر. الآن جهّزه:",
-        "1. Open the router in Winbox and go to New Terminal.\n2. Copy the script below and paste it into the terminal, then press Enter.\n3. Wait for the message \"enrolled\". The router then sends its status every minute." to "1. افتح الراوتر في Winbox ثم اختر New Terminal.\n2. انسخ السكربت أدناه والصقه في الطرفية ثم اضغط Enter.\n3. انتظر رسالة \"enrolled\". بعدها يرسل الراوتر حالته كل دقيقة.",
+        "1. Open the router in Winbox and go to New Terminal.\n2. Copy the script below and paste it into the terminal, then press Enter. It first removes any previous ARAM-TEK setup on the router, then builds it fresh.\n3. Wait for the message \"enrolled\". The router then sends its status every minute." to "1. افتح الراوتر في Winbox ثم اختر New Terminal.\n2. انسخ السكربت أدناه والصقه في الطرفية ثم اضغط Enter. يقوم أولاً بإزالة أي إعداد سابق لـ ARAM-TEK على الراوتر، ثم يبنيه من جديد.\n3. انتظر رسالة \"enrolled\". بعدها يرسل الراوتر حالته كل دقيقة.",
+        "New setup script. Run it on the router:" to "سكربت إعداد جديد. شغّله على الراوتر:",
         "Copy script" to "نسخ السكربت",
         // my routers
         "My routers" to "راوتراتي",
@@ -1110,6 +1111,8 @@ object ArabicStrings {
         "Latency" to "زمن الاستجابة",
         "Last seen" to "آخر ظهور",
         "Not connected yet. Run the setup script on the router." to "لم يتصل بعد. شغّل سكربت الإعداد على الراوتر.",
+        "Get a new setup script" to "احصل على سكربت إعداد جديد",
+        "New setup script" to "سكربت إعداد جديد",
         // remote access
         "Remote access" to "الوصول عن بُعد",
         "Reach your routers from outside the local network" to "الوصول إلى راوتراتك من خارج الشبكة المحلية",

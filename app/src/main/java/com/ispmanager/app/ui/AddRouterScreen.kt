@@ -17,6 +17,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,13 +92,13 @@ fun AddRouterScreen(onDone: () -> Unit) {
 }
 
 @Composable
-private fun ScriptStep(script: String, context: Context, onDone: () -> Unit) {
+fun ScriptStep(script: String, context: Context, onDone: () -> Unit, heading: String = tr("Router added. Now set it up:")) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(tr("Router added. Now set it up:"), style = MaterialTheme.typography.titleMedium)
-        Text(tr("1. Open the router in Winbox and go to New Terminal.\n2. Copy the script below and paste it into the terminal, then press Enter.\n3. Wait for the message \"enrolled\". The router then sends its status every minute."))
+        Text(heading, style = MaterialTheme.typography.titleMedium)
+        Text(tr("1. Open the router in Winbox and go to New Terminal.\n2. Copy the script below and paste it into the terminal, then press Enter. It first removes any previous ARAM-TEK setup on the router, then builds it fresh.\n3. Wait for the message \"enrolled\". The router then sends its status every minute."))
         Text(
             script,
             fontFamily = FontFamily.Monospace,
@@ -111,5 +112,56 @@ private fun ScriptStep(script: String, context: Context, onDone: () -> Unit) {
             Text(tr("Copy script"))
         }
         OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text(tr("Done")) }
+    }
+}
+
+/**
+ * Fetches a brand-new setup script for a router that was already added. Getting a fresh script here
+ * invalidates any script fetched earlier for this router, and running it on the router replaces its
+ * whole ARAM-TEK setup (new key pair); the server then swaps the matching peer on the hub to match.
+ */
+@Composable
+fun RouterScriptScreen(routerId: Int, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val session = remember { Session(context) }
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var script by remember { mutableStateOf<String?>(null) }
+
+    fun fetch() {
+        val token = session.token
+        if (token == null) { error = tr("Sign in again"); return }
+        error = null
+        busy = true
+        script = null
+        scope.launch {
+            try {
+                script = withContext(Dispatchers.IO) { ServerApi.routerScript(token, routerId) }
+            } catch (e: ServerException) {
+                error = tr(e.message ?: "Could not reach the server")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    LaunchedEffect(routerId) { fetch() }
+
+    val current = script
+    if (current == null) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(tr("New setup script"), style = MaterialTheme.typography.titleLarge)
+            if (busy) CircularProgressIndicator()
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text(tr("Back")) }
+        }
+    } else {
+        Column(Modifier.fillMaxSize()) {
+            ScriptStep(current, context, onBack, heading = tr("New setup script. Run it on the router:"))
+        }
     }
 }

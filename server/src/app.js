@@ -519,10 +519,14 @@ export function createApp(db, cfg, wgAdapter) {
           const body = await readBody(req);
           const publicKey = cleanName(body.public_key ?? '', 100);
           if (!publicKey) return err(res, 400, 'public_key is required');
+          // A fresh script always resets the router's own wg-isp interface, so it gets a new key pair
+          // each time it is run. If this router already has a different key on the hub, replace that
+          // peer rather than rejecting the request: the old key is gone from the router, so keeping its
+          // hub-side peer around would only leave a stale, unreachable entry.
           if (router.public_key && router.public_key !== publicKey) {
-            return err(res, 409, 'this router is already enrolled with another key; run the script again from the app');
+            try { await wgAdapter.removePeer({ publicKey: router.public_key }); } catch (e) { /* may already be gone */ }
           }
-          if (!router.public_key) {
+          if (!router.public_key || router.public_key !== publicKey) {
             const owner = db.prepare('SELECT email FROM accounts WHERE id = ?').get(router.account_id);
             try {
               await wgAdapter.addPeer({ publicKey, tunnelIp: router.tunnel_ip, comment: `${owner?.email ?? 'unknown'} ${router.serial ?? router.id}` });

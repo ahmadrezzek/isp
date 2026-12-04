@@ -12,7 +12,7 @@ import { buildEnrollScript, rsEscape } from '../src/routeros-script.js';
 import { hashPassword, nowIso } from '../src/util.js';
 
 const SERVER_KEY = 'aP3syXaeKgXOJnduePREpXCVG3eRKLxoETXgYctSOiA=';
-let server, base, db, clientToken, routerId;
+let server, base, db, clientToken, routerId, wg;
 
 async function call(method, path, body, headers = {}) {
   const opts = { method, headers: { ...headers } };
@@ -62,6 +62,21 @@ describe('script generation', () => {
     assert.match(storedScript, /\$c|\$f|\$t/);
   });
 
+  test('the script removes any previous ARAM-TEK setup before recreating it', () => {
+    const s = buildEnrollScript({
+      routerId: 7, enrollToken: 'abc_DEF-123', serverPublicKey: SERVER_KEY, endpoint: '149.50.231.168',
+      endpointPort: 51820, serverTunnelIp: '10.99.0.1', tunnelIp: '10.99.0.9', baseUrl: 'https://aramtek.tech',
+    });
+    // The scheduler, tunnel address, peer and wg-isp interface are each removed before being added again.
+    assert.match(s, /find name="aramtek-heartbeat"\]\] > 0\) do=\{remove/);
+    assert.match(s, /find interface="wg-isp"\]\] > 0\) do=\{remove/);
+    assert.match(s, /find name="wg-isp"\]\] > 0\) do=\{remove/);
+    // The cleanup must run before the fresh `add` lines, not after.
+    const cleanupEnd = s.indexOf('# --- fresh setup');
+    const firstAdd = s.indexOf('add name="wg-isp"');
+    assert.ok(cleanupEnd > 0 && cleanupEnd < firstAdd, 'cleanup happens before the interface is recreated');
+  });
+
   test('unsafe input is refused rather than written into the script', () => {
     assert.throws(() => buildEnrollScript({
       routerId: 1, enrollToken: 'x"; /system reset-configuration; "', serverPublicKey: SERVER_KEY,
@@ -87,7 +102,8 @@ describe('enrollment and heartbeat over HTTP', () => {
     ).run('rs@example.com', '963933900001', hashPassword('router-pass-1'), 'RS', 'RS Net', nowIso(), nowIso()).lastInsertRowid);
     db.prepare("INSERT INTO licences (account_id, serial, plan, status, starts_at, expires_at, created_at) VALUES (?, 'SCRIPTSN01', 'trial', 'active', ?, ?, ?)")
       .run(acc, nowIso(), new Date(Date.now() + 86_400_000).toISOString(), nowIso());
-    server = createApp(db, cfg, new NoneAdapter());
+    wg = new NoneAdapter();
+    server = createApp(db, cfg, wg);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     base = `http://127.0.0.1:${server.address().port}`;
     const login = await call('POST', '/auth/login', { email: 'rs@example.com', password: 'router-pass-1', client_id: 'rs', device_name: 'rs' });
@@ -147,5 +163,21 @@ describe('enrollment and heartbeat over HTTP', () => {
   test('the router is marked online after a heartbeat', async () => {
     const r = await call('GET', '/routers', undefined, { Authorization: `Bearer ${clientToken}` });
     assert.ok(r.body.find((x) => x.id === routerId).last_seen);
+  });
+
+  test('a fresh script run (new key pair) replaces the old hub peer instead of being rejected', async () => {
+    assert.ok(wg.peers.has('PUBKEYROUTER0000000000000000000000000001='), 'old peer present before re-enroll');
+
+    const s = await call('GET', `/routers/${routerId}/script`, undefined, { Authorization: `Bearer ${clientToken}` });
+    const token2 = s.text.match(/:local enrollToken "([^"]+)"/)[1];
+
+    const r = await call('POST', `/routers/${routerId}/ping`, { public_key: 'PUBKEYROUTER0000000000000000000000000002=' }, { Authorization: `Bearer ${token2}` });
+    assert.equal(r.status, 200, r.text);
+
+    assert.ok(!wg.peers.has('PUBKEYROUTER0000000000000000000000000001='), 'stale hub peer removed');
+    assert.ok(wg.peers.has('PUBKEYROUTER0000000000000000000000000002='), 'new hub peer added');
+
+    const row = db.prepare('SELECT public_key FROM routers WHERE id = ?').get(routerId);
+    assert.equal(row.public_key, 'PUBKEYROUTER0000000000000000000000000002=');
   });
 });
