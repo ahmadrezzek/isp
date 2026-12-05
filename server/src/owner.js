@@ -182,21 +182,22 @@ export function createOwnerRoutes(db, cfg, wgAdapter) {
       return true;
     }
 
+    // A licence authorises one router; it carries no serial up front. The client attaches it to
+    // whichever real router they add from the app, which is when `serial` gets filled in (see /routers
+    // in app.js). This also means one account can only ever have one router at a time, regardless of
+    // how many licences it holds.
     if (method === 'POST' && parts[2] === 'accounts' && parts[4] === 'licences') {
       const accountId = accountIdOf(parts, 3);
       if (!db.prepare('SELECT id FROM accounts WHERE id = ?').get(accountId)) return fail(res, 404, 'account not found'), true;
       const body = await readJson(req);
-      const serial = String(body.serial ?? '').trim().toUpperCase();
-      if (!/^[A-Z0-9]{6,32}$/.test(serial)) return fail(res, 400, 'serial must be 6 to 32 letters or digits'), true;
       const days = Number(body.days ?? cfg.trialDays);
       if (!Number.isInteger(days) || days < 0 || days > 3650) return fail(res, 400, 'days must be 0 to 3650'), true;
-      if (db.prepare('SELECT id FROM licences WHERE serial = ?').get(serial)) return fail(res, 409, 'serial already licensed'), true;
       const now = nowIso();
       const expires = new Date(Date.now() + days * 86_400_000).toISOString();
-      const id = Number(db.prepare("INSERT INTO licences (account_id, serial, plan, status, starts_at, expires_at, created_at) VALUES (?, ?, 'trial', 'active', ?, ?, ?)")
-        .run(accountId, serial, now, expires, now).lastInsertRowid);
-      audit(accountId, actor, 'licence.create', serial);
-      send(res, 200, { id, serial, expires_at: expires });
+      const id = Number(db.prepare("INSERT INTO licences (account_id, serial, plan, status, starts_at, expires_at, created_at) VALUES (?, NULL, 'trial', 'active', ?, ?, ?)")
+        .run(accountId, now, expires, now).lastInsertRowid);
+      audit(accountId, actor, 'licence.create', `+${days}d`);
+      send(res, 200, { id, expires_at: expires });
       return true;
     }
 
@@ -209,7 +210,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter) {
       const base = Math.max(Date.now(), Date.parse(lic.expires_at));
       const expires = new Date(base + days * 86_400_000).toISOString();
       db.prepare("UPDATE licences SET expires_at = ?, status = 'active' WHERE id = ?").run(expires, lic.id);
-      audit(lic.account_id, actor, 'licence.extend', `${lic.serial} +${days}`);
+      audit(lic.account_id, actor, 'licence.extend', `${lic.serial ?? 'no router yet'} +${days}`);
       send(res, 200, { id: lic.id, expires_at: expires });
       return true;
     }

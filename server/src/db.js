@@ -23,11 +23,13 @@ CREATE TABLE IF NOT EXISTS devices (
   last_seen TEXT NOT NULL,
   UNIQUE (account_id, client_id)
 );
--- One licence per router serial. The licence follows the serial; a router replacement moves it.
+-- A licence authorises one router on the account; it carries no serial up front. Its "serial" column
+-- mirrors whichever router currently uses it (set when the client adds or replaces their router),
+-- purely so the owner panel and the client can see which physical router a licence covers.
 CREATE TABLE IF NOT EXISTS licences (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  serial TEXT NOT NULL UNIQUE,
+  serial TEXT UNIQUE,
   plan TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active',
   starts_at TEXT NOT NULL,
@@ -118,6 +120,28 @@ export function openDb(path) {
   }
   // The old account-keyed licences table is dropped: the server has no production data yet.
   db.exec('DROP TABLE IF EXISTS licenses');
+  // Licences created before this stopped requiring a serial up front: rebuild the table so `serial`
+  // is nullable (SQLite cannot drop a NOT NULL constraint in place).
+  const licCol = db.prepare('PRAGMA table_info(licences)').all().find((c) => c.name === 'serial');
+  if (licCol && licCol.notnull) {
+    db.exec(`
+      CREATE TABLE licences_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        serial TEXT UNIQUE,
+        plan TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        starts_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO licences_new (id, account_id, serial, plan, status, starts_at, expires_at, created_at)
+        SELECT id, account_id, serial, plan, status, starts_at, expires_at, created_at FROM licences;
+      DROP TABLE licences;
+      ALTER TABLE licences_new RENAME TO licences;
+      CREATE INDEX IF NOT EXISTS licences_account ON licences(account_id);
+    `);
+  }
   const rcols = db.prepare('PRAGMA table_info(routers)').all().map((c) => c.name);
   if (!rcols.includes('serial')) db.exec('ALTER TABLE routers ADD COLUMN serial TEXT');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS routers_serial ON routers(serial)');

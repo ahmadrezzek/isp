@@ -41,9 +41,10 @@ function adminPost(body) {
   return client.post('/admin/accounts', { full_name: 'Test Client', network_name: 'Test Net', ...body }, ADMIN);
 }
 
-// The owner adds a licence for one router serial.
-function adminLicence(accountId, serial, extra = {}) {
-  return client.post(`/admin/accounts/${accountId}/licences`, { serial, ...extra }, ADMIN);
+// The owner adds a licence to the account. It authorises one router; which serial that is comes
+// later, whenever the client adds their router from the app.
+function adminLicence(accountId, extra = {}) {
+  return client.post(`/admin/accounts/${accountId}/licences`, extra, ADMIN);
 }
 
 async function login(email, password, clientId = 'dev') {
@@ -190,16 +191,16 @@ describe('routers', () => {
     const created = await adminPost({ email: 'rt@example.com', phone: '963933300001', password: 'password123' });
     accountId = created.body.id;
     tok = await login('rt@example.com', 'password123', 'rt-dev');
-    const lic = await adminLicence(accountId, 'RTR000001A', { days: 30 });
-    assert.equal(lic.status, 200, JSON.stringify(lic.body));
   });
 
-  test('POST /routers refuses a serial that has no licence of this account', async () => {
-    const r = await client.post('/routers', { serial: 'NOTMINE0001', name: 'x' }, client.auth(tok));
+  test('POST /routers refuses an account with no active licence', async () => {
+    const r = await client.post('/routers', { serial: 'RTR000001A', name: 'x' }, client.auth(tok));
     assert.equal(r.status, 403);
   });
 
-  test('POST /routers with a licensed serial creates the router', async () => {
+  test('POST /routers with an active licence creates the router by its own serial', async () => {
+    const lic = await adminLicence(accountId, { days: 30 });
+    assert.equal(lic.status, 200, JSON.stringify(lic.body));
     const r = await client.post('/routers', { serial: 'rtr000001a', name: 'HQ router' }, client.auth(tok));
     assert.equal(r.status, 201, JSON.stringify(r.body));
     assert.equal(r.body.serial, 'RTR000001A');
@@ -211,6 +212,13 @@ describe('routers', () => {
 
   test('the same serial cannot be added twice', async () => {
     const r = await client.post('/routers', { serial: 'RTR000001A', name: 'again' }, client.auth(tok));
+    assert.equal(r.status, 409);
+  });
+
+  test('a second router is refused even with another active licence: one account, one router', async () => {
+    const lic2 = await adminLicence(accountId, { days: 30 });
+    assert.equal(lic2.status, 200);
+    const r = await client.post('/routers', { serial: 'SECOND0001', name: 'y' }, client.auth(tok));
     assert.equal(r.status, 409);
   });
 
@@ -260,13 +268,18 @@ describe('router replacement', () => {
     const created = await adminPost({ email: 'swap@example.com', phone: '963933310001', password: 'password123' });
     accountId = created.body.id;
     tok = await login('swap@example.com', 'password123', 'swap-dev');
-    await adminLicence(accountId, 'OLDRTR0001', { days: 30 });
-    await adminLicence(accountId, 'SPARE00002', { days: 30 });
+    await adminLicence(accountId, { days: 30 });
     const r = await client.post('/routers', { serial: 'OLDRTR0001', name: 'Tower' }, client.auth(tok));
     routerId = r.body.id;
+
+    // Another account's router already holds 'SPARE00002', for the duplicate-serial check below.
+    const other = await adminPost({ email: 'swap-other@example.com', phone: '963933310002', password: 'password123' });
+    await adminLicence(other.body.id, { days: 30 });
+    const otherTok = await login('swap-other@example.com', 'password123', 'swap-other-dev');
+    await client.post('/routers', { serial: 'SPARE00002', name: 'Other' }, client.auth(otherTok));
   });
 
-  test('replacing with a serial that already has a licence is refused', async () => {
+  test('replacing with a serial already used by another router is refused', async () => {
     const r = await client.post(`/routers/${routerId}/replace`, { serial: 'SPARE00002' }, client.auth(tok));
     assert.equal(r.status, 409);
   });
@@ -362,8 +375,9 @@ describe('licence tokens', () => {
     const created = await adminPost({ email: 'lic@example.com', phone: '963944500001', password: 'password123' });
     accountId = created.body.id;
     tok = await login('lic@example.com', 'password123', 'lic-dev');
-    const lic = await adminLicence(accountId, 'LICSERIAL01', { days: 14 });
+    const lic = await adminLicence(accountId, { days: 14 });
     licenceId = lic.body.id;
+    await client.post('/routers', { serial: 'LICSERIAL01', name: 'HQ' }, client.auth(tok));
     const pk = await client.get('/licence/public-key');
     publicKey = createPublicKey(pk.body.public_key);
   });
@@ -375,6 +389,7 @@ describe('licence tokens', () => {
     const payload = verifyLicence(r.body.licences[0].token, publicKey);
     assert.ok(payload, 'signature must verify');
     assert.equal(payload.account_id, accountId);
+    // The licence's serial mirrors whichever router the account added, once it has one.
     assert.equal(payload.serial, 'LICSERIAL01');
     assert.equal(payload.licence_id, licenceId);
     assert.ok(Date.parse(payload.offline_until) > Date.now());
@@ -405,16 +420,11 @@ describe('licence tokens', () => {
 
   test('a licence with zero days gets no token', async () => {
     const created = await adminPost({ email: 'expired@example.com', phone: '963944500002', password: 'password123' });
-    await adminLicence(created.body.id, 'EXPIRED001', { days: 0 });
+    await adminLicence(created.body.id, { days: 0 });
     const t = await login('expired@example.com', 'password123', 'exp-dev');
     const r = await client.get('/licence/tokens', client.auth(t));
     assert.equal(r.status, 200);
     assert.deepEqual(r.body.licences, []);
-  });
-
-  test('a serial cannot be licensed twice', async () => {
-    const r = await adminLicence(accountId, 'LICSERIAL01', { days: 5 });
-    assert.equal(r.status, 409);
   });
 
   test('a token is refused without a device session', async () => {

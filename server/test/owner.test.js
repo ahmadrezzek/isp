@@ -121,18 +121,18 @@ describe('owner actions', () => {
     accountId = r.body.id;
   });
 
-  test('add a licence for a router serial', async () => {
-    const r = await call('POST', `/owner/api/accounts/${accountId}/licences`, { serial: 'PANEL00001', days: 10 }, withCookie());
+  test('add a licence to the account (no serial yet: the client attaches it to their own router)', async () => {
+    const r = await call('POST', `/owner/api/accounts/${accountId}/licences`, { days: 10 }, withCookie());
     assert.equal(r.status, 200, r.text);
     licenceId = r.body.id;
   });
 
-  test('the account list shows the licence as active', async () => {
+  test('the account list shows the licence as active, with no serial until a router is added', async () => {
     const r = await call('GET', '/owner/api/accounts', undefined, withCookie());
     const acc = r.body.find((a) => a.id === accountId);
     assert.ok(acc);
     assert.equal(acc.licences.length, 1);
-    assert.equal(acc.licences[0].serial, 'PANEL00001');
+    assert.equal(acc.licences[0].serial, null);
     assert.equal(acc.licences[0].active, true);
   });
 
@@ -140,11 +140,6 @@ describe('owner actions', () => {
     const r = await call('POST', `/owner/api/licences/${licenceId}/extend`, { days: 30 }, withCookie());
     assert.equal(r.status, 200, r.text);
     assert.ok(Date.parse(r.body.expires_at) > Date.now() + 39 * 86_400_000);
-  });
-
-  test('a duplicate serial is refused', async () => {
-    const r = await call('POST', `/owner/api/accounts/${accountId}/licences`, { serial: 'PANEL00001', days: 5 }, withCookie());
-    assert.equal(r.status, 409);
   });
 
   test('disable and re-enable the account', async () => {

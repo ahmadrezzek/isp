@@ -151,7 +151,7 @@
     });
     return el('div', { class: 'lic row' },
       el('div', { style: 'flex:1 1 200px' },
-        el('div', {}, el('code', { text: l.serial }), ' — ', el('span', { class: l.active ? 'ok' : 'bad', text: state })),
+        el('div', {}, l.serial ? el('code', { text: l.serial }) : el('span', { class: 'muted', text: 'بانتظار إضافة الراوتر من التطبيق' }), ' — ', el('span', { class: l.active ? 'ok' : 'bad', text: state })),
         el('div', { class: 'muted', text: `ينتهي: ${new Date(l.expires_at).toLocaleString('ar')}` }),
       ),
       days, btn,
@@ -159,17 +159,16 @@
   }
 
   function addLicenceForm(accountId) {
-    const serial = el('input', { name: 'serial', placeholder: 'سيريال الراوتر (6–32 حرفاً أو رقماً)', maxlength: '32' });
     const days = el('input', { name: 'days', type: 'number', min: '0', max: '3650', value: '14', placeholder: 'أيام التجربة', style: 'flex:0 0 120px' });
     const btn = el('button', { type: 'button', text: 'إضافة ترخيص' });
     btn.addEventListener('click', async () => {
       try {
-        const r = await api('POST', `/accounts/${accountId}/licences`, { serial: serial.value, days: Number(days.value) });
-        say(`أُضيف الترخيص للسيريال ${r.serial}`);
+        await api('POST', `/accounts/${accountId}/licences`, { days: Number(days.value) });
+        say('أُضيف الترخيص. يضيف العميل راوتره بالسيريال من التطبيق.');
         loadAccounts();
       } catch (err) { say(err.message, true); }
     });
-    return el('div', { class: 'lic row' }, el('strong', { text: 'ترخيص جديد' }), serial, days, btn);
+    return el('div', { class: 'lic row' }, el('strong', { text: 'ترخيص جديد (راوتر واحد)' }), days, btn);
   }
 
   function resetPasswordForm(accountId) {

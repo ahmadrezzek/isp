@@ -131,11 +131,13 @@ export function createApp(db, cfg, wgAdapter) {
     db.prepare('INSERT INTO audit (at, account_id, actor, action, detail) VALUES (?, ?, ?, ?, ?)')
       .run(nowIso(), accountId, actor, action, detail);
 
-  // The licence that covers a serial for this account, or an error response.
-  function licenceForSerial(res, accountId, serial) {
-    const lic = db.prepare('SELECT * FROM licences WHERE serial = ? AND account_id = ?').get(serial, accountId);
-    if (!lic || lic.status !== 'active') { err(res, 403, 'no active licence for this serial'); return null; }
-    if (new Date(lic.expires_at) < new Date()) { err(res, 403, 'licence expired'); return null; }
+  // One active, unexpired licence on the account, or an error response. A licence authorises exactly
+  // one router; which physical router is a separate question (see the router count check at /routers).
+  function activeLicence(res, accountId) {
+    const lic = db.prepare(
+      "SELECT * FROM licences WHERE account_id = ? AND status = 'active' AND expires_at > ? ORDER BY expires_at DESC LIMIT 1",
+    ).get(accountId, nowIso());
+    if (!lic) { err(res, 403, 'no active licence for this account'); return null; }
     return lic;
   }
 
@@ -194,25 +196,23 @@ export function createApp(db, cfg, wgAdapter) {
         return ok(res, accounts);
       }
 
-      // ---- admin: add a licence for one router serial -------------------------------
+      // ---- admin: add a licence to an account (no serial: it authorises one router, whichever ----
+      // ---- serial the client later adds from the app) -------------------------------------------
       if (method === 'POST' && parts[0] === 'admin' && parts[1] === 'accounts' && parts[3] === 'licences' && parts.length === 4) {
         if (!adminAuthorised(req)) return err(res, 403, 'forbidden');
         const accountId = Number(parts[2]);
         if (!db.prepare('SELECT id FROM accounts WHERE id = ?').get(accountId)) return err(res, 404, 'account not found');
         const body = await readBody(req);
-        const serial = normaliseSerial(body.serial);
-        if (!serial) return err(res, 400, 'serial is required (6 to 32 letters or digits)');
         const plan = cleanName(body.plan ?? 'trial', 20);
         const days = body.days === undefined ? cfg.trialDays : Number(body.days);
         if (!Number.isInteger(days) || days < 0 || days > 3650) return err(res, 400, 'days must be an integer from 0 to 3650');
-        if (db.prepare('SELECT id FROM licences WHERE serial = ?').get(serial)) return err(res, 409, 'serial already licensed');
         const now = nowIso();
         const expiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
         const id = Number(db.prepare(
-          "INSERT INTO licences (account_id, serial, plan, status, starts_at, expires_at, created_at) VALUES (?, ?, ?, 'active', ?, ?, ?)",
-        ).run(accountId, serial, plan, now, expiresAt, now).lastInsertRowid);
-        audit(accountId, 'owner', 'licence.create', serial);
-        return ok(res, { id, serial, expires_at: expiresAt });
+          "INSERT INTO licences (account_id, serial, plan, status, starts_at, expires_at, created_at) VALUES (?, NULL, ?, 'active', ?, ?, ?)",
+        ).run(accountId, plan, now, expiresAt, now).lastInsertRowid);
+        audit(accountId, 'owner', 'licence.create', `+${days}d`);
+        return ok(res, { id, expires_at: expiresAt });
       }
 
       // ---- admin: extend one licence after payment ----------------------------------
@@ -226,7 +226,7 @@ export function createApp(db, cfg, wgAdapter) {
         const base = Math.max(Date.now(), Date.parse(lic.expires_at));
         const newExpiry = new Date(base + days * 86_400_000).toISOString();
         db.prepare("UPDATE licences SET expires_at = ?, status = 'active' WHERE id = ?").run(newExpiry, lic.id);
-        audit(lic.account_id, 'owner', 'licence.extend', `${lic.serial} +${days}`);
+        audit(lic.account_id, 'owner', 'licence.extend', `${lic.serial ?? 'no router yet'} +${days}`);
         return ok(res, { id: lic.id, serial: lic.serial, expires_at: newExpiry });
       }
 
@@ -361,13 +361,24 @@ export function createApp(db, cfg, wgAdapter) {
         return ok(res, routers);
       }
 
-      // ---- add router by serial: the serial must have a licence of this account -----
+      // ---- add router by serial: the account needs one active licence and no router yet ---------
       if (method === 'POST' && parts[0] === 'routers' && parts.length === 1) {
         if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
         const body = await readBody(req);
         const serial = normaliseSerial(body.serial);
         if (!serial) return err(res, 400, 'serial is required');
-        if (!licenceForSerial(res, req.account.id, serial)) return;
+        // Prefer a licence that already carries this exact serial (e.g. the router was deleted and is
+        // being re-added): reusing it avoids a UNIQUE clash with itself when an account holds more than
+        // one licence. Otherwise fall back to any active licence.
+        let lic = db.prepare(
+          "SELECT * FROM licences WHERE account_id = ? AND serial = ? AND status = 'active' AND expires_at > ?",
+        ).get(req.account.id, serial, nowIso());
+        if (!lic) {
+          lic = activeLicence(res, req.account.id);
+          if (!lic) return;
+        }
+        const existingCount = db.prepare('SELECT COUNT(*) AS n FROM routers WHERE account_id = ?').get(req.account.id).n;
+        if (existingCount >= 1) return err(res, 409, 'this account already has a router; remove it first or replace it');
         if (db.prepare('SELECT id FROM routers WHERE serial = ?').get(serial)) return err(res, 409, 'this router is already added');
         const name = cleanName(body.name ?? 'Router', 60);
         const index = nextTunnelIndex(db);
@@ -376,6 +387,13 @@ export function createApp(db, cfg, wgAdapter) {
         const id = Number(db.prepare(
           'INSERT INTO routers (account_id, name, serial, tunnel_index, tunnel_ip, created_at) VALUES (?, ?, ?, ?, ?, ?)',
         ).run(req.account.id, name, serial, index, tunnelIp, now).lastInsertRowid);
+        // The licence's serial just mirrors the account's one router, for display in the owner panel and /account.
+        if (lic.serial !== serial) {
+          // Clear this serial off any other (e.g. expired) licence of this account that still holds it,
+          // so the UNIQUE constraint on licences.serial can't collide with a stale, no-longer-relevant row.
+          db.prepare('UPDATE licences SET serial = NULL WHERE account_id = ? AND serial = ? AND id != ?').run(req.account.id, serial, lic.id);
+          db.prepare('UPDATE licences SET serial = ? WHERE id = ?').run(serial, lic.id);
+        }
         audit(req.account.id, req.account.email, 'router.add', serial);
         return json(res, 201, { id, name, serial, tunnel_ip: tunnelIp });
       }
