@@ -36,7 +36,10 @@ import java.time.Instant
 /** A router is online when it sent a heartbeat in the last 3 minutes. */
 private const val ONLINE_MS = 180_000L
 
-private data class RouterRow(val id: Int, val name: String, val serial: String, val tunnelIp: String, val lastSeenMs: Long?, val latencyMs: Int?)
+private data class RouterRow(
+    val id: Int, val name: String, val serial: String, val tunnelIp: String, val lastSeenMs: Long?, val latencyMs: Int?,
+    val cpu: Int?, val memFreeKb: Int?, val memTotalKb: Int?,
+)
 
 private fun parseRows(arr: org.json.JSONArray): List<RouterRow> = (0 until arr.length()).map {
     val o: JSONObject = arr.getJSONObject(it)
@@ -48,6 +51,9 @@ private fun parseRows(arr: org.json.JSONArray): List<RouterRow> = (0 until arr.l
         lastSeenMs = o.optString("last_seen").takeIf { s -> s.isNotBlank() && s != "null" }
             ?.let { s -> runCatching { Instant.parse(s).toEpochMilli() }.getOrNull() },
         latencyMs = if (o.isNull("latency_ms")) null else o.optInt("latency_ms"),
+        cpu = if (o.isNull("cpu")) null else o.optInt("cpu"),
+        memFreeKb = if (o.isNull("mem_free_kb")) null else o.optInt("mem_free_kb"),
+        memTotalKb = if (o.isNull("mem_total_kb")) null else o.optInt("mem_total_kb"),
     )
 }
 
@@ -104,6 +110,15 @@ private fun RouterCard(r: RouterRow, onScript: (Int) -> Unit) {
             else (r.latencyMs?.let { "${tr("Latency")}: $it ms  ·  " } ?: "") + tr("Last seen") + ": " +
                 java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(r.lastSeenMs))
         )
+        if (r.cpu != null || (r.memFreeKb != null && r.memTotalKb != null && r.memTotalKb > 0)) {
+            val parts = mutableListOf<String>()
+            r.cpu?.let { parts += "${tr("CPU")}: $it%" }
+            if (r.memFreeKb != null && r.memTotalKb != null && r.memTotalKb > 0) {
+                val usedPct = 100 - (r.memFreeKb * 100 / r.memTotalKb)
+                parts += "${tr("Memory")}: $usedPct% (${r.memTotalKb / 1024}MB)"
+            }
+            Text(parts.joinToString("  ·  "), style = MaterialTheme.typography.bodySmall)
+        }
         OutlinedButton(onClick = { onScript(r.id) }, modifier = Modifier.fillMaxWidth()) {
             Text(tr("Get a new setup script"))
         }

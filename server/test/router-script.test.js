@@ -162,7 +162,11 @@ describe('enrollment and heartbeat over HTTP', () => {
 
   test('the router is marked online after a heartbeat', async () => {
     const r = await call('GET', '/routers', undefined, { Authorization: `Bearer ${clientToken}` });
-    assert.ok(r.body.find((x) => x.id === routerId).last_seen);
+    const row = r.body.find((x) => x.id === routerId);
+    assert.ok(row.last_seen);
+    // The client sees its router's latest CPU/memory too, not just the owner panel.
+    assert.equal(row.cpu, 100);
+    assert.equal(row.mem_free_kb, null);
   });
 
   test('a fresh script run (new key pair) replaces the old hub peer instead of being rejected', async () => {

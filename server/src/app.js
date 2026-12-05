@@ -355,7 +355,10 @@ export function createApp(db, cfg, wgAdapter) {
       if (method === 'GET' && parts[0] === 'routers' && parts.length === 1) {
         if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
         const routers = db.prepare(`
-          SELECT id, name, serial, tunnel_ip, public_key, enrolled_at, last_seen, latency_ms, api_port, api_scheme
+          SELECT id, name, serial, tunnel_ip, public_key, enrolled_at, last_seen, latency_ms, api_port, api_scheme,
+                 (SELECT cpu FROM metrics m WHERE m.router_id = routers.id ORDER BY m.id DESC LIMIT 1) AS cpu,
+                 (SELECT mem_free_kb FROM metrics m WHERE m.router_id = routers.id ORDER BY m.id DESC LIMIT 1) AS mem_free_kb,
+                 (SELECT mem_total_kb FROM metrics m WHERE m.router_id = routers.id ORDER BY m.id DESC LIMIT 1) AS mem_total_kb
           FROM routers WHERE account_id = ?
         `).all(req.account.id);
         return ok(res, routers);
