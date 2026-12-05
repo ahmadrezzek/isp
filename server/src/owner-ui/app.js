@@ -242,6 +242,16 @@
     return btn;
   }
 
+  function healthCell(r) {
+    const parts = [];
+    if (r.cpu != null) parts.push(`${r.cpu}%`);
+    if (r.mem_free_kb != null && r.mem_total_kb > 0) {
+      const usedPct = 100 - Math.round((r.mem_free_kb * 100) / r.mem_total_kb);
+      parts.push(`ذاكرة ${usedPct}%`);
+    }
+    return parts.length ? parts.join(' · ') : '—';
+  }
+
   async function loadRouters() {
     try {
       const rows = await api('GET', '/routers');
@@ -253,6 +263,7 @@
         el('td', {}, el('code', { text: r.tunnel_ip })),
         el('td', { text: r.last_seen ? new Date(r.last_seen).toLocaleString('ar') : 'لم يتصل بعد' }),
         el('td', { text: r.latency_ms != null ? `${r.latency_ms} ms` : '—' }),
+        el('td', { text: healthCell(r) }),
         el('td', {}, deleteRouterButton(r)),
       )));
     } catch (err) { say(err.message, true); }
