@@ -43,8 +43,9 @@ before(async () => {
   addAccount('off@example.com', '963933800003', 'Off', 'Off Net', 'off-password-3', 1);
   db.prepare("INSERT INTO licences (account_id, serial, plan, status, starts_at, expires_at, created_at) VALUES (?, 'WEBSERIAL01', 'trial', 'active', ?, ?, ?)")
     .run(mine, nowIso(), new Date(Date.now() + 10 * 86_400_000).toISOString(), nowIso());
-  db.prepare("INSERT INTO routers (account_id, name, serial, tunnel_index, tunnel_ip, created_at, last_seen) VALUES (?, 'Tower', 'WEBSERIAL01', 2, '10.99.0.2', ?, NULL)")
-    .run(mine, nowIso());
+  const routerId = Number(db.prepare("INSERT INTO routers (account_id, name, serial, tunnel_index, tunnel_ip, created_at, last_seen) VALUES (?, 'Tower', 'WEBSERIAL01', 2, '10.99.0.2', ?, NULL)")
+    .run(mine, nowIso()).lastInsertRowid);
+  db.prepare('INSERT INTO metrics (router_id, at, online, cpu, mem_free_kb, mem_total_kb) VALUES (?, ?, 1, 9, 400, 1000)').run(routerId, nowIso());
   server = createApp(db, cfg, new NoneAdapter());
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -131,6 +132,9 @@ describe('client dashboard', () => {
     assert.equal(r.body.licences[0].active, true);
     assert.equal(r.body.routers.length, 1);
     assert.equal(r.body.routers[0].online, false);
+    // The website dashboard shows the same CPU/memory health the app and owner panel see.
+    assert.equal(r.body.routers[0].cpu, 9);
+    assert.equal(r.body.routers[0].mem_free_kb, 400);
     assert.equal(r.body.live, false, 'no live data while the router is offline');
     assert.ok(!JSON.stringify(r.body).includes('Secret Net'), 'no other account data');
     assert.ok(!JSON.stringify(r.body).includes('password'), 'no password fields');

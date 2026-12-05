@@ -117,8 +117,13 @@ export function createWebRoutes(db, cfg, ownerRoutes) {
     const licences = db.prepare('SELECT id, serial, plan, status, expires_at FROM licences WHERE account_id = ? ORDER BY id').all(acc.id)
       .map((l) => ({ ...l, active: l.status === 'active' && Date.parse(l.expires_at) > now }));
     const limit = cfg.onlineSeconds * 1000;
-    const routers = db.prepare('SELECT id, name, serial, tunnel_ip, enrolled_at, last_seen, latency_ms FROM routers WHERE account_id = ? ORDER BY id')
-      .all(acc.id)
+    const routers = db.prepare(`
+      SELECT id, name, serial, tunnel_ip, enrolled_at, last_seen, latency_ms,
+             (SELECT cpu FROM metrics m WHERE m.router_id = routers.id ORDER BY m.id DESC LIMIT 1) AS cpu,
+             (SELECT mem_free_kb FROM metrics m WHERE m.router_id = routers.id ORDER BY m.id DESC LIMIT 1) AS mem_free_kb,
+             (SELECT mem_total_kb FROM metrics m WHERE m.router_id = routers.id ORDER BY m.id DESC LIMIT 1) AS mem_total_kb
+      FROM routers WHERE account_id = ? ORDER BY id
+    `).all(acc.id)
       .map((r) => ({ ...r, online: !!r.last_seen && now - Date.parse(r.last_seen) < limit }));
     const activity = db.prepare('SELECT at, actor, action, detail FROM audit WHERE account_id = ? ORDER BY id DESC LIMIT 30').all(acc.id);
     send(res, 200, {
