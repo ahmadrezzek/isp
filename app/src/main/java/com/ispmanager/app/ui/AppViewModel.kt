@@ -722,6 +722,53 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         monitorInstalled.value = try { a.monitorInstalled() } catch (e: Exception) { null }
     }
 
+    // ---- hotspot: page templates (login/status/logout skins) -----------------------------
+    private val hotspotTemplateStore = com.ispmanager.app.data.HotspotTemplateStore(app)
+    val hotspotTemplate = MutableStateFlow(hotspotTemplateStore.load())
+
+    /** Saves the account's hotspot template choice on the phone only; no router call. */
+    fun saveHotspotTemplateLocally(data: com.ispmanager.app.data.HotspotTemplateData) {
+        hotspotTemplateStore.save(data)
+        hotspotTemplate.value = data
+    }
+
+    /**
+     * Saves [data] locally, builds the three pages for its chosen skin, and pushes them to the
+     * active router's hotspot html-directory (RouterOS's own default, "hotspot", since no
+     * per-server override is read here). SSH/SFTP fallback reuses the router's own REST login,
+     * since hotspot pages live on the same device the active connection already authenticates to.
+     */
+    fun pushHotspotTemplate(data: com.ispmanager.app.data.HotspotTemplateData, onDone: (Result<Unit>) -> Unit) {
+        val conn = activeConn()
+        val a = api()
+        if (conn == null || a == null) {
+            onDone(Result.failure(IllegalStateException(tr("Add a router in the router settings first."))))
+            return
+        }
+        saveHotspotTemplateLocally(data)
+        val skin = com.ispmanager.app.data.HOTSPOT_SKINS.firstOrNull { it.id == data.skinId }
+            ?: com.ispmanager.app.data.HOTSPOT_SKINS.first()
+        val pages = mapOf(
+            "login.html" to com.ispmanager.app.data.buildLoginPage(skin, data),
+            "status.html" to com.ispmanager.app.data.buildStatusPage(skin, data),
+            "logout.html" to com.ispmanager.app.data.buildLogoutPage(skin, data)
+        )
+        viewModelScope.launch {
+            loading.value = true
+            try {
+                com.ispmanager.app.data.HotspotPush.pushHotspotPages(
+                    a, conn, "hotspot", pages,
+                    com.ispmanager.app.data.SshCreds(conn.username, conn.password, 22)
+                )
+                onDone(Result.success(Unit))
+            } catch (e: Exception) {
+                onDone(Result.failure(e))
+            } finally {
+                loading.value = false
+            }
+        }
+    }
+
     val monitorInstalled = MutableStateFlow<Boolean?>(null)
     val hotspotTest = MutableStateFlow<List<String>?>(null)
     val cards = MutableStateFlow<List<com.ispmanager.app.data.HotspotCard>>(emptyList())
