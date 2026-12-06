@@ -58,4 +58,5 @@ dependencies {
     implementation("com.github.mwiede:jsch:0.2.20")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     implementation("com.wireguard.android:tunnel:1.0.20230706")
+    testImplementation("junit:junit:4.13.2")
 }
