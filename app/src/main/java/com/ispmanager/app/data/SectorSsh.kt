@@ -5,6 +5,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.JSch
+import com.jcraft.jsch.Session
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -138,7 +139,12 @@ class SectorReportStore(context: Context) {
 
 /** Reads a sector radio over SSH. Ubiquiti airOS and MikroTik are supported; each has its own commands. */
 object SectorSsh {
-    internal fun exec(host: String, c: SshCreds, secrets: SectorSecrets?, command: String, connectMs: Int? = null): String {
+    /**
+     * Opens and connects a jsch [Session] to [host], with the cipher/kex setup old radios need
+     * and trust-on-first-use fingerprint pinning. Shared by [exec] and by [HotspotPagePush]'s
+     * SFTP fallback, so both speak to a device the same way. Caller disconnects the session.
+     */
+    internal fun openSession(host: String, c: SshCreds, secrets: SectorSecrets?, connectMs: Int? = null): Session {
         val jsch = JSch()
         val session = jsch.getSession(c.user, host, c.port)
         session.setPassword(c.password)
@@ -151,15 +157,23 @@ object SectorSsh {
         session.setConfig("mac.s2c", "hmac-sha2-256,hmac-sha1")
         session.setConfig("mac.c2s", "hmac-sha2-256,hmac-sha1")
         session.setConfig("PreferredAuthentications", "password,keyboard-interactive")
-        try {
-            session.connect(connectMs ?: 8000)
-            // Trust on first use: the radio's key is remembered and must not change.
-            val fp = session.hostKey.getFingerPrint(jsch)
-            if (secrets != null) {
-                val known = secrets.fingerprint(host)
-                if (known == null) secrets.setFingerprint(host, fp)
-                else if (known != fp) throw IllegalStateException("The radio's SSH key changed. Remove the saved login and set it again if this is expected.")
+        session.connect(connectMs ?: 8000)
+        // Trust on first use: the device's key is remembered and must not change.
+        val fp = session.hostKey.getFingerPrint(jsch)
+        if (secrets != null) {
+            val known = secrets.fingerprint(host)
+            if (known == null) secrets.setFingerprint(host, fp)
+            else if (known != fp) {
+                session.disconnect()
+                throw IllegalStateException("The radio's SSH key changed. Remove the saved login and set it again if this is expected.")
             }
+        }
+        return session
+    }
+
+    internal fun exec(host: String, c: SshCreds, secrets: SectorSecrets?, command: String, connectMs: Int? = null): String {
+        val session = openSession(host, c, secrets, connectMs)
+        try {
             val ch = session.openChannel("exec") as ChannelExec
             ch.setCommand(command)
             val input = ch.inputStream

@@ -420,6 +420,19 @@ class RouterApi(private val conn: RouterConn) {
         call("DELETE", "/file/" + enc(id))
     }
 
+    /** The contents of a file at [name] (which may include subdirectories, e.g. "hotspot/login.html"), or null if it does not exist. */
+    suspend fun readFile(name: String): String? = try {
+        val obj = JSONObject(call("GET", "/file/" + enc(name)))
+        obj.optString("contents").takeIf { obj.has("contents") }
+    } catch (e: RouterException) {
+        null
+    }
+
+    /** Creates or overwrites a file at [name] with [contents]. Throws [RouterException] on failure. */
+    suspend fun writeFile(name: String, contents: String) {
+        call("PUT", "/file/" + enc(name), JSONObject().put("contents", contents))
+    }
+
     // ---- Usage counters, logs ------------------------------------------------
 
     /** PPPoE session byte counters: username -> (downloaded by subscriber, uploaded by subscriber). */
