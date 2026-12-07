@@ -1127,6 +1127,22 @@ object ArabicStrings {
         "Connect" to "اتصال",
         "Could not start the connection" to "تعذّر بدء الاتصال",
         "Could not stop the connection" to "تعذّر إيقاف الاتصال",
-        "Permission to use the VPN was not granted" to "لم يُمنح إذن استخدام VPN"
+        "Permission to use the VPN was not granted" to "لم يُمنح إذن استخدام VPN",
+        // hotspot page templates
+        "Pages" to "الصفحات",
+        "Visual style" to "الطراز المرئي",
+        "Welcome message" to "عبارة الترحيب",
+        "Points of sale" to "نقاط البيع",
+        "Add a point of sale" to "إضافة نقطة بيع",
+        "Admin and maintenance numbers" to "أرقام الإدارة والصيانة",
+        "Add a number" to "إضافة رقم",
+        "Push to router" to "إرسال إلى الراوتر",
+        "Push the hotspot pages?" to "إرسال صفحات الهوتسبوت؟",
+        "The pages already on the router will be kept as a backup, not deleted, in case you need to go back." to "ستبقى الصفحات الموجودة حاليًا على الراوتر كنسخة احتياطية ولن تُحذف، في حال احتجت الرجوع إليها.",
+        "Push" to "إرسال",
+        "Hotspot pages pushed to the router" to "تم إرسال صفحات الهوتسبوت إلى الراوتر",
+        "Could not push the hotspot pages" to "تعذّر إرسال صفحات الهوتسبوت",
+        "Label" to "التسمية",
+        "Number" to "الرقم"
     )
 }

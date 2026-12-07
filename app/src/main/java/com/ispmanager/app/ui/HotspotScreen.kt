@@ -44,8 +44,8 @@ fun HotspotScreen(vm: AppViewModel, onBack: () -> Unit) {
     val i = info
     val hasHotspot = i != null && i.servers.isNotEmpty()
     // Without a hotspot server only the status page and the DHCP guard (which does not need a hotspot) are offered.
-    val tabs = if (hasHotspot) listOf(0, 1, 2, 3) else listOf(0, 3)
-    val labels = tabs.map { when (it) { 0 -> tr("Status"); 1 -> tr("Cards"); 2 -> tr("Skip login"); else -> tr("DHCP guard") } }
+    val tabs = if (hasHotspot) listOf(0, 1, 2, 4, 3) else listOf(0, 3)
+    val labels = tabs.map { when (it) { 0 -> tr("Status"); 1 -> tr("Cards"); 2 -> tr("Skip login"); 4 -> tr("Pages"); else -> tr("DHCP guard") } }
     val shown = tabs.getOrElse(tab) { 0 }
 
     Column(Modifier.fillMaxSize()) {
@@ -60,6 +60,7 @@ fun HotspotScreen(vm: AppViewModel, onBack: () -> Unit) {
             0 -> HotspotStatus(vm)
             1 -> CardsTab(vm)
             2 -> BypassList(vm)
+            4 -> HotspotPagesScreen(vm)
             else -> DhcpGuardTab(vm)
         }
     }
