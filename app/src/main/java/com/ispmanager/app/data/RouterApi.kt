@@ -424,7 +424,11 @@ class RouterApi(private val conn: RouterConn) {
     suspend fun readFile(name: String): String? = try {
         val obj = JSONObject(call("GET", "/file/" + enc(name)))
         obj.optString("contents").takeIf { obj.has("contents") }
-    } catch (e: RouterException) {
+    } catch (e: Exception) {
+        // A missing file (RouterException from a non-2xx response) and a response body that
+        // isn't valid JSON (org.json.JSONException) are both "nothing readable here": the
+        // caller (HotspotPush.pushHotspotPages) relies on this never throwing so one file's
+        // backup failure can't abort the others already collected in the same push.
         null
     }
 

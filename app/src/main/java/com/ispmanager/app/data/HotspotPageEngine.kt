@@ -130,7 +130,7 @@ private fun networkHeader(data: HotspotTemplateData): String {
  * adapted from any single vendor's file, and verified byte-for-byte against
  * known MD5 vectors before being embedded here.
  */
-private const val MD5_JS = """
+internal const val MD5_JS = """
 function hotspotMd5Bytes(byteStr) {
     var K = [
         0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,
