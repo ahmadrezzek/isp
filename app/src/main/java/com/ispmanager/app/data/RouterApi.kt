@@ -437,6 +437,30 @@ class RouterApi(private val conn: RouterConn) {
         call("PUT", "/file/" + enc(name), JSONObject().put("contents", contents))
     }
 
+    /**
+     * The hotspot html-directory actually configured on this router, resolved the way RouterOS
+     * itself resolves it: each enabled `/ip/hotspot` server's profile (named by the server, or
+     * "default" when unset) supplies `html-directory-override` if set, else `html-directory`,
+     * else "hotspot", with any trailing slash trimmed. Returns null when there is no single,
+     * unambiguous, safe answer to use — no enabled server, a server naming a profile that
+     * doesn't exist, more than one distinct directory among the enabled servers, or a directory
+     * value that looks like an absolute path or a `..` traversal attempt — so the caller can
+     * fall back to the "hotspot" default rather than writing to the wrong place.
+     */
+    suspend fun hotspotHtmlDirectory(): String? {
+        val servers = try {
+            objects(call("GET", "/ip/hotspot?.proplist=disabled,profile"))
+        } catch (e: RouterException) {
+            return null
+        }
+        val profiles = try {
+            objects(call("GET", "/ip/hotspot/profile?.proplist=name,html-directory,html-directory-override"))
+        } catch (e: RouterException) {
+            return null
+        }
+        return resolveHotspotHtmlDirectory(servers, profiles)
+    }
+
     // ---- Usage counters, logs ------------------------------------------------
 
     /** PPPoE session byte counters: username -> (downloaded by subscriber, uploaded by subscriber). */

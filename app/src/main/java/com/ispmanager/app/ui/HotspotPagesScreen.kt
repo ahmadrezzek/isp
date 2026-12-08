@@ -56,10 +56,12 @@ import com.ispmanager.app.data.tr
 fun HotspotPagesScreen(vm: AppViewModel) {
     val saved by vm.hotspotTemplate.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
+    val lastBackupId by vm.hotspotLastBackupId.collectAsStateWithLifecycle()
 
     var draft by remember { mutableStateOf(saved) }
     var showPreview by remember { mutableStateOf(false) }
     var confirmPush by remember { mutableStateOf(false) }
+    var confirmRestore by remember { mutableStateOf(false) }
     var addingPos by remember { mutableStateOf(false) }
     var editingPosAt by remember { mutableStateOf(-1) }
     var addingAdmin by remember { mutableStateOf(false) }
@@ -133,6 +135,11 @@ fun HotspotPagesScreen(vm: AppViewModel) {
                 Button(onClick = { confirmPush = true }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
                     Text(tr("Push to router"))
                 }
+                if (lastBackupId != null) {
+                    OutlinedButton(onClick = { confirmRestore = true }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
+                        Text(tr("Restore last backup"))
+                    }
+                }
             }
         }
     }
@@ -157,6 +164,24 @@ fun HotspotPagesScreen(vm: AppViewModel) {
                 }
             },
             onDismiss = { confirmPush = false }
+        )
+    }
+
+    if (confirmRestore) {
+        ConfirmDialog(
+            title = tr("Restore the backed-up pages?"),
+            text = tr("The pages from before your last push will be put back on the router."),
+            confirm = tr("Restore"),
+            onConfirm = {
+                confirmRestore = false
+                vm.restoreLastHotspotPush { result ->
+                    vm.message.value = result.fold(
+                        onSuccess = { tr("Hotspot pages restored") },
+                        onFailure = { it.message ?: tr("Could not restore the hotspot pages") }
+                    )
+                }
+            },
+            onDismiss = { confirmRestore = false }
         )
     }
 

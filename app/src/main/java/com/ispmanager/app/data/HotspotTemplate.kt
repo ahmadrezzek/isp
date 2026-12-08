@@ -75,4 +75,12 @@ class HotspotTemplateStore(private val context: Context) {
             .put("skinId", data.skinId)
         prefs.edit().putString("data", obj.toString()).apply()
     }
+
+    /** The id of the most recent on-router backup made by a push, or null if none is known. This is operational state, not part of the account's own template content, so it lives under its own key rather than in [load]/[save]'s JSON blob. */
+    var lastBackupId: String?
+        get() = prefs.getString("lastBackupId", null)
+        set(value) {
+            if (value == null) prefs.edit().remove("lastBackupId").apply()
+            else prefs.edit().putString("lastBackupId", value).apply()
+        }
 }

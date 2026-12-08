@@ -1143,6 +1143,13 @@ object ArabicStrings {
         "Hotspot pages pushed to the router" to "تم إرسال صفحات الهوتسبوت إلى الراوتر",
         "Could not push the hotspot pages" to "تعذّر إرسال صفحات الهوتسبوت",
         "Label" to "التسمية",
-        "Number" to "الرقم"
+        "Number" to "الرقم",
+        "Restore last backup" to "استعادة آخر نسخة احتياطية",
+        "Restore the backed-up pages?" to "استعادة الصفحات المحفوظة احتياطيًا؟",
+        "The pages from before your last push will be put back on the router." to "ستتم إعادة الصفحات التي كانت موجودة قبل آخر عملية إرسال إلى الراوتر.",
+        "Restore" to "استعادة",
+        "Hotspot pages restored" to "تمت استعادة صفحات الهوتسبوت",
+        "Could not restore the hotspot pages" to "تعذّرت استعادة صفحات الهوتسبوت",
+        "No backup from this app is known yet." to "لا توجد نسخة احتياطية معروفة من هذا التطبيق بعد."
     )
 }

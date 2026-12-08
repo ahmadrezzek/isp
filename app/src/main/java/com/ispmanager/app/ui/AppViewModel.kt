@@ -725,6 +725,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- hotspot: page templates (login/status/logout skins) -----------------------------
     private val hotspotTemplateStore = com.ispmanager.app.data.HotspotTemplateStore(app)
     val hotspotTemplate = MutableStateFlow(hotspotTemplateStore.load())
+    val hotspotLastBackupId = MutableStateFlow(hotspotTemplateStore.lastBackupId)
 
     /** Saves the account's hotspot template choice on the phone only; no router call. */
     fun saveHotspotTemplateLocally(data: com.ispmanager.app.data.HotspotTemplateData) {
@@ -732,11 +733,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         hotspotTemplate.value = data
     }
 
+    /** The router's actual configured hotspot html-directory, falling back to RouterOS's own "hotspot" default when the router has no single, unambiguous answer (no active hotspot, mismatched profiles, or an unsafe path). */
+    private suspend fun hotspotHtmlDirectoryOrDefault(a: com.ispmanager.app.data.RouterApi): String =
+        try { a.hotspotHtmlDirectory() } catch (e: Exception) { null } ?: "hotspot"
+
     /**
      * Saves [data] locally, builds the three pages for its chosen skin, and pushes them to the
-     * active router's hotspot html-directory (RouterOS's own default, "hotspot", since no
-     * per-server override is read here). SSH/SFTP fallback reuses the router's own REST login,
-     * since hotspot pages live on the same device the active connection already authenticates to.
+     * active router's actual hotspot html-directory (read from the router itself; falls back to
+     * RouterOS's own "hotspot" default when that can't be determined). SSH/SFTP fallback reuses
+     * the router's own REST login, since hotspot pages live on the same device the active
+     * connection already authenticates to. The router keeps its own copy of whatever was there
+     * before, so [restoreLastHotspotPush] can bring it back even after the app is reinstalled.
      */
     fun pushHotspotTemplate(data: com.ispmanager.app.data.HotspotTemplateData, onDone: (Result<Unit>) -> Unit) {
         val conn = activeConn()
@@ -756,8 +763,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             loading.value = true
             try {
-                com.ispmanager.app.data.HotspotPush.pushHotspotPages(
-                    a, conn, "hotspot", pages,
+                val directory = hotspotHtmlDirectoryOrDefault(a)
+                val result = com.ispmanager.app.data.HotspotPush.pushHotspotPages(
+                    a, conn, directory, pages,
+                    com.ispmanager.app.data.SshCreds(conn.username, conn.password, 22)
+                )
+                if (result.backupId != null) {
+                    hotspotTemplateStore.lastBackupId = result.backupId
+                    hotspotLastBackupId.value = result.backupId
+                }
+                onDone(Result.success(Unit))
+            } catch (e: Exception) {
+                onDone(Result.failure(e))
+            } finally {
+                loading.value = false
+            }
+        }
+    }
+
+    /** Restores the hotspot pages from the last push's on-router backup (see [hotspotLastBackupId]). */
+    fun restoreLastHotspotPush(onDone: (Result<Unit>) -> Unit) {
+        val conn = activeConn()
+        val a = api()
+        val backupId = hotspotLastBackupId.value
+        if (conn == null || a == null) {
+            onDone(Result.failure(IllegalStateException(tr("Add a router in the router settings first."))))
+            return
+        }
+        if (backupId == null) {
+            onDone(Result.failure(IllegalStateException(tr("No backup from this app is known yet."))))
+            return
+        }
+        viewModelScope.launch {
+            loading.value = true
+            try {
+                val directory = hotspotHtmlDirectoryOrDefault(a)
+                com.ispmanager.app.data.HotspotPush.restoreHotspotPages(
+                    a, conn, directory, backupId,
                     com.ispmanager.app.data.SshCreds(conn.username, conn.password, 22)
                 )
                 onDone(Result.success(Unit))
