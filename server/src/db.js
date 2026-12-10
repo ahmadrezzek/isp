@@ -101,6 +101,23 @@ CREATE TABLE IF NOT EXISTS audit (
   action TEXT NOT NULL,
   detail TEXT
 );
+-- Router backups uploaded by the routers. The content lives in <ROUTER_BACKUP_DIR>/<router_id>/<id>.enc
+-- (gzip, then AES-256-GCM). kind: 'rsc' (text export) or 'backup' (binary). reason: why it was stored:
+-- first | config_change | scheduled | manual. summary: JSON counts of what changed against the previous export.
+CREATE TABLE IF NOT EXISTS router_backups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  router_id INTEGER NOT NULL REFERENCES routers(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  summary TEXT,
+  full_hash TEXT NOT NULL,
+  config_hash TEXT,
+  size INTEGER NOT NULL,
+  stored_size INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS router_backups_router ON router_backups(router_id, kind, id);
 -- Android app builds uploaded by the owner. The file is stored as <sha256>.apk in the APK directory.
 -- At most one row is 'active' (the one /download/app.apk serves); older ones stay 'archived' for rollback.
 CREATE TABLE IF NOT EXISTS app_releases (

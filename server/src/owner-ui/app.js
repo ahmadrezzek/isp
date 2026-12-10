@@ -266,7 +266,7 @@
         el('td', { text: r.last_seen ? new Date(r.last_seen).toLocaleString('ar') : 'لم يتصل بعد' }),
         el('td', { text: r.latency_ms != null ? `${r.latency_ms} ms` : '—' }),
         el('td', { text: healthCell(r) }),
-        el('td', {}, deleteRouterButton(r)),
+        el('td', {}, el('div', { class: 'row' }, backupsButton(r), deleteRouterButton(r))),
       )));
     } catch (err) { say(err.message, true); }
   }
@@ -381,6 +381,141 @@
     xhr.addEventListener('error', () => { finish(); state.textContent = ''; say('انقطع الاتصال أثناء الرفع، حاول مرة أخرى.', true); });
     xhr.send(file);
   });
+
+  // ---- router backups: list, pick two, compare --------------------------------------
+  const REASON = { first: 'أول نسخة', config_change: 'تغيّر في الإعدادات', scheduled: 'نسخة مجدولة', manual: 'يدوية' };
+  const CATEGORY = {
+    users: 'المستخدمون', passwords: 'كلمات المرور', interfaces: 'الواجهات', firewall: 'Firewall', ip_pools: 'IP Pools',
+    hotspot: 'Hotspot', pppoe: 'PPPoE', routes: 'Routes', network: 'الشبكة', wireless: 'اللاسلكي',
+    queues: 'السرعات', system: 'النظام', other: 'أخرى',
+  };
+  const bk = { router: null, list: [], from: null, to: null, cats: new Set(), allCats: {} };
+  const when = (iso) => new Date(iso).toLocaleString('ar');
+  const kb = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
+
+  function changeText(s) {
+    if (!s) return '—';
+    if (!s.total) return 'لا فرق في الإعدادات';
+    const parts = [];
+    if (s.added) parts.push(`+${s.added}`);
+    if (s.removed) parts.push(`−${s.removed}`);
+    if (s.modified) parts.push(`~${s.modified}`);
+    const cats = Object.keys(s.categories ?? {}).filter((k) => k !== 'passwords').map((k) => CATEGORY[k] ?? k);
+    return `${parts.join(' ')}${cats.length ? ` · ${cats.join('، ')}` : ''}`;
+  }
+
+  function backupsButton(r) {
+    const b = el('button', { class: 'ghost', text: 'النسخ' });
+    b.addEventListener('click', () => openBackups(r));
+    return b;
+  }
+
+  async function openBackups(r) {
+    try {
+      const data = await api('GET', `/routers/${r.id}/backups`);
+      bk.router = r;
+      bk.list = data.backups;
+      bk.cats = new Set();
+      const rscs = bk.list.filter((x) => x.kind === 'rsc');
+      bk.to = rscs[0]?.id ?? null;
+      bk.from = rscs[1]?.id ?? null;
+      $('#backupTitle').textContent = `نسخ الراوتر ${r.serial ?? r.id} — ${r.network_name}`;
+      $('#backupPanel').classList.remove('hidden');
+      renderBackupList();
+      $('#diffBox').replaceChildren();
+      if (bk.from && bk.to) await runCompare();
+      else if (!bk.list.length) $('#diffBox').append(el('p', { class: 'muted', text: 'لا توجد نسخ بعد. يرفع الراوتر نسخته تلقائياً بعد التسجيل بالسكربت.' }));
+      else $('#diffBox').append(el('p', { class: 'muted', text: 'تلزم نسختان (RSC) على الأقل للمقارنة.' }));
+      $('#backupPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (err) { say(err.message, true); }
+  }
+
+  function renderBackupList() {
+    const radio = (name, id, checked, onPick) => {
+      const i = el('input', { type: 'radio', name, style: 'flex:0 0 auto' });
+      i.checked = checked;
+      i.addEventListener('change', () => { onPick(id); bk.cats = new Set(); });
+      return i;
+    };
+    $('#backupRows').replaceChildren(...bk.list.map((b) => {
+      const isRsc = b.kind === 'rsc';
+      return el('tr', {},
+        el('td', {}, isRsc ? radio('bkfrom', b.id, b.id === bk.from, (id) => { bk.from = id; }) : ''),
+        el('td', {}, isRsc ? radio('bkto', b.id, b.id === bk.to, (id) => { bk.to = id; }) : ''),
+        el('td', { text: when(b.created_at) }),
+        el('td', { text: isRsc ? 'RSC' : 'Backup' }),
+        el('td', {}, el('div', { text: REASON[b.reason] ?? b.reason }), b.note ? el('div', { class: 'muted', text: b.note }) : ''),
+        el('td', { text: changeText(b.summary) }),
+        el('td', { text: kb(b.size) }),
+        el('td', {}, el('a', { href: `/owner/api/routers/${bk.router.id}/backups/${b.id}`, text: 'تنزيل' })),
+      );
+    }));
+  }
+
+  $('#compareBtn').addEventListener('click', () => { bk.cats = new Set(); runCompare(); });
+  $('#backupClose').addEventListener('click', () => $('#backupPanel').classList.add('hidden'));
+
+  async function runCompare() {
+    if (!bk.from || !bk.to) return say('اختر نسختين للمقارنة', true);
+    if (bk.from === bk.to) return say('اختر نسختين مختلفتين', true);
+    const q = new URLSearchParams({ from: bk.from, to: bk.to });
+    if (bk.cats.size) q.set('category', [...bk.cats].join(','));
+    try {
+      const d = await api('GET', `/routers/${bk.router.id}/backups/diff?${q}`);
+      if (!bk.cats.size) bk.allCats = d.summary.categories;
+      renderDiff(d, q);
+    } catch (err) { say(err.message, true); }
+  }
+
+  function renderDiff(d, q) {
+    const box = $('#diffBox');
+    const s = d.summary;
+    const head = el('div', { style: 'margin-top:12px' },
+      el('h2', { text: `من ${when(d.from.created_at)} إلى ${when(d.to.created_at)}` }),
+      el('div', {},
+        el('span', { class: 'ok', text: `+${s.added} مضاف` }), '  ',
+        el('span', { class: 'bad', text: `−${s.removed} محذوف` }), '  ',
+        el('span', { text: `~${s.modified} معدّل` }), '  ',
+        el('span', { class: 'muted', text: `· ${s.sections.length} قسم` }),
+      ),
+    );
+
+    // Category filter: the chips come from the unfiltered counts, so they stay put while one is selected.
+    const chips = el('div', { class: 'chips noprint' });
+    for (const [key, c] of Object.entries(bk.allCats)) {
+      const chip = el('button', { class: 'ghost', type: 'button', 'aria-pressed': String(bk.cats.has(key)), text: `${CATEGORY[key] ?? key} (${c.added + c.removed + c.modified})` });
+      chip.addEventListener('click', () => { if (bk.cats.has(key)) bk.cats.delete(key); else bk.cats.add(key); runCompare(); });
+      chips.append(chip);
+    }
+
+    const csv = new URLSearchParams(q);
+    csv.set('format', 'csv');
+    const tools = el('div', { class: 'row noprint' },
+      el('a', { href: `/owner/api/routers/${bk.router.id}/backups/diff?${csv}`, text: 'تصدير إلى Excel (CSV)' }),
+      (() => { const b = el('button', { class: 'ghost', type: 'button', text: 'طباعة / حفظ PDF' }); b.addEventListener('click', () => window.print()); return b; })(),
+    );
+
+    const body = el('div', {});
+    if (!d.sections.length) body.append(el('p', { class: 'muted', text: 'لا توجد فروقات في هذه الفئة.' }));
+    if (d.truncated) body.append(el('p', { class: 'bad', text: 'النتيجة كبيرة، عُرض جزء منها فقط. استخدم فلتر الفئات لتضييقها.' }));
+    const mark = { added: '+', removed: '−', modified: '~' };
+    for (const sec of d.sections) {
+      body.append(el('div', { class: 'sec-title' }, el('code', { text: sec.section }), ' ', el('span', { class: 'muted', text: CATEGORY[sec.category] ?? sec.category })));
+      for (const c of sec.changes) {
+        if (c.type === 'modified') {
+          body.append(el('div', { class: 'chg chg-modified' }, el('span', { class: 'mark', text: '~' }),
+            // The Arabic label sits in its own element: mixed in one block with the LTR line it scrambles the order.
+            el('div', { style: 'min-width:0;flex:1 1 auto' },
+              el('div', { class: 'pair' }, el('span', { class: 'lbl', text: 'قبل' }), el('div', { class: 'line', text: c.old })),
+              el('div', { class: 'pair' }, el('span', { class: 'lbl', text: 'بعد' }), el('div', { class: 'line', text: c.text })),
+              c.secret_changed ? el('div', { class: 'muted', text: 'تغيّرت كلمة سر أو مفتاح (القيمة غير معروضة)' }) : '')));
+        } else {
+          body.append(el('div', { class: `chg chg-${c.type}` }, el('span', { class: 'mark', text: mark[c.type] }), el('div', { class: 'line', text: c.text })));
+        }
+      }
+    }
+    box.replaceChildren(head, chips, tools, body);
+  }
 
   // ---- start: is there already a session? ------------------------------------------
   api('GET', '/me').then(showApp).catch(() => showLogin(''));

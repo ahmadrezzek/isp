@@ -43,6 +43,15 @@ export function loadConfig(env = process.env, overrides = {}) {
     // APK releases uploaded from the owner panel. Files are stored here as plain data, never executed.
     apkDir: env.APK_DIR || './data/apk',
     apkMaxBytes: num(env.APK_MAX_MB, 100) * 1024 * 1024,
+    // Router backups (RSC exports and binary backups) uploaded by the routers. Stored gzipped and
+    // encrypted with MASTER_KEY, because an export holds passwords.
+    routerBackupDir: env.ROUTER_BACKUP_DIR || './data/router-backups',
+    rscMaxBytes: num(env.RSC_MAX_MB, 8) * 1024 * 1024,
+    binBackupMaxBytes: num(env.BIN_BACKUP_MAX_MB, 32) * 1024 * 1024,
+    // Newest backups kept per router and kind. Older ones are deleted.
+    routerBackupKeep: num(env.ROUTER_BACKUP_KEEP, 120),
+    // A copy is also stored at least this often, even when only subscribers changed.
+    routerBackupEveryHours: num(env.ROUTER_BACKUP_EVERY_HOURS, 4),
     // Per-IP rate limits (attempts per minute).
     loginPerMinute: num(env.LOGIN_PER_MINUTE, 10),
     ...overrides,

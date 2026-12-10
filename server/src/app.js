@@ -21,6 +21,8 @@
  * POST /admin/accounts/:id/licences     – add a licence for one router serial [admin key]
  * POST /admin/licences/:id/extend       – extend one licence after payment [admin key]
  * GET  /health                          – liveness probe (no auth)
+ * PUT  /routers/:id/backups             – the router uploads an export (router token); see router-backups.js
+ * GET  /routers/:id/backups[/diff|/:id] – list, compare and download exports (own router only)
  * GET  /download/app.apk                – the live app release (Range supported); see releases.js
  * GET  /download/latest.json            – version, size and SHA-256 of the live release
  */
@@ -32,6 +34,7 @@ import { hashPassword, verifyPassword, sha256, token, nowIso, normalizeEmail, no
 import { createOwnerRoutes } from './owner.js';
 import { createWebRoutes } from './web.js';
 import { createReleases } from './releases.js';
+import { createRouterBackups } from './router-backups.js';
 import { buildEnrollScript } from './routeros-script.js';
 
 // ---- tiny helpers -------------------------------------------------------------------
@@ -121,7 +124,8 @@ export function createApp(db, cfg, wgAdapter) {
   // Rate limiters are per app instance, so each server (and each test server) keeps its own counts.
   const loginLimiter = new Limiter(cfg.loginPerMinute, 60_000);
   const releases = createReleases(db, cfg);
-  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, releases);
+  const routerBackups = createRouterBackups(db, cfg);
+  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups });
   const webRoutes = createWebRoutes(db, cfg, ownerRoutes, releases);
 
   // Constant-time check of the owner's admin key.
@@ -446,6 +450,12 @@ export function createApp(db, cfg, wgAdapter) {
         const routerId = Number(parts[1]);
         if (!Number.isInteger(routerId) || routerId < 1) return err(res, 400, 'invalid router id');
 
+        // /routers/:id/backups... — the router uploads its exports here, the client app lists, compares and
+        // downloads them (see router-backups.js). Each side authenticates inside the handler.
+        if (parts[2] === 'backups') {
+          return await routerBackups.handleRouterPath(req, res, parts, method, { authenticate: () => authenticate(req, db), audit });
+        }
+
         // GET /routers/:id
         if (method === 'GET' && parts.length === 2) {
           if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
@@ -465,6 +475,7 @@ export function createApp(db, cfg, wgAdapter) {
           if (router.public_key) {
             try { await wgAdapter.removePeer({ publicKey: router.public_key }); } catch (e) { /* log but don't block */ }
           }
+          await routerBackups.removeAll(routerId); // exports hold passwords: they go with the router
           db.prepare('DELETE FROM routers WHERE id = ?').run(routerId);
           audit(req.account.id, req.account.email, 'router.remove', router.serial ?? router.name);
           return ok(res, { message: 'router removed' });

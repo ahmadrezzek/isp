@@ -22,6 +22,19 @@
   input, textarea { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-width: 0; flex: 1 1 160px; }
   textarea { resize: vertical; min-height: 64px; }
   progress { width: 100%; height: 14px; accent-color: var(--accent); }
+  :root { --add:#e6f6ec; --del:#fdeceb; --mod:#fff6d6; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --add:#10301f; --del:#3a1816; --mod:#33290a; } }
+  :root[data-theme="dark"] { --add:#10301f; --del:#3a1816; --mod:#33290a; }
+  .chg { display: flex; gap: 8px; padding: 3px 8px; border-radius: 6px; margin: 2px 0; }
+  .chg-added { background: var(--add); } .chg-removed { background: var(--del); } .chg-modified { background: var(--mod); }
+  .chg .mark { flex: 0 0 auto; font-weight: 700; width: 14px; text-align: center; }
+  .line { direction: ltr; unicode-bidi: plaintext; text-align: left; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all; min-width: 0; }
+  .pair { display: flex; gap: 8px; align-items: baseline; }
+  .pair .lbl { flex: 0 0 34px; color: var(--muted); font-size: 12px; }
+  .pair .line { flex: 1 1 auto; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  .chips button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+  .sec-title { margin: 14px 0 4px; font-weight: 600; }
   .badge { display: inline-block; padding: 0 8px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; }
   button { font: inherit; color: #fff; background: var(--accent); border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; }
   button.ghost { background: transparent; color: var(--accent); border: 1px solid var(--line); }
@@ -37,6 +50,11 @@
   .login { max-width: 380px; margin: 40px auto; }
   form.stack { display: grid; gap: 8px; }
   code { direction: ltr; unicode-bidi: isolate; font-size: 13px; }
+  @media print {
+    nav, #msg, #logout, .noprint, #tab-routers > .card.table-wrap { display: none !important; }
+    body { background: #fff; color: #000; }
+    .card { border: 0; padding: 0; }
+  }
 </style>
 </head>
 <body>
@@ -92,6 +110,23 @@
           <thead><tr><th>الحالة</th><th>السيريال</th><th>الشبكة</th><th>النفق</th><th>آخر اتصال (UTC)</th><th>زمن الاستجابة</th><th>الحالة الصحية</th><th></th></tr></thead>
           <tbody id="routerRows"></tbody>
         </table>
+      </div>
+      <div id="backupPanel" class="card hidden">
+        <div class="row noprint" style="justify-content:space-between">
+          <h2 id="backupTitle"></h2>
+          <button class="ghost" id="backupClose" type="button">إغلاق</button>
+        </div>
+        <div class="table-wrap noprint">
+          <table>
+            <thead><tr><th>من</th><th>إلى</th><th>التاريخ</th><th>النوع</th><th>السبب</th><th>ما تغيّر</th><th>الحجم</th><th></th></tr></thead>
+            <tbody id="backupRows"></tbody>
+          </table>
+        </div>
+        <div class="row noprint" style="margin-top:8px">
+          <button id="compareBtn" type="button">قارن النسختين المحددتين</button>
+          <span class="muted">يمكن مقارنة أي نسختين، وليس الأخيرتين فقط. كلمات المرور تظهر مخفية (***) في المقارنة.</span>
+        </div>
+        <div id="diffBox"></div>
       </div>
     </section>
 

@@ -8,6 +8,12 @@
  *   4. stores the long-term router token it receives, and schedules a heartbeat every minute.
  *
  * Heartbeat reports CPU and memory, and it authenticates with the long-term token only.
+ *
+ * A second scheduler, "aramtek-backup", exports the configuration (with passwords, because a backup that cannot
+ * restore logins is not a backup) and uploads the file to the server with the same long-term token. It runs
+ * often, but the SERVER decides whether a copy is worth keeping (see router-backups.js): it stores the copy only
+ * when the configuration changed, or when the last copy is older than a few hours. Subscribers added to the
+ * hotspot or to PPP alone do not count as a change. The export file stays on the router as well.
  */
 
 /** Escape text for use inside a RouterOS double-quoted string literal. */
@@ -52,6 +58,33 @@ function heartbeatSource(baseUrl, routerId) {
   ].join('\n');
 }
 
+/**
+ * The backup code that runs on a schedule. Same technique as the heartbeat: the token is spliced in at run
+ * time inside its own quotes. The export is written first, then uploaded as the raw body of a PUT.
+ * The file keeps the same name every time, so the router holds one copy, not a growing pile.
+ */
+function backupSource(baseUrl, routerId) {
+  return [
+    '/export show-sensitive file="aramtek-auto"',
+    ':delay 3s',
+    `/tool fetch url="${baseUrl}/routers/${routerId}/backups?kind=rsc&trigger=auto" http-method=put upload=yes src-path="aramtek-auto.rsc" http-header-field=("Authorization: Bearer " . "$RTOKEN" . ",Content-Type: text/plain") output=none check-certificate=yes`,
+  ].join('\n');
+}
+
+/** How often the router offers its export. The server keeps a copy only when it is worth keeping. */
+const BACKUP_POLL = '30m';
+
+/**
+ * Turn scheduler source with one $RTOKEN placeholder into a RouterOS expression that builds the stored
+ * script at run time: ("<before>" . $rtoken . "<after>"). The literal pieces carry the quote characters, so
+ * the token ends up inside its own string literal in the stored script, never as a bare word.
+ */
+function spliceToken(src) {
+  const parts = src.split('$RTOKEN');
+  if (parts.length !== 2) throw new Error('scheduler source needs exactly one token placeholder');
+  return `("${rsEscape(parts[0])}" . $rtoken . "${rsEscape(parts[1])}")`;
+}
+
 // Whole tunnel network. The router accepts packets from the hub and from phones that reach it through the hub.
 // Must match the hub's WireGuard network (10.99.0.0/16).
 const TUNNEL_NET = '10.99.0.0/16';
@@ -66,10 +99,9 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
   const hubTunnel = safeIp(serverTunnelIp);
   const ownTunnel = safeIp(tunnelIp);
 
-  // The heartbeat source is split around $RTOKEN, then escaped once for the string literal that builds $ev.
-  const src = heartbeatSource(base, rid);
-  const [before, after] = src.split('$RTOKEN');
-  const evExpr = `("${rsEscape(before)}" . $rtoken . "${rsEscape(after)}")`;
+  // Each scheduler source is split around $RTOKEN, then escaped once for the string literal that builds it.
+  const evExpr = spliceToken(heartbeatSource(base, rid));
+  const evbExpr = spliceToken(backupSource(base, rid));
 
   return [
     '# ARAM-TEK enrollment for this router. Paste the whole block into a terminal on the router.',
@@ -81,6 +113,7 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
     '# --- clean up any previous ARAM-TEK setup on this router -----------------------------------',
     '/system scheduler',
     ':if ([:len [find name="aramtek-heartbeat"]] > 0) do={remove [find name="aramtek-heartbeat"]}',
+    ':if ([:len [find name="aramtek-backup"]] > 0) do={remove [find name="aramtek-backup"]}',
     '/ip address',
     ':if ([:len [find interface="wg-isp"]] > 0) do={remove [find interface="wg-isp"]}',
     '/interface wireguard peers',
@@ -101,7 +134,9 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
     '/system scheduler',
     `:local ev ${evExpr}`,
     'add name="aramtek-heartbeat" interval=1m on-event=$ev',
-    ':put "ARAM-TEK: enrolled fresh. Heartbeat runs every minute."',
+    `:local evb ${evbExpr}`,
+    `add name="aramtek-backup" interval=${BACKUP_POLL} on-event=$evb`,
+    `:put "ARAM-TEK: enrolled fresh. Heartbeat runs every minute; the configuration is backed up to the server when it changes (checked every ${BACKUP_POLL})."`,
     '',
   ].join('\n');
 }

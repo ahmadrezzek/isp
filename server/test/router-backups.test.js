@@ -1,0 +1,386 @@
+/**
+ * Router backups: the router uploads its export, the server decides what to keep, clients and the owner
+ * list / compare / download. Run: node --test test/router-backups.test.js
+ */
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadConfig } from '../src/config.js';
+import { openDb } from '../src/db.js';
+import { NoneAdapter } from '../src/wg.js';
+import { createApp } from '../src/app.js';
+import { createOwner } from '../src/owner.js';
+import { totpAt } from '../src/totp.js';
+import { hashPassword, nowIso, sha256 } from '../src/util.js';
+
+let server, base, cfg, db, dir, ownerCookie;
+let routerA, routerB; // { id, token, client }
+
+/** An export. `pass` is a hotspot-independent secret; `cards` are subscriber lines; `rules` are firewall rules. */
+function exportText({ stamp = '2026-12-10 10:00:00', rules = ['add action=accept chain=input protocol=icmp'], cards = ['add name=card1 password=card-pass-1 profile=default'], pppPass = 'ali-pass' } = {}) {
+  return `# ${stamp} by RouterOS 7.16.1
+# software id = ABCD-1234
+#
+/interface bridge
+add name=bridge1
+/ip pool
+add name=pool1 ranges=10.10.0.10-10.10.0.250
+/ip firewall filter
+${rules.join('\n')}
+/ip hotspot user
+${cards.join('\n')}
+/ppp secret
+add name=ali password=${pppPass} profile=pppoe-5m service=pppoe
+/user
+add group=full name=admin password=admin-secret
+`;
+}
+
+function makeClient(email, phone, serial, routerTokenRaw, deviceTokenRaw) {
+  const accountId = Number(db.prepare(
+    'INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at, activated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(email, phone, hashPassword('client-password-1'), 'Client', `Net ${serial}`, nowIso(), nowIso()).lastInsertRowid);
+  db.prepare('INSERT INTO devices (account_id, client_id, name, token_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(accountId, 'dev-1', 'phone', sha256(deviceTokenRaw), nowIso(), nowIso());
+  const id = Number(db.prepare(
+    'INSERT INTO routers (account_id, name, serial, tunnel_index, tunnel_ip, created_at, router_token_hash) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(accountId, 'Tower', serial, accountId + 1, `10.99.0.${accountId + 1}`, nowIso(), sha256(routerTokenRaw)).lastInsertRowid);
+  return { id, accountId, token: routerTokenRaw, client: deviceTokenRaw };
+}
+
+async function call(method, path, { body, headers = {}, raw = false } = {}) {
+  const res = await fetch(base + path, { method, headers, body });
+  if (raw) return res;
+  const text = await res.text();
+  let json = {};
+  try { json = JSON.parse(text); } catch { /* not JSON */ }
+  return { status: res.status, body: json, text, headers: res.headers };
+}
+
+const routerAuth = (r) => ({ Authorization: `Bearer ${r.token}` });
+const clientAuth = (r) => ({ Authorization: `Bearer ${r.client}` });
+const push = (r, text, query = '') => call('PUT', `/routers/${r.id}/backups${query}`, { body: text, headers: { ...routerAuth(r), 'Content-Type': 'text/plain' } });
+const filesOf = (r) => (existsSync(join(dir, String(r.id))) ? readdirSync(join(dir, String(r.id))).sort() : []);
+const backdate = (id, hours) => db.prepare('UPDATE router_backups SET created_at = ? WHERE id = ?').run(new Date(Date.now() - hours * 3_600_000).toISOString(), id);
+
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'isp-rb-test-'));
+  cfg = loadConfig({}, {
+    masterKey: 'c'.repeat(64), dbPath: ':memory:', licenceKeyPath: ':memory:', loginPerMinute: 1000,
+    routerBackupDir: dir, apkDir: join(dir, 'apk'), publicUrl: 'https://example.test',
+  });
+  db = openDb(':memory:');
+  const { secret } = createOwner(db, cfg, 'owner@example.com', 'owner-password-123');
+  routerA = makeClient('a@example.com', '963933900001', 'SERIALAAA1', 'router-token-A', 'client-token-A');
+  routerB = makeClient('b@example.com', '963933900002', 'SERIALBBB2', 'router-token-B', 'client-token-B');
+  server = createApp(db, cfg, new NoneAdapter());
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+  const r = await fetch(`${base}/owner/api/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'owner@example.com', password: 'owner-password-123', code: totpAt(secret, Date.now()) }),
+  });
+  ownerCookie = r.headers.get('set-cookie').split(';')[0];
+});
+
+after(async () => {
+  await new Promise((resolve) => server.close(resolve));
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('who may upload', () => {
+  test('no token, a wrong token, a client token and another router token are all refused', async () => {
+    const text = exportText();
+    const none = await call('PUT', `/routers/${routerA.id}/backups`, { body: text });
+    assert.equal(none.status, 401);
+    // RouterOS "/tool fetch" cannot parse a 401 without this header and hides the real reason.
+    assert.match(none.headers.get('www-authenticate'), /Bearer/);
+    assert.equal((await call('PUT', `/routers/${routerA.id}/backups`, { body: text, headers: { Authorization: 'Bearer nope' } })).status, 401);
+    assert.equal((await call('PUT', `/routers/${routerA.id}/backups`, { body: text, headers: clientAuth(routerA) })).status, 401);
+    assert.equal((await call('PUT', `/routers/${routerA.id}/backups`, { body: text, headers: routerAuth(routerB) })).status, 401);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM router_backups').get().n, 0);
+  });
+
+  test('both PUT and POST are accepted, since RouterOS may use either for an upload', async () => {
+    const r = await call('POST', `/routers/${routerB.id}/backups`, { body: exportText({ rules: ['add action=drop chain=input protocol=udp'] }), headers: routerAuth(routerB) });
+    assert.equal(r.status, 201, r.text);
+    assert.equal(r.body.reason, 'first');
+  });
+});
+
+describe('what the server keeps', () => {
+  let first;
+
+  test('the first export is stored', async () => {
+    const r = await push(routerA, exportText());
+    assert.equal(r.status, 201, r.text);
+    assert.equal(r.body.stored, true);
+    assert.equal(r.body.reason, 'first');
+    first = r.body.id;
+  });
+
+  test('the same configuration with a new header time is not stored again', async () => {
+    const r = await push(routerA, exportText({ stamp: '2026-12-10 14:30:00' }));
+    assert.equal(r.status, 200);
+    assert.deepEqual([r.body.stored, r.body.why, r.body.id], [false, 'unchanged', first]);
+  });
+
+  test('a new hotspot card or broadband customer does not make a change backup', async () => {
+    const withCard = exportText({ cards: ['add name=card1 password=card-pass-1 profile=default', 'add name=card2 password=card-pass-2 profile=default'] });
+    const r = await push(routerA, withCard);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.stored, false);
+    assert.equal(r.body.why, 'subscribers_only');
+  });
+
+  test('...but the scheduled copy picks the subscribers up once the last copy is old enough', async () => {
+    backdate(first, 5);
+    const withCard = exportText({ cards: ['add name=card1 password=card-pass-1 profile=default', 'add name=card2 password=card-pass-2 profile=default'] });
+    const r = await push(routerA, withCard);
+    assert.equal(r.status, 201, r.text);
+    assert.equal(r.body.reason, 'scheduled');
+  });
+
+  test('a real configuration change is stored at once, with a summary of what changed', async () => {
+    const r = await push(routerA, exportText({
+      cards: ['add name=card1 password=card-pass-1 profile=default', 'add name=card2 password=card-pass-2 profile=default'],
+      rules: ['add action=accept chain=input protocol=icmp', 'add action=accept chain=input protocol=tcp dst-port=8291'],
+    }));
+    assert.equal(r.status, 201, r.text);
+    assert.equal(r.body.reason, 'config_change');
+    const list = (await call('GET', `/routers/${routerA.id}/backups`, { headers: clientAuth(routerA) })).body.backups;
+    assert.equal(list[0].reason, 'config_change');
+    assert.equal(list[0].summary.added, 1);
+    assert.equal(list[0].summary.removed, 0);
+    assert.deepEqual(list[0].summary.categories.firewall, { added: 1, removed: 0, modified: 0 });
+  });
+
+  test('a manual backup is stored when it differs, with the note the user typed', async () => {
+    const r = await push(routerA, exportText({ pppPass: 'new-ali-pass' }), '?trigger=manual&note=' + encodeURIComponent('قبل تغيير كلمة السر'));
+    assert.equal(r.status, 201, r.text);
+    assert.equal(r.body.reason, 'manual');
+    const list = (await call('GET', `/routers/${routerA.id}/backups`, { headers: clientAuth(routerA) })).body.backups;
+    assert.equal(list[0].note, 'قبل تغيير كلمة السر');
+  });
+
+  test('uploads that are not exports are refused', async () => {
+    assert.equal((await push(routerA, '<html><body>502 Bad Gateway</body></html>')).status, 400);
+    assert.equal((await push(routerA, '')).status, 400);
+    assert.equal((await push(routerA, 'binary\u0000data\u0001')).status, 400);
+    assert.equal((await push(routerA, exportText(), '?kind=zip')).status, 400);
+    assert.equal((await push(routerA, exportText(), '?trigger=whenever')).status, 400);
+  });
+
+  test('a file over the size limit is refused', async () => {
+    const old = cfg.rscMaxBytes;
+    cfg.rscMaxBytes = 200;
+    try { assert.equal((await push(routerA, exportText())).status, 413); } finally { cfg.rscMaxBytes = old; }
+  });
+
+  test('two uploads at the same moment never store the same export twice', async () => {
+    const text = exportText({ rules: ['add action=accept chain=forward protocol=gre'] });
+    const [x, y] = await Promise.all([push(routerB, text), push(routerB, text)]);
+    assert.ok([200, 201, 409].includes(x.status) && [200, 201, 409].includes(y.status), `${x.status} ${y.status}`);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM router_backups WHERE router_id = ? AND full_hash = (SELECT full_hash FROM router_backups WHERE router_id = ? ORDER BY id DESC LIMIT 1)").get(routerB.id, routerB.id).n, 1);
+  });
+});
+
+describe('on disk', () => {
+  test('files are encrypted, gzipped, private, and hold no readable password', () => {
+    const files = filesOf(routerA);
+    assert.ok(files.length >= 4, files.join());
+    for (const f of files) {
+      const p = join(dir, String(routerA.id), f);
+      assert.match(f, /^\d+\.enc$/);
+      assert.equal(statSync(p).mode & 0o077, 0, 'no access for group or others');
+      const content = readFileSync(p, 'utf8');
+      assert.match(content, /^v1\./);
+      for (const secret of ['ali-pass', 'admin-secret', 'card-pass', 'password=', 'RouterOS']) assert.ok(!content.includes(secret), `found ${secret}`);
+    }
+  });
+});
+
+describe('the client app', () => {
+  test('needs a device token, and sees only its own router', async () => {
+    assert.equal((await call('GET', `/routers/${routerA.id}/backups`)).status, 401);
+    assert.equal((await call('GET', `/routers/${routerA.id}/backups`, { headers: clientAuth(routerB) })).status, 404);
+    assert.equal((await call('GET', `/routers/${routerA.id}/backups/diff`, { headers: clientAuth(routerB) })).status, 404);
+    const some = db.prepare('SELECT id FROM router_backups WHERE router_id = ? LIMIT 1').get(routerA.id).id;
+    assert.equal((await call('GET', `/routers/${routerA.id}/backups/${some}`, { headers: clientAuth(routerB) })).status, 404);
+    // the router's own token cannot read backups either
+    assert.equal((await call('GET', `/routers/${routerA.id}/backups`, { headers: routerAuth(routerA) })).status, 401);
+  });
+
+  test('lists backups newest first, with no file content', async () => {
+    const r = await call('GET', `/routers/${routerA.id}/backups`, { headers: clientAuth(routerA) });
+    assert.equal(r.status, 200);
+    const ids = r.body.backups.map((b) => b.id);
+    assert.deepEqual(ids, [...ids].sort((a, b) => b - a));
+    assert.deepEqual(r.body.backups.map((b) => b.reason), ['manual', 'config_change', 'scheduled', 'first']);
+    assert.ok(r.body.categories.includes('firewall'));
+    assert.doesNotMatch(r.text, /ali-pass|admin-secret|card-pass/);
+  });
+
+  test('downloads the original export, byte for byte, and the download is audited', async () => {
+    const list = (await call('GET', `/routers/${routerA.id}/backups`, { headers: clientAuth(routerA) })).body.backups;
+    const manual = list[0];
+    const res = await call('GET', `/routers/${routerA.id}/backups/${manual.id}`, { headers: clientAuth(routerA), raw: true });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-disposition'), /attachment; filename="SERIALAAA1-\d{8}-\d{6}\.rsc"/);
+    assert.equal(res.headers.get('content-type'), 'text/plain; charset=utf-8');
+    assert.equal(await res.text(), exportText({ pppPass: 'new-ali-pass' }));
+    const a = db.prepare("SELECT * FROM audit WHERE action = 'backup.download' ORDER BY id DESC LIMIT 1").get();
+    assert.equal(a.account_id, routerA.accountId);
+    assert.equal(a.actor, 'a@example.com');
+  });
+
+  test('compares the last two exports by default, without showing any password', async () => {
+    const r = await call('GET', `/routers/${routerA.id}/backups/diff`, { headers: clientAuth(routerA) });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.body.to.reason, 'manual');
+    assert.equal(r.body.from.reason, 'config_change');
+    // the manual export was built from the default fixture, so against the config_change export it also
+    // lacks card2 and the extra firewall rule: 2 removed, plus the changed secret
+    assert.deepEqual([r.body.summary.removed, r.body.summary.modified, r.body.summary.total], [2, 1, 3]);
+    const item = r.body.sections.find((s) => s.section === '/ppp secret').changes[0];
+    assert.equal(item.type, 'modified');
+    assert.equal(item.secret_changed, true);
+    assert.deepEqual(item.categories, ['pppoe', 'passwords']);
+    assert.doesNotMatch(r.text, /ali-pass|new-ali-pass|admin-secret|card-pass/);
+  });
+
+  test('compares any two exports, and can filter by category', async () => {
+    const list = (await call('GET', `/routers/${routerA.id}/backups`, { headers: clientAuth(routerA) })).body.backups;
+    const first = list.find((b) => b.reason === 'first').id;
+    const changed = list.find((b) => b.reason === 'config_change').id;
+    const q = `from=${first}&to=${changed}`;
+    // first -> config_change: one more firewall rule and one more hotspot card
+    const all = await call('GET', `/routers/${routerA.id}/backups/diff?${q}`, { headers: clientAuth(routerA) });
+    assert.equal(all.status, 200);
+    assert.deepEqual(all.body.sections.map((s) => s.section).sort(), ['/ip firewall filter', '/ip hotspot user']);
+    assert.equal(all.body.summary.total, 2);
+    const fw = await call('GET', `/routers/${routerA.id}/backups/diff?${q}&category=firewall`, { headers: clientAuth(routerA) });
+    assert.deepEqual(fw.body.sections.map((s) => s.section), ['/ip firewall filter']);
+    assert.equal(fw.body.summary.total, 1);
+    // the new card carries a password, so it matches the "passwords" filter; the firewall rule does not
+    const pw = await call('GET', `/routers/${routerA.id}/backups/diff?${q}&category=passwords`, { headers: clientAuth(routerA) });
+    assert.deepEqual(pw.body.sections.map((s) => s.section), ['/ip hotspot user']);
+    assert.doesNotMatch(pw.text, /card-pass/);
+    assert.equal((await call('GET', `/routers/${routerA.id}/backups/diff?category=nonsense`, { headers: clientAuth(routerA) })).status, 400);
+    assert.equal((await call('GET', `/routers/${routerA.id}/backups/diff?from=999999`, { headers: clientAuth(routerA) })).status, 404);
+  });
+
+  test('exports the comparison as CSV for Excel, without passwords', async () => {
+    const res = await call('GET', `/routers/${routerA.id}/backups/diff?format=csv`, { headers: clientAuth(routerA), raw: true });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /text\/csv/);
+    assert.match(res.headers.get('content-disposition'), /\.csv"/);
+    // fetch's text() drops a leading byte order mark, so look at the raw bytes
+    const bytes = Buffer.from(await res.arrayBuffer());
+    assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+    const csv = bytes.toString('utf8');
+    assert.match(csv, /password=\*\*\*/);
+    assert.doesNotMatch(csv, /ali-pass|admin-secret/);
+  });
+
+  test('one export is not enough to compare', async () => {
+    const lone = makeClient('d@example.com', '963933900004', 'SERIALDDD4', 'router-token-D', 'client-token-D');
+    assert.equal((await push(lone, exportText())).status, 201);
+    const r = await call('GET', `/routers/${lone.id}/backups/diff`, { headers: clientAuth(lone) });
+    assert.equal(r.status, 404);
+    assert.match(r.body.error, /two exports/);
+  });
+});
+
+describe('the owner panel', () => {
+  const ownerGet = (path, raw = false) => call('GET', `/owner/api/routers/${routerA.id}/backups${path}`, { headers: { Cookie: ownerCookie }, raw });
+
+  test('needs an owner session', async () => {
+    assert.equal((await call('GET', `/owner/api/routers/${routerA.id}/backups`)).status, 401);
+    assert.equal((await call('GET', `/owner/api/routers/${routerA.id}/backups`, { headers: clientAuth(routerA) })).status, 401);
+  });
+
+  test('lists, compares and downloads any client router, and the download is audited under the owner', async () => {
+    const list = await ownerGet('');
+    assert.equal(list.status, 200);
+    assert.equal(list.body.backups.length, 4);
+    const diff = await ownerGet('/diff');
+    assert.equal(diff.status, 200);
+    assert.doesNotMatch(diff.text, /ali-pass|admin-secret/);
+    const dl = await ownerGet(`/${list.body.backups[0].id}`, true);
+    assert.equal(dl.status, 200);
+    assert.match(await dl.text(), /password=new-ali-pass/);
+    const a = db.prepare("SELECT * FROM audit WHERE action = 'backup.download' ORDER BY id DESC LIMIT 1").get();
+    assert.match(a.actor, /^owner:/);
+    assert.equal(a.account_id, routerA.accountId);
+  });
+
+  test('an unknown router or backup answers 404', async () => {
+    assert.equal((await call('GET', '/owner/api/routers/99999/backups', { headers: { Cookie: ownerCookie } })).status, 404);
+    assert.equal((await ownerGet('/99999')).status, 404);
+    assert.equal((await ownerGet('/abc')).status, 400);
+  });
+});
+
+describe('binary backups', () => {
+  const bin = Buffer.concat([Buffer.from([0x88, 0xac, 0xa1, 0xb1]), Buffer.from('x'.repeat(400))]);
+  const putBin = (body, query = '?kind=backup') => call('PUT', `/routers/${routerB.id}/backups${query}`, { body, headers: { ...routerAuth(routerB), 'Content-Type': 'application/octet-stream' } });
+  let id;
+
+  test('a binary backup is stored, and the identical file is not stored twice', async () => {
+    const r = await putBin(bin);
+    assert.equal(r.status, 201, r.text);
+    assert.equal(r.body.reason, 'first');
+    id = r.body.id;
+    const again = await putBin(bin);
+    assert.deepEqual([again.status, again.body.stored, again.body.why], [200, false, 'unchanged']);
+  });
+
+  test('it downloads as the same bytes with a .backup name, and cannot be compared', async () => {
+    const res = await call('GET', `/routers/${routerB.id}/backups/${id}`, { headers: clientAuth(routerB), raw: true });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-disposition'), /\.backup"/);
+    assert.equal(res.headers.get('content-type'), 'application/octet-stream');
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), bin);
+    const cmp = await call('GET', `/routers/${routerB.id}/backups/diff?from=${id}`, { headers: clientAuth(routerB) });
+    assert.equal(cmp.status, 400);
+  });
+});
+
+describe('keeping the newest only', () => {
+  test('older exports beyond the limit are deleted, rows and files', async () => {
+    const r = makeClient('c@example.com', '963933900003', 'SERIALCCC3', 'router-token-C', 'client-token-C');
+    const old = cfg.routerBackupKeep;
+    cfg.routerBackupKeep = 3;
+    try {
+      for (let i = 0; i < 6; i++) {
+        const res = await push(r, exportText({ rules: [`add action=accept chain=input protocol=tcp dst-port=${2000 + i}`] }));
+        assert.equal(res.status, 201, res.text);
+      }
+    } finally { cfg.routerBackupKeep = old; }
+    const rows = db.prepare('SELECT id FROM router_backups WHERE router_id = ? ORDER BY id').all(r.id);
+    assert.equal(rows.length, 3);
+    assert.deepEqual(filesOf(r), rows.map((x) => `${x.id}.enc`).sort());
+  });
+});
+
+describe('removing a router', () => {
+  test('deleting it removes its exports too, rows and files', async () => {
+    assert.ok(filesOf(routerB).length > 0);
+    const res = await call('DELETE', `/routers/${routerB.id}`, { headers: clientAuth(routerB) });
+    assert.equal(res.status, 200, res.text);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM router_backups WHERE router_id = ?').get(routerB.id).n, 0);
+    assert.equal(existsSync(join(dir, String(routerB.id))), false);
+  });
+
+  test('the owner deleting a router does the same', async () => {
+    const before = filesOf(routerA).length;
+    assert.ok(before > 0);
+    const res = await call('DELETE', `/owner/api/routers/${routerA.id}`, { headers: { Cookie: ownerCookie } });
+    assert.equal(res.status, 200, res.text);
+    assert.equal(existsSync(join(dir, String(routerA.id))), false);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM router_backups WHERE router_id = ?').get(routerA.id).n, 0);
+  });
+});

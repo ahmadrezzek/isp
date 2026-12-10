@@ -65,7 +65,7 @@ export function createOwner(db, cfg, email, password) {
   return { secret, uri: otpauthUri(secret, e) };
 }
 
-export function createOwnerRoutes(db, cfg, wgAdapter, releases) {
+export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups } = {}) {
   const limiter = new Limiter(cfg.loginPerMinute, 60_000);
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
 
@@ -278,9 +278,16 @@ export function createOwnerRoutes(db, cfg, wgAdapter, releases) {
       if (router.public_key) {
         try { await wgAdapter.removePeer({ publicKey: router.public_key }); } catch (e) { /* log but don't block */ }
       }
+      if (routerBackups) await routerBackups.removeAll(routerId); // exports hold passwords: they go with the router
       db.prepare('DELETE FROM routers WHERE id = ?').run(routerId);
       audit(router.account_id, actor, 'router.remove', router.serial ?? router.name);
       send(res, 200, { message: 'router removed' });
+      return true;
+    }
+
+    // Router backups: list, compare and download a client's exports (see router-backups.js).
+    if (parts[2] === 'routers' && parts[4] === 'backups' && routerBackups) {
+      await routerBackups.handleOwnerPath(req, res, parts, method, { actor, audit });
       return true;
     }
 

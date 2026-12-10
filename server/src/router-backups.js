@@ -1,0 +1,312 @@
+/**
+ * Router backups kept on the server.
+ *
+ * The ROUTER pushes its export, so the server never needs the router's REST password and never has to read
+ * a big file through REST (RouterOS cuts file contents short there):
+ *
+ *   PUT|POST /routers/:id/backups?kind=rsc|backup&trigger=auto|manual&note=...
+ *            Authorization: Bearer <router token>      body = the file, as it is
+ *
+ * The server decides whether to keep it (trigger=auto):
+ *   - first export of this router                               -> stored ("first")
+ *   - the configuration changed (subscribers do not count)      -> stored ("config_change")
+ *   - only subscribers changed, and the last copy is older than ROUTER_BACKUP_EVERY_HOURS
+ *                                                               -> stored ("scheduled")
+ *   - anything else                                             -> not stored, answered 200 { stored: false }
+ * trigger=manual stores whenever the export differs from the last one.
+ *
+ * Reading (client app with its device token, or the owner panel):
+ *   GET .../backups                         list, newest first, with a summary of what changed
+ *   GET .../backups/diff?from=&to=&category=a,b&format=json|csv   compare two exports (secrets masked)
+ *   GET .../backups/:id                     download the original file (an audited action)
+ *
+ * Files are stored gzipped and encrypted with MASTER_KEY, mode 600, one directory per router.
+ */
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { join } from 'node:path';
+import { decrypt, encrypt, nowIso, sha256 } from './util.js';
+import { diffRsc, diffToCsv, filterDiff, fingerprints, limitDiff, looksLikeRsc, parseRsc, CATEGORIES } from './rsc.js';
+
+const MAX_DIFF_ITEMS = 5000;
+const KINDS = new Set(['rsc', 'backup']);
+
+class BackupError extends Error {
+  constructor(message, status = 400, headers = {}) { super(message); this.status = status; this.headers = headers; }
+}
+
+function send(res, status, body, headers = {}) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload), 'Cache-Control': 'no-store', ...headers });
+  res.end(payload);
+}
+
+/** Read the whole body up to `max` bytes. An oversized body is drained, then refused with 413. */
+function readRaw(req, max) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let tooBig = false;
+    req.on('data', (c) => {
+      total += c.length;
+      if (total > max) { tooBig = true; return; }
+      chunks.push(c);
+    });
+    req.on('end', () => (tooBig ? reject(new BackupError(`the file is larger than the ${Math.round(max / 1048576)} MB limit`, 413)) : resolve(Buffer.concat(chunks))));
+    req.on('error', reject);
+  });
+}
+
+const cleanNote = (v) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 200);
+
+/** A name for a downloaded file that is safe on every system: letters, digits, dot, dash, underscore. */
+const safeName = (s) => String(s).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'router';
+
+export function createRouterBackups(db, cfg) {
+  const busy = new Set();
+  const dirOf = (routerId) => join(cfg.routerBackupDir, String(routerId));
+  const fileOf = (row) => join(dirOf(row.router_id), `${row.id}.enc`);
+
+  // ---- storage ----------------------------------------------------------------------
+
+  async function readPlain(row) {
+    const packed = await readFile(fileOf(row), 'utf8');
+    return gunzipSync(Buffer.from(decrypt(cfg.masterKey, packed), 'base64'));
+  }
+
+  const lastOf = (routerId, kind) => db.prepare('SELECT * FROM router_backups WHERE router_id = ? AND kind = ? ORDER BY id DESC LIMIT 1').get(routerId, kind);
+
+  async function prune(routerId, kind) {
+    const old = db.prepare('SELECT * FROM router_backups WHERE router_id = ? AND kind = ? ORDER BY id DESC LIMIT -1 OFFSET ?').all(routerId, kind, cfg.routerBackupKeep);
+    for (const row of old) {
+      db.prepare('DELETE FROM router_backups WHERE id = ?').run(row.id);
+      await rm(fileOf(row), { force: true });
+    }
+  }
+
+  async function store(router, { kind, reason, note, summary, fullHash, configHash, plain }) {
+    const gz = gzipSync(plain);
+    const packed = encrypt(cfg.masterKey, gz.toString('base64'));
+    const id = Number(db.prepare(`INSERT INTO router_backups
+      (router_id, kind, reason, note, summary, full_hash, config_hash, size, stored_size, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(router.id, kind, reason, note, summary ? JSON.stringify(summary) : null, fullHash, configHash ?? null, plain.length, packed.length, nowIso()).lastInsertRowid);
+    try {
+      await mkdir(dirOf(router.id), { recursive: true });
+      await writeFile(join(dirOf(router.id), `${id}.enc`), packed, { mode: 0o600 });
+    } catch (e) {
+      db.prepare('DELETE FROM router_backups WHERE id = ?').run(id);
+      throw e;
+    }
+    await prune(router.id, kind);
+    return db.prepare('SELECT * FROM router_backups WHERE id = ?').get(id);
+  }
+
+  /** Delete every backup of a router (rows and files). Call it when the router is removed. */
+  async function removeAll(routerId) {
+    db.prepare('DELETE FROM router_backups WHERE router_id = ?').run(routerId);
+    await rm(dirOf(routerId), { recursive: true, force: true });
+  }
+
+  // ---- what the list and the API show -----------------------------------------------
+
+  const publicRow = (r) => ({
+    id: r.id,
+    kind: r.kind,
+    reason: r.reason,
+    note: r.note,
+    size: r.size,
+    created_at: r.created_at,
+    summary: r.summary ? JSON.parse(r.summary) : null,
+  });
+
+  /** Counts only, small enough to keep in the list: no line-level items. */
+  const lightSummary = (diff) => ({
+    added: diff.summary.added,
+    removed: diff.summary.removed,
+    modified: diff.summary.modified,
+    total: diff.summary.total,
+    categories: diff.summary.categories,
+    sections: diff.summary.sections.length,
+  });
+
+  // ---- receiving an export from a router --------------------------------------------
+
+  const subscribersOnlyWait = (last) => (Date.now() - Date.parse(last.created_at)) / 3_600_000 < cfg.routerBackupEveryHours;
+
+  async function ingest(router, req, res, query) {
+    const kind = query.get('kind') || 'rsc';
+    const trigger = query.get('trigger') || 'auto';
+    if (!KINDS.has(kind)) throw new BackupError('kind must be rsc or backup');
+    if (trigger !== 'auto' && trigger !== 'manual') throw new BackupError('trigger must be auto or manual');
+    const note = cleanNote(query.get('note'));
+    const max = kind === 'rsc' ? cfg.rscMaxBytes : cfg.binBackupMaxBytes;
+
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > max) {
+      throw new BackupError(`the file is larger than the ${Math.round(max / 1048576)} MB limit`, 413, { Connection: 'close' });
+    }
+    if (busy.has(router.id)) throw new BackupError('another upload for this router is still being processed', 409);
+    busy.add(router.id);
+    try {
+      const body = await readRaw(req, max);
+      if (body.length === 0) throw new BackupError('the upload was empty');
+      const last = lastOf(router.id, kind);
+
+      if (kind === 'backup') {
+        const fullHash = createHash('sha256').update(body).digest('hex');
+        if (last && last.full_hash === fullHash) return send(res, 200, { stored: false, id: last.id, why: 'unchanged' });
+        if (trigger === 'auto' && last && subscribersOnlyWait(last)) return send(res, 200, { stored: false, id: last.id, why: 'waiting' });
+        const row = await store(router, { kind, reason: last ? (trigger === 'manual' ? 'manual' : 'scheduled') : 'first', note, summary: null, fullHash, plain: body });
+        return send(res, 201, { stored: true, id: row.id, reason: row.reason });
+      }
+
+      const text = body.toString('utf8');
+      if (!looksLikeRsc(text)) throw new BackupError('this does not look like a RouterOS export (.rsc)');
+      const fp = fingerprints(parseRsc(text));
+
+      let reason;
+      if (!last) reason = 'first';
+      else if (last.full_hash === fp.full) return send(res, 200, { stored: false, id: last.id, why: 'unchanged' });
+      else if (trigger === 'manual') reason = 'manual';
+      else if (last.config_hash !== fp.config) reason = 'config_change';
+      else if (!subscribersOnlyWait(last)) reason = 'scheduled';
+      else return send(res, 200, { stored: false, id: last.id, why: 'subscribers_only' });
+
+      let summary = null;
+      if (last) summary = lightSummary(diffRsc((await readPlain(last)).toString('utf8'), text));
+      const row = await store(router, { kind, reason, note, summary, fullHash: fp.full, configHash: fp.config, plain: body });
+      return send(res, 201, { stored: true, id: row.id, reason });
+    } finally {
+      busy.delete(router.id);
+    }
+  }
+
+  // ---- reading ----------------------------------------------------------------------
+
+  function find(routerId, id) {
+    const row = db.prepare('SELECT * FROM router_backups WHERE id = ? AND router_id = ?').get(id, routerId);
+    if (!row) throw new BackupError('backup not found', 404);
+    return row;
+  }
+
+  function list(res, router) {
+    const rows = db.prepare('SELECT * FROM router_backups WHERE router_id = ? ORDER BY id DESC LIMIT 500').all(router.id);
+    send(res, 200, { router_id: router.id, categories: CATEGORIES, keep: cfg.routerBackupKeep, backups: rows.map(publicRow) });
+  }
+
+  async function compare(res, router, query) {
+    const rscs = db.prepare("SELECT * FROM router_backups WHERE router_id = ? AND kind = 'rsc' ORDER BY id DESC").all(router.id);
+    let to; let from;
+    if (query.get('to')) to = find(router.id, Number(query.get('to')));
+    else to = rscs[0];
+    if (query.get('from')) from = find(router.id, Number(query.get('from')));
+    else if (to) from = rscs.find((r) => r.id < to.id);
+    if (!from || !to) throw new BackupError('two exports are needed to compare', 404);
+    if (from.kind !== 'rsc' || to.kind !== 'rsc') throw new BackupError('only exports (.rsc) can be compared');
+
+    const [oldText, newText] = await Promise.all([readPlain(from), readPlain(to)]).then((b) => b.map((x) => x.toString('utf8')));
+    const cats = String(query.get('category') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const bad = cats.find((c) => !CATEGORIES.includes(c));
+    if (bad) throw new BackupError(`unknown category: ${bad}`);
+    const diff = filterDiff(diffRsc(oldText, newText), cats);
+
+    if (query.get('format') === 'csv') {
+      const csv = diffToCsv(diff);
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="router-${router.id}-compare-${from.id}-${to.id}.csv"`,
+        'Content-Length': Buffer.byteLength(csv),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return res.end(csv);
+    }
+    const limited = limitDiff(diff, MAX_DIFF_ITEMS);
+    send(res, 200, {
+      from: { id: from.id, created_at: from.created_at, reason: from.reason, note: from.note },
+      to: { id: to.id, created_at: to.created_at, reason: to.reason, note: to.note },
+      categories: cats,
+      summary: diff.summary,
+      sections: limited.sections,
+      truncated: limited.truncated,
+    });
+  }
+
+  async function download(res, router, id, actor, audit) {
+    const row = find(router.id, id);
+    const data = await readPlain(row);
+    const stamp = row.created_at.replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-');
+    const ext = row.kind === 'rsc' ? 'rsc' : 'backup';
+    audit(router.account_id, actor, 'backup.download', `#${row.id} ${row.kind}`);
+    res.writeHead(200, {
+      'Content-Type': row.kind === 'rsc' ? 'text/plain; charset=utf-8' : 'application/octet-stream',
+      'Content-Disposition': `attachment; filename="${safeName(router.serial ?? `router-${router.id}`)}-${stamp}.${ext}"`,
+      'Content-Length': data.length,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end(data);
+  }
+
+  /** GET routes shared by the client app and the owner panel. `rest` = the path after ".../backups". */
+  async function readRoutes(req, res, method, router, rest, actor, audit) {
+    const query = new URL(req.url, 'http://x').searchParams;
+    if (method !== 'GET') throw new BackupError('method not allowed', 405);
+    if (rest.length === 0) return list(res, router);
+    if (rest.length === 1 && rest[0] === 'diff') return compare(res, router, query);
+    if (rest.length === 1) {
+      const id = Number(rest[0]);
+      if (!Number.isInteger(id) || id < 1) throw new BackupError('invalid backup id');
+      return download(res, router, id, actor, audit);
+    }
+    throw new BackupError('not found', 404);
+  }
+
+  async function guard(res, fn) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e instanceof BackupError) return send(res, e.status, { error: e.message }, e.headers);
+      throw e;
+    }
+  }
+
+  // ---- entry points for app.js and owner.js -----------------------------------------
+
+  /**
+   * /routers/:id/backups...  parts = ['routers', id, 'backups', ...rest].
+   * PUT/POST come from the router (router token). GET comes from the client app (device token, own router only).
+   */
+  async function handleRouterPath(req, res, parts, method, { authenticate, audit }) {
+    const routerId = Number(parts[1]);
+    return guard(res, async () => {
+      if (method === 'PUT' || method === 'POST') {
+        if (parts.length !== 3) throw new BackupError('not found', 404);
+        const auth = req.headers.authorization ?? '';
+        const router = auth.startsWith('Bearer ')
+          ? db.prepare('SELECT * FROM routers WHERE id = ? AND router_token_hash = ?').get(routerId, sha256(auth.slice(7).trim()))
+          : null;
+        // The WWW-Authenticate header lets RouterOS "/tool fetch" report a clean 401 instead of a parse error.
+        if (!router) throw new BackupError('invalid router token', 401, { 'WWW-Authenticate': 'Bearer realm="aramtek"' });
+        return ingest(router, req, res, new URL(req.url, 'http://x').searchParams);
+      }
+      if (!authenticate()) throw new BackupError('unauthorised', 401);
+      const router = db.prepare('SELECT * FROM routers WHERE id = ? AND account_id = ?').get(routerId, req.account.id);
+      if (!router) throw new BackupError('not found', 404);
+      return readRoutes(req, res, method, router, parts.slice(3), req.account.email, audit);
+    });
+  }
+
+  /** /owner/api/routers/:id/backups...  parts = ['owner', 'api', 'routers', id, 'backups', ...rest]. The session is already checked. */
+  async function handleOwnerPath(req, res, parts, method, { actor, audit }) {
+    return guard(res, async () => {
+      const router = db.prepare('SELECT * FROM routers WHERE id = ?').get(Number(parts[3]));
+      if (!router) throw new BackupError('router not found', 404);
+      return readRoutes(req, res, method, router, parts.slice(5), actor, audit);
+    });
+  }
+
+  return { handleRouterPath, handleOwnerPath, removeAll };
+}
