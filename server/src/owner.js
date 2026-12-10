@@ -65,7 +65,7 @@ export function createOwner(db, cfg, email, password) {
   return { secret, uri: otpauthUri(secret, e) };
 }
 
-export function createOwnerRoutes(db, cfg, wgAdapter) {
+export function createOwnerRoutes(db, cfg, wgAdapter, releases) {
   const limiter = new Limiter(cfg.loginPerMinute, 60_000);
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
 
@@ -281,6 +281,12 @@ export function createOwnerRoutes(db, cfg, wgAdapter) {
       db.prepare('DELETE FROM routers WHERE id = ?').run(routerId);
       audit(router.account_id, actor, 'router.remove', router.serial ?? router.name);
       send(res, 200, { message: 'router removed' });
+      return true;
+    }
+
+    // App releases: upload an APK, roll back to an older one, delete an archived one (see releases.js).
+    if (parts[2] === 'releases' && releases) {
+      await releases.handleOwnerApi(req, res, parts, method, actor, audit);
       return true;
     }
 

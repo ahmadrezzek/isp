@@ -40,6 +40,9 @@ export function loadConfig(env = process.env, overrides = {}) {
     // Public site: download link for the Android app and the owner's WhatsApp number (digits, with country code).
     apkUrl: env.APK_URL || '',
     ownerWhatsapp: (env.OWNER_WHATSAPP || '').replace(/\D/g, ''),
+    // APK releases uploaded from the owner panel. Files are stored here as plain data, never executed.
+    apkDir: env.APK_DIR || './data/apk',
+    apkMaxBytes: num(env.APK_MAX_MB, 100) * 1024 * 1024,
     // Per-IP rate limits (attempts per minute).
     loginPerMinute: num(env.LOGIN_PER_MINUTE, 10),
     ...overrides,

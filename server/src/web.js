@@ -53,8 +53,10 @@ function cookieValue(req, name) {
 }
 
 /** Public links from config. Only https links are shown. */
-function siteLinks(cfg) {
-  const apk = /^https:\/\//.test(cfg.apkUrl ?? '') ? cfg.apkUrl : '';
+function siteLinks(cfg, releases) {
+  // A release uploaded from the owner panel wins over the APK_URL setting.
+  const live = releases?.active() ?? null;
+  const apk = live ? '/download/app.apk' : (/^https:\/\//.test(cfg.apkUrl ?? '') ? cfg.apkUrl : '');
   const wa = /^\d{8,15}$/.test(cfg.ownerWhatsapp ?? '') ? cfg.ownerWhatsapp : '';
   const apkBlock = apk
     ? `<a class="btn" href="${esc(apk)}" rel="noopener">تحميل تطبيق ARAM-TEK</a>`
@@ -62,10 +64,14 @@ function siteLinks(cfg) {
   const waBlock = wa
     ? `<a class="btn ghost" href="https://wa.me/${esc(wa)}" rel="noopener">تواصل معنا عبر واتساب</a>`
     : '';
-  return { apkBlock, waBlock, apk, waNumber: wa };
+  // Version and SHA-256 next to the link, so a downloaded file can be checked against it.
+  const apkInfo = live
+    ? `<p class="muted">الإصدار ${esc(live.version_name)} · ${(live.size / 1048576).toFixed(1)} MB<br>SHA-256: <code>${esc(live.sha256)}</code></p>`
+    : '';
+  return { apkBlock, apkInfo, waBlock, apk, waNumber: wa };
 }
 
-export function createWebRoutes(db, cfg, ownerRoutes) {
+export function createWebRoutes(db, cfg, ownerRoutes, releases) {
   const limiter = new Limiter(cfg.loginPerMinute, 60_000);
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
 
@@ -132,7 +138,7 @@ export function createWebRoutes(db, cfg, ownerRoutes) {
       routers,
       live: routers.some((r) => r.online),
       activity,
-      app_url: siteLinks(cfg).apk || null,
+      app_url: siteLinks(cfg, releases).apk || null,
     });
   }
 
@@ -144,9 +150,10 @@ export function createWebRoutes(db, cfg, ownerRoutes) {
   return async function handleWeb(req, res, parts, method) {
     // Landing page
     if (method === 'GET' && parts.length === 0) {
-      const { apkBlock, waBlock } = siteLinks(cfg);
+      const { apkBlock, apkInfo, waBlock } = siteLinks(cfg, releases);
       const html = readFileSync(join(UI, 'landing.html'), 'utf8')
         .replace('{{APK_BLOCK}}', apkBlock)
+        .replace('{{APK_INFO}}', apkInfo)
         .replace('{{WA_BLOCK}}', waBlock);
       res.writeHead(200, htmlHeaders());
       res.end(html);

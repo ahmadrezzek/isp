@@ -73,6 +73,8 @@
     $('#tab-accounts').classList.toggle('hidden', tab !== 'accounts');
     $('#tab-audit').classList.toggle('hidden', tab !== 'audit');
     $('#tab-routers').classList.toggle('hidden', tab !== 'routers');
+    $('#tab-releases').classList.toggle('hidden', tab !== 'releases');
+    if (tab === 'releases') loadReleases();
     if (tab === 'audit') loadAudit();
     if (tab === 'routers') loadRouters();
     if (tab === 'accounts') loadAccounts();
@@ -268,6 +270,117 @@
       )));
     } catch (err) { say(err.message, true); }
   }
+
+  // ---- app releases ------------------------------------------------------------------
+  let releaseMaxBytes = 100 * 1024 * 1024;
+  const mb = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
+
+  function armedButton(label, confirmLabel, action) {
+    const btn = el('button', { class: 'ghost', text: label });
+    let armed = false;
+    let timer = null;
+    const reset = () => { armed = false; btn.textContent = label; btn.classList.remove('bad'); btn.disabled = false; };
+    btn.addEventListener('click', async () => {
+      if (!armed) {
+        armed = true;
+        btn.textContent = confirmLabel;
+        btn.classList.add('bad');
+        timer = setTimeout(reset, 4000);
+        return;
+      }
+      clearTimeout(timer);
+      btn.disabled = true;
+      try { await action(); } catch (err) { say(err.message, true); reset(); }
+    });
+    return btn;
+  }
+
+  async function loadReleases() {
+    $('#stableLink').textContent = `${location.origin}/download/app.apk`;
+    try {
+      const data = await api('GET', '/releases');
+      releaseMaxBytes = data.max_bytes;
+      const body = $('#releaseRows');
+      if (!data.releases.length) {
+        body.replaceChildren(el('tr', {}, el('td', { colspan: '7', class: 'muted', text: 'لم يُرفع أي إصدار بعد.' })));
+        return;
+      }
+      body.replaceChildren(...data.releases.map((r) => {
+        const actions = el('div', { class: 'row' });
+        if (!r.active) {
+          actions.append(armedButton('تعيين كحالي', 'اضغط للتأكيد', async () => {
+            await api('POST', `/releases/${r.id}/activate`);
+            say(`الإصدار ${r.version_name} هو الحالي الآن`);
+            loadReleases();
+          }));
+          actions.append(armedButton('حذف', 'اضغط للتأكيد', async () => {
+            await api('DELETE', `/releases/${r.id}`);
+            say(`حُذف الإصدار ${r.version_name}`);
+            loadReleases();
+          }));
+        }
+        return el('tr', {},
+          el('td', {}, el('strong', { text: r.version_name }), el('div', { class: 'muted', text: `code ${r.version_code}` }),
+            r.notes ? el('div', { class: 'muted', text: r.notes }) : ''),
+          el('td', { text: new Date(r.created_at).toLocaleString('ar') }),
+          el('td', { text: mb(r.size) }),
+          el('td', { text: String(r.downloads) }),
+          el('td', {}, el('span', { class: r.active ? 'badge ok' : 'badge muted', text: r.active ? 'نشط' : 'مؤرشف' })),
+          el('td', {}, el('code', { title: r.sha256, text: r.sha256.slice(0, 16) + '…' })),
+          el('td', {}, actions),
+        );
+      }));
+    } catch (err) { say(err.message, true); }
+  }
+
+  $('#releaseForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const f = new FormData(form);
+    const file = f.get('apk');
+    if (!file || !file.size) return say('اختر ملف APK أولاً', true);
+    if (!/\.apk$/i.test(file.name)) return say('الملف يجب أن يكون بصيغة .apk', true);
+    if (file.size > releaseMaxBytes) return say(`الملف أكبر من الحد المسموح (${mb(releaseMaxBytes)})`, true);
+
+    const query = new URLSearchParams({
+      version_name: String(f.get('version_name')).trim(),
+      version_code: String(f.get('version_code')).trim(),
+      notes: String(f.get('notes') ?? '').trim(),
+    });
+    const bar = $('#releaseProgress');
+    const state = $('#releaseState');
+    const submit = $('#releaseSubmit');
+    const finish = () => { submit.disabled = false; bar.classList.add('hidden'); };
+
+    submit.disabled = true;
+    bar.value = 0;
+    bar.classList.remove('hidden');
+    state.textContent = 'جارٍ الرفع…';
+
+    // fetch cannot report upload progress, so this one request uses XMLHttpRequest.
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/owner/api/releases?${query}`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('Content-Type', 'application/vnd.android.package-archive');
+    xhr.upload.addEventListener('progress', (ev) => {
+      if (!ev.lengthComputable) return;
+      bar.value = (ev.loaded * 100) / ev.total;
+      state.textContent = ev.loaded >= ev.total ? 'جارٍ فحص الملف…' : `${Math.round(bar.value)}%`;
+    });
+    xhr.addEventListener('load', () => {
+      finish();
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+      if (xhr.status === 401) return showLogin('انتهت الجلسة، سجّل الدخول من جديد.');
+      if (xhr.status !== 201) { state.textContent = ''; return say(data.error || `فشل الرفع (${xhr.status})`, true); }
+      state.textContent = '';
+      form.reset();
+      say(`نُشر الإصدار ${data.version_name}. SHA-256: ${data.sha256}`);
+      loadReleases();
+    });
+    xhr.addEventListener('error', () => { finish(); state.textContent = ''; say('انقطع الاتصال أثناء الرفع، حاول مرة أخرى.', true); });
+    xhr.send(file);
+  });
 
   // ---- start: is there already a session? ------------------------------------------
   api('GET', '/me').then(showApp).catch(() => showLogin(''));

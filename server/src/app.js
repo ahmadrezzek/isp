@@ -21,6 +21,8 @@
  * POST /admin/accounts/:id/licences     – add a licence for one router serial [admin key]
  * POST /admin/licences/:id/extend       – extend one licence after payment [admin key]
  * GET  /health                          – liveness probe (no auth)
+ * GET  /download/app.apk                – the live app release (Range supported); see releases.js
+ * GET  /download/latest.json            – version, size and SHA-256 of the live release
  */
 
 import { createServer } from 'node:http';
@@ -29,6 +31,7 @@ import { loadSigningKeys, signLicence } from './licence.js';
 import { hashPassword, verifyPassword, sha256, token, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, tunnelIpFor } from './util.js';
 import { createOwnerRoutes } from './owner.js';
 import { createWebRoutes } from './web.js';
+import { createReleases } from './releases.js';
 import { buildEnrollScript } from './routeros-script.js';
 
 // ---- tiny helpers -------------------------------------------------------------------
@@ -117,8 +120,9 @@ export function createApp(db, cfg, wgAdapter) {
   const keys = loadSigningKeys(cfg.licenceKeyPath);
   // Rate limiters are per app instance, so each server (and each test server) keeps its own counts.
   const loginLimiter = new Limiter(cfg.loginPerMinute, 60_000);
-  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter);
-  const webRoutes = createWebRoutes(db, cfg, ownerRoutes);
+  const releases = createReleases(db, cfg);
+  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, releases);
+  const webRoutes = createWebRoutes(db, cfg, ownerRoutes, releases);
 
   // Constant-time check of the owner's admin key.
   const adminAuthorised = (req) => {
@@ -151,6 +155,9 @@ export function createApp(db, cfg, wgAdapter) {
       if (method === 'GET' && parts[0] === 'health') {
         return ok(res, { status: 'ok', ts: nowIso() });
       }
+
+      // ---- app download: /download/app.apk and /download/latest.json (see releases.js) ---
+      if (await releases.handleDownload(req, res, parts, method)) return;
 
       // ---- public website: landing, login for both roles, client dashboard (see web.js) ---
       if (await webRoutes(req, res, parts, method)) return;

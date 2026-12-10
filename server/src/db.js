@@ -101,6 +101,22 @@ CREATE TABLE IF NOT EXISTS audit (
   action TEXT NOT NULL,
   detail TEXT
 );
+-- Android app builds uploaded by the owner. The file is stored as <sha256>.apk in the APK directory.
+-- At most one row is 'active' (the one /download/app.apk serves); older ones stay 'archived' for rollback.
+CREATE TABLE IF NOT EXISTS app_releases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  version_name TEXT NOT NULL,
+  version_code INTEGER NOT NULL UNIQUE,
+  notes TEXT NOT NULL DEFAULT '',
+  sha256 TEXT NOT NULL UNIQUE,
+  size INTEGER NOT NULL,
+  signature TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'archived',
+  downloads INTEGER NOT NULL DEFAULT 0,
+  uploaded_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  activated_at TEXT
+);
 `;
 
 export function openDb(path) {
