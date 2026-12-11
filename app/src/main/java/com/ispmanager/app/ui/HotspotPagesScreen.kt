@@ -1,6 +1,7 @@
 package com.ispmanager.app.ui
 
 import android.annotation.SuppressLint
+import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +25,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,12 +34,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ispmanager.app.data.AdminNumber
 import com.ispmanager.app.data.HOTSPOT_SKINS
@@ -265,7 +268,11 @@ private fun SkinGrid(selectedId: Int, onSelect: (Int) -> Unit) {
 @Composable
 private fun PreviewDialog(skin: HotspotSkin, data: HotspotTemplateData, onDismiss: () -> Unit) {
     val html = remember(skin, data) { buildLoginPage(skin, data) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usesPlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = onDismiss) {
+        // A plain Dialog is only as wide as an alert. Stretch its own window so the preview fills the screen
+        // (this replaces DialogProperties(usesPlatformDefaultWidth = false), which did not compile here).
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect { window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) }
         Column(Modifier.fillMaxSize()) {
             Row(
                 Modifier.fillMaxWidth().padding(8.dp),
