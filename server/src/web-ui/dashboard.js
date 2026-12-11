@@ -11,7 +11,24 @@
     for (const kid of kids) n.append(kid);
     return n;
   };
-  const when = (iso) => (iso ? new Date(iso).toLocaleString('ar') : '—');
+  const LANG = document.documentElement.lang === 'en' ? 'en' : 'ar';
+  const TEXT = {
+    ar: {
+      brandTitle: (n) => `شبكة ${n}`, online: 'الراوتر متصل', offline: 'الراوتر غير متصل بالخادم حالياً',
+      liveOk: 'البيانات الحية متاحة الآن.', liveOff: 'تظهر البيانات الحية عند اتصال الراوتر. ما يُعرض أدناه آخر ما وصل إلى الخادم.',
+      noRouterYet: 'بانتظار إضافة الراوتر من التطبيق', active: 'نشط', expired: 'منتهٍ', expires: 'ينتهي',
+      noLicences: 'لا توجد تراخيص.', up: 'متصل', down: 'غير متصل', memory: 'ذاكرة',
+      download: 'تحميل تطبيق ARAM-TEK', soon: 'رابط التحميل قريباً.', loadFailed: 'تعذّر تحميل البيانات.', noServer: 'تعذّر الاتصال بالخادم.',
+    },
+    en: {
+      brandTitle: (n) => `${n} network`, online: 'Router online', offline: 'The router is not connected to the server right now',
+      liveOk: 'Live data is available now.', liveOff: 'Live data appears when the router connects. What is shown below is the latest that reached the server.',
+      noRouterYet: 'Waiting for the router to be added from the app', active: 'Active', expired: 'Expired', expires: 'Expires',
+      noLicences: 'No licences.', up: 'Online', down: 'Offline', memory: 'Memory',
+      download: 'Download the ARAM-TEK app', soon: 'Download link coming soon.', loadFailed: 'Could not load the data.', noServer: 'Could not reach the server.',
+    },
+  }[LANG];
+  const when = (iso) => (iso ? new Date(iso).toLocaleString(LANG === 'en' ? 'en-GB' : 'ar') : '—');
   const td = (text, cls) => el('td', cls ? { class: cls, text: String(text ?? '—') } : { text: String(text ?? '—') });
 
   function health(r) {
@@ -19,7 +36,7 @@
     if (r.cpu != null) parts.push(`${r.cpu}%`);
     if (r.mem_free_kb != null && r.mem_total_kb > 0) {
       const usedPct = 100 - Math.round((r.mem_free_kb * 100) / r.mem_total_kb);
-      parts.push(`ذاكرة ${usedPct}%`);
+      parts.push(`${TEXT.memory} ${usedPct}%`);
     }
     return parts.length ? parts.join(' · ') : '—';
   }
@@ -27,21 +44,19 @@
   async function load() {
     const res = await fetch('/web/api/dashboard', { credentials: 'same-origin', cache: 'no-store' });
     if (res.status === 401) { location.assign('/login'); return; }
-    if (!res.ok) { $('err').textContent = 'تعذّر تحميل البيانات.'; return; }
+    if (!res.ok) { $('err').textContent = TEXT.loadFailed; return; }
     render(await res.json());
   }
 
   function render(d) {
     $('brand').textContent = d.account.network_name || 'ARAM-TEK';
-    $('title').textContent = `شبكة ${d.account.network_name}`;
+    $('title').textContent = TEXT.brandTitle(d.account.network_name);
 
     const live = $('live');
     live.classList.remove('hidden');
     live.replaceChildren(
-      el('h2', { text: d.live ? 'الراوتر متصل' : 'الراوتر غير متصل بالخادم حالياً' }),
-      el('p', { class: d.live ? 'ok' : 'muted', text: d.live
-        ? 'البيانات الحية متاحة الآن.'
-        : 'تظهر البيانات الحية عند اتصال الراوتر. ما يُعرض أدناه آخر ما وصل إلى الخادم.' }),
+      el('h2', { text: d.live ? TEXT.online : TEXT.offline }),
+      el('p', { class: d.live ? 'ok' : 'muted', text: d.live ? TEXT.liveOk : TEXT.liveOff }),
     );
 
     $('account').replaceChildren(
@@ -52,14 +67,14 @@
 
     $('licences').replaceChildren(...(d.licences.length
       ? d.licences.map((l) => el('p', {},
-          l.serial ? el('code', { text: l.serial }) : el('span', { class: 'muted', text: 'بانتظار إضافة الراوتر من التطبيق' }), ' ',
-          el('span', { class: l.active ? 'ok' : 'bad', text: l.active ? 'نشط' : 'منتهٍ' }),
-          el('div', { class: 'muted', text: `ينتهي: ${when(l.expires_at)}` }),
+          l.serial ? el('code', { text: l.serial }) : el('span', { class: 'muted', text: TEXT.noRouterYet }), ' ',
+          el('span', { class: l.active ? 'ok' : 'bad', text: l.active ? TEXT.active : TEXT.expired }),
+          el('div', { class: 'muted', text: `${TEXT.expires}: ${when(l.expires_at)}` }),
         ))
-      : [el('p', { class: 'muted', text: 'لا توجد تراخيص.' })]));
+      : [el('p', { class: 'muted', text: TEXT.noLicences })]));
 
     $('routers').replaceChildren(...d.routers.map((r) => el('tr', {},
-      el('td', {}, el('span', { class: r.online ? 'ok' : 'bad', text: r.online ? 'متصل' : 'غير متصل' })),
+      el('td', {}, el('span', { class: r.online ? 'ok' : 'bad', text: r.online ? TEXT.up : TEXT.down })),
       td(r.name),
       el('td', {}, el('code', { text: r.serial ?? '—' })),
       td(when(r.last_seen)),
@@ -72,8 +87,8 @@
     )));
 
     $('appLink').replaceChildren(d.app_url
-      ? el('a', { class: 'btn', href: d.app_url, rel: 'noopener', text: 'تحميل تطبيق ARAM-TEK' })
-      : el('p', { class: 'muted', text: 'رابط التحميل قريباً.' }));
+      ? el('a', { class: 'btn', href: d.app_url, rel: 'noopener', text: TEXT.download })
+      : el('p', { class: 'muted', text: TEXT.soon }));
   }
 
   $('logout').addEventListener('click', async () => {
@@ -81,5 +96,5 @@
     location.assign('/login');
   });
 
-  load().catch(() => { $('err').textContent = 'تعذّر الاتصال بالخادم.'; });
+  load().catch(() => { $('err').textContent = TEXT.noServer; });
 })();

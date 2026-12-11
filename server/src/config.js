@@ -3,6 +3,33 @@ import { randomBytes } from 'node:crypto';
 
 const num = (v, d) => (v === undefined || v === '' ? d : Number(v));
 
+/**
+ * Subscription plans shown on the pricing page, from PLANS='[{"months":1,"usd":10},{"months":12,"usd":100}]'.
+ * Nothing is invented: with no (or invalid) PLANS the page says to ask for the current prices.
+ * Returns plans sorted by length; anything malformed makes the whole value be ignored.
+ */
+export function parsePlans(raw) {
+  if (!raw) return [];
+  try {
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list) || list.length === 0 || list.length > 6) return [];
+    const plans = [];
+    for (const p of list) {
+      const months = p?.months;
+      const usd = p?.usd;
+      if (!Number.isInteger(months) || months < 1 || months > 60) return [];
+      if (typeof usd !== 'number' || !Number.isFinite(usd) || usd <= 0 || usd > 100000) return [];
+      plans.push({ months, usd });
+    }
+    if (new Set(plans.map((p) => p.months)).size !== plans.length) return [];
+    return plans.sort((a, b) => a.months - b.months);
+  } catch {
+    return [];
+  }
+}
+
+const EMAIL = /^[^\s@<>"'&]{1,64}@[^\s@<>"'&]{1,200}\.[^\s@<>"'&]{2,}$/;
+
 export function loadConfig(env = process.env, overrides = {}) {
   const devKey = () => randomBytes(32).toString('hex');
   const cfg = {
@@ -40,6 +67,11 @@ export function loadConfig(env = process.env, overrides = {}) {
     // Public site: download link for the Android app and the owner's WhatsApp number (digits, with country code).
     apkUrl: env.APK_URL || '',
     ownerWhatsapp: (env.OWNER_WHATSAPP || '').replace(/\D/g, ''),
+    // Public contact e-mail (optional) and the plans and refund window shown on the website.
+    contactEmail: EMAIL.test(env.CONTACT_EMAIL || '') ? env.CONTACT_EMAIL : '',
+    plans: parsePlans(env.PLANS),
+    // Days after a payment during which a full refund can be asked for. 0 = no refunds after activation.
+    refundDays: (() => { const n = num(env.REFUND_DAYS, 7); return Number.isFinite(n) && n >= 0 ? Math.min(60, Math.trunc(n)) : 7; })(),
     // APK releases uploaded from the owner panel. Files are stored here as plain data, never executed.
     apkDir: env.APK_DIR || './data/apk',
     apkMaxBytes: num(env.APK_MAX_MB, 100) * 1024 * 1024,

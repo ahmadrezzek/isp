@@ -1,5 +1,9 @@
 // Sign-up: creates a pending account, then offers a WhatsApp message asking the owner to activate it.
 (() => {
+  const TEXT = {
+    ar: { failed: 'تعذّر إنشاء الحساب.', contact: 'تواصل معنا لتفعيل حسابك' },
+    en: { failed: 'The account could not be created.', contact: 'Contact us to activate your account' },
+  }[document.documentElement.lang === 'en' ? 'en' : 'ar'];
   const form = document.getElementById('form');
   const msg = document.getElementById('msg');
   const done = document.getElementById('doneCard');
@@ -20,8 +24,9 @@
         body: JSON.stringify(data),
       });
       const out = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(out.error || 'تعذّر إنشاء الحساب.');
+      if (!res.ok) throw new Error(out.error || TEXT.failed);
 
+      // The activation request goes to the owner, who reads Arabic, so it stays in Arabic in either page language.
       const text = [
         'طلب تفعيل حساب ARAM-TEK',
         `الاسم: ${data.full_name}`,
@@ -33,7 +38,7 @@
         ? `https://wa.me/${waNumber}?text=${encodeURIComponent(text)}`
         : '#';
       document.getElementById('waLink').href = link;
-      if (!waNumber) document.getElementById('waLink').textContent = 'تواصل معنا لتفعيل حسابك';
+      if (!waNumber) document.getElementById('waLink').textContent = TEXT.contact;
       form.parentElement.classList.add('hidden');
       done.classList.remove('hidden');
     } catch (err) {

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { hashPassword, verifyPassword, sha256, nowIso, normalizeEmail, Limiter } from './util.js';
+import { langFor, render, buildPage, esc, t, DEFAULT_LANG, plansBlock, trialText, refundText, contactBlock } from './site.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const UI = join(here, 'web-ui');
@@ -24,8 +25,6 @@ const htmlHeaders = () => ({
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Cache-Control': 'no-cache',
 });
-
-const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function send(res, status, body, headers = {}) {
   const payload = JSON.stringify(body);
@@ -52,24 +51,27 @@ function cookieValue(req, name) {
   return null;
 }
 
-/** Public links from config. Only https links are shown. */
-function siteLinks(cfg, releases) {
+/** Public links from config, worded in the page's language. Only https links are shown. */
+function siteLinks(cfg, releases, lang = DEFAULT_LANG) {
   // A release uploaded from the owner panel wins over the APK_URL setting.
   const live = releases?.active() ?? null;
   const apk = live ? '/download/app.apk' : (/^https:\/\//.test(cfg.apkUrl ?? '') ? cfg.apkUrl : '');
   const wa = /^\d{8,15}$/.test(cfg.ownerWhatsapp ?? '') ? cfg.ownerWhatsapp : '';
   const apkBlock = apk
-    ? `<a class="btn" href="${esc(apk)}" rel="noopener">تحميل تطبيق ARAM-TEK</a>`
-    : '<span class="btn disabled" aria-disabled="true">تحميل التطبيق قريباً</span>';
+    ? `<a class="btn" href="${esc(apk)}" rel="noopener">${esc(t(lang, 'apk.download'))}</a>`
+    : `<span class="btn disabled" aria-disabled="true">${esc(t(lang, 'apk.soon'))}</span>`;
   const waBlock = wa
-    ? `<a class="btn ghost" href="https://wa.me/${esc(wa)}" rel="noopener">تواصل معنا عبر واتساب</a>`
+    ? `<a class="btn ghost" href="https://wa.me/${esc(wa)}" rel="noopener">${esc(t(lang, 'wa.chat'))}</a>`
     : '';
   // Version and SHA-256 next to the link, so a downloaded file can be checked against it.
   const apkInfo = live
-    ? `<p class="muted">الإصدار ${esc(live.version_name)} · ${(live.size / 1048576).toFixed(1)} MB<br>SHA-256: <code>${esc(live.sha256)}</code></p>`
+    ? `<p class="muted">${esc(t(lang, 'apk.version'))} ${esc(live.version_name)} · ${(live.size / 1048576).toFixed(1)} MB<br>SHA-256: <code>${esc(live.sha256)}</code></p>`
     : '';
   return { apkBlock, apkInfo, waBlock, apk, waNumber: wa };
 }
+
+// Public pages made of one fragment per language (web-ui/pages/<name>.<lang>.html).
+const CONTENT_PAGES = { '': 'landing', pricing: 'pricing', about: 'about', contact: 'contact', privacy: 'privacy', terms: 'terms', refund: 'refund' };
 
 export function createWebRoutes(db, cfg, ownerRoutes, releases) {
   const limiter = new Limiter(cfg.loginPerMinute, 60_000);
@@ -142,30 +144,64 @@ export function createWebRoutes(db, cfg, ownerRoutes, releases) {
     });
   }
 
-  function page(res, file, extraHeaders = {}) {
-    res.writeHead(200, { ...htmlHeaders(), ...extraHeaders });
-    res.end(readFileSync(join(UI, file)));
+  /** Headers for a page in `lang`. When the person just picked the language it is remembered for a year. */
+  function pageHeaders(lang, remember) {
+    const h = { ...htmlHeaders(), 'Content-Language': lang, Vary: 'Cookie' };
+    if (remember) h['Set-Cookie'] = `lang=${lang}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
+    return h;
+  }
+
+  function sendPage(res, lang, remember, html) {
+    res.writeHead(200, pageHeaders(lang, remember));
+    res.end(html);
+  }
+
+  /** Values the fragments of each public page can use. Everything here is already escaped HTML. */
+  function contentVars(name, lang) {
+    const links = siteLinks(cfg, releases, lang);
+    const waButton = links.waBlock;
+    if (name === 'landing') return { APK_BLOCK: links.apkBlock, APK_INFO: links.apkInfo, WA_BLOCK: links.waBlock };
+    if (name === 'pricing') return { TRIAL_TEXT: esc(trialText(cfg.trialDays, lang)), PLANS_BLOCK: plansBlock(cfg.plans, lang, waButton ? `<p>${waButton}</p>` : '') };
+    if (name === 'contact') return { CONTACT_BLOCK: contactBlock(cfg, lang) };
+    if (name === 'privacy') return { BACKUP_KEEP: esc(cfg.routerBackupKeep) };
+    if (name === 'refund') return { REFUND_TEXT: esc(refundText(cfg.refundDays, lang)) };
+    return {};
+  }
+
+  function contentPage(req, res, route) {
+    const { lang, remember } = langFor(req);
+    const name = CONTENT_PAGES[route];
+    const body = render(readFileSync(join(UI, 'pages', `${name}.${lang}.html`), 'utf8'), lang, contentVars(name, lang));
+    sendPage(res, lang, remember, buildPage({
+      lang, path: route ? `/${route}` : '/', body,
+      title: t(lang, `page.${name}.title`), description: t(lang, `page.${name}.desc`),
+    }));
+  }
+
+  /** Sign-in, sign-up and the client dashboard: same language handling, a plain header. */
+  function plainPage(req, res, { name, file, vars = {}, script, actions = '' }) {
+    const { lang, remember } = langFor(req);
+    const body = render(readFileSync(join(UI, file), 'utf8'), lang, vars);
+    sendPage(res, lang, remember, buildPage({
+      lang, path: `/${name}`, body, variant: 'plain', narrow: name === 'dashboard' ? '' : 'narrow', robots: true, script,
+      title: t(lang, `page.${name}.title`), actions: actions ? render(actions, lang) : '',
+    }));
   }
 
   return async function handleWeb(req, res, parts, method) {
-    // Landing page
-    if (method === 'GET' && parts.length === 0) {
-      const { apkBlock, apkInfo, waBlock } = siteLinks(cfg, releases);
-      const html = readFileSync(join(UI, 'landing.html'), 'utf8')
-        .replace('{{APK_BLOCK}}', apkBlock)
-        .replace('{{APK_INFO}}', apkInfo)
-        .replace('{{WA_BLOCK}}', waBlock);
-      res.writeHead(200, htmlHeaders());
-      res.end(html);
+    // Public pages and the sign-in / sign-up / dashboard pages, in Arabic or English.
+    if (method === 'GET' && parts.length === 0) { contentPage(req, res, ''); return true; }
+    if (method === 'GET' && parts.length === 1 && Object.hasOwn(CONTENT_PAGES, parts[0]) && parts[0] !== '') { contentPage(req, res, parts[0]); return true; }
+    if (method === 'GET' && parts.length === 1 && parts[0] === 'login') {
+      plainPage(req, res, { name: 'login', file: 'login.html', script: '/web/login.js' });
       return true;
     }
-    if (method === 'GET' && parts.length === 1 && parts[0] === 'login') { page(res, 'login.html'); return true; }
-    if (method === 'GET' && parts.length === 1 && parts[0] === 'dashboard') { page(res, 'dashboard.html'); return true; }
+    if (method === 'GET' && parts.length === 1 && parts[0] === 'dashboard') {
+      plainPage(req, res, { name: 'dashboard', file: 'dashboard.html', script: '/web/dashboard.js', actions: '<button class="btn ghost" id="logout" type="button">{{t:dash.logout}}</button>' });
+      return true;
+    }
     if (method === 'GET' && parts.length === 1 && parts[0] === 'signup') {
-      const wa = siteLinks(cfg).waNumber;
-      const html = readFileSync(join(UI, 'signup.html'), 'utf8').replace('{{WA_NUMBER}}', wa);
-      res.writeHead(200, htmlHeaders());
-      res.end(html);
+      plainPage(req, res, { name: 'signup', file: 'signup.html', script: '/web/signup.js', vars: { WA_NUMBER: esc(siteLinks(cfg).waNumber) } });
       return true;
     }
     if (method === 'GET' && parts[0] === 'web' && parts[1] === 'signup.js') {
