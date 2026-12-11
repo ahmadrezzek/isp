@@ -61,6 +61,11 @@ export function loadConfig(env = process.env, overrides = {}) {
     wgRouterosPassword: env.WG_ROUTEROS_PASSWORD || '',
     wgRouterosFingerprint: env.WG_ROUTEROS_FINGERPRINT || '',
     wgInterface: env.WG_INTERFACE || 'wg-isp',
+    // Phone access control. Entitlement (active licence, account not disabled) is always enforced by adding and
+    // removing the phone's WireGuard peer. With WG_FIREWALL=1 the server also keeps one accept rule per
+    // phone and router of the same account in the hub's "aramtek-vpn" chain (see deploy/hub-firewall.rsc).
+    wgFirewall: env.WG_FIREWALL === '1',
+    vpnSweepSeconds: Math.max(5, num(env.VPN_SWEEP_SECONDS, 60) || 60),
     onlineSeconds: num(env.ONLINE_SECONDS, 180),
     // Ed25519 key that signs licence tokens. Created on first start.
     licenceKeyPath: env.LICENCE_KEY_PATH || './data/licence-signing.pem',

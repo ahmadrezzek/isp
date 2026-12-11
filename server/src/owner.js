@@ -65,7 +65,7 @@ export function createOwner(db, cfg, email, password) {
   return { secret, uri: otpauthUri(secret, e) };
 }
 
-export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups } = {}) {
+export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess } = {}) {
   const limiter = new Limiter(cfg.loginPerMinute, 60_000);
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
 
@@ -197,6 +197,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups 
       const id = Number(db.prepare("INSERT INTO licences (account_id, serial, plan, status, starts_at, expires_at, created_at) VALUES (?, NULL, 'trial', 'active', ?, ?, ?)")
         .run(accountId, now, expires, now).lastInsertRowid);
       audit(accountId, actor, 'licence.create', `+${days}d`);
+      vpnAccess?.syncSoon(accountId);
       send(res, 200, { id, expires_at: expires });
       return true;
     }
@@ -211,6 +212,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups 
       const expires = new Date(base + days * 86_400_000).toISOString();
       db.prepare("UPDATE licences SET expires_at = ?, status = 'active' WHERE id = ?").run(expires, lic.id);
       audit(lic.account_id, actor, 'licence.extend', `${lic.serial ?? 'no router yet'} +${days}`);
+      vpnAccess?.syncSoon(lic.account_id);
       send(res, 200, { id: lic.id, expires_at: expires });
       return true;
     }
@@ -248,6 +250,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups 
       const r = db.prepare('UPDATE accounts SET disabled = ? WHERE id = ?').run(disabled, accountId);
       if (!r.changes) return fail(res, 404, 'account not found'), true;
       audit(accountId, actor, disabled ? 'account.disable' : 'account.enable', null);
+      vpnAccess?.syncSoon(accountId); // a disabled account loses its phones at once
       send(res, 200, { id: accountId, disabled: !!disabled });
       return true;
     }
@@ -281,6 +284,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups 
       if (routerBackups) await routerBackups.removeAll(routerId); // exports hold passwords: they go with the router
       db.prepare('DELETE FROM routers WHERE id = ?').run(routerId);
       audit(router.account_id, actor, 'router.remove', router.serial ?? router.name);
+      vpnAccess?.syncSoon(router.account_id);
       send(res, 200, { message: 'router removed' });
       return true;
     }

@@ -14,10 +14,11 @@ const server = createApp(db, cfg, wg);
 
 server.listen(cfg.port, cfg.host, () => {
   console.log(`ISP manager server listening on http://${cfg.host}:${cfg.port}`);
+  server.vpnAccess.start(); // put the hub's phone peers and rules in step with the database, then check every minute
   if (process.env.NODE_ENV !== 'production') {
     console.log('⚠  Running in development mode. Set NODE_ENV=production for a real deployment.');
   }
 });
 
-process.on('SIGTERM', () => { server.close(() => process.exit(0)); });
-process.on('SIGINT',  () => { server.close(() => process.exit(0)); });
+process.on('SIGTERM', () => { server.vpnAccess.stop(); server.close(() => process.exit(0)); });
+process.on('SIGINT',  () => { server.vpnAccess.stop(); server.close(() => process.exit(0)); });

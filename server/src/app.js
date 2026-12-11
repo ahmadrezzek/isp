@@ -33,6 +33,7 @@ import { loadSigningKeys, signLicence } from './licence.js';
 import { hashPassword, verifyPassword, sha256, token, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, tunnelIpFor } from './util.js';
 import { createOwnerRoutes } from './owner.js';
 import { createWebRoutes } from './web.js';
+import { createVpnAccess } from './vpn.js';
 import { createReleases } from './releases.js';
 import { createRouterBackups } from './router-backups.js';
 import { buildEnrollScript } from './routeros-script.js';
@@ -125,7 +126,8 @@ export function createApp(db, cfg, wgAdapter) {
   const loginLimiter = new Limiter(cfg.loginPerMinute, 60_000);
   const releases = createReleases(db, cfg);
   const routerBackups = createRouterBackups(db, cfg);
-  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups });
+  const vpnAccess = createVpnAccess(db, cfg, wgAdapter);
+  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess });
   const webRoutes = createWebRoutes(db, cfg, ownerRoutes, releases);
 
   // Constant-time check of the owner's admin key.
@@ -223,6 +225,7 @@ export function createApp(db, cfg, wgAdapter) {
           "INSERT INTO licences (account_id, serial, plan, status, starts_at, expires_at, created_at) VALUES (?, NULL, ?, 'active', ?, ?, ?)",
         ).run(accountId, plan, now, expiresAt, now).lastInsertRowid);
         audit(accountId, 'owner', 'licence.create', `+${days}d`);
+        vpnAccess.syncSoon(accountId);
         return ok(res, { id, expires_at: expiresAt });
       }
 
@@ -238,6 +241,7 @@ export function createApp(db, cfg, wgAdapter) {
         const newExpiry = new Date(base + days * 86_400_000).toISOString();
         db.prepare("UPDATE licences SET expires_at = ?, status = 'active' WHERE id = ?").run(newExpiry, lic.id);
         audit(lic.account_id, 'owner', 'licence.extend', `${lic.serial ?? 'no router yet'} +${days}`);
+        vpnAccess.syncSoon(lic.account_id);
         return ok(res, { id: lic.id, serial: lic.serial, expires_at: newExpiry });
       }
 
@@ -409,6 +413,7 @@ export function createApp(db, cfg, wgAdapter) {
           db.prepare('UPDATE licences SET serial = ? WHERE id = ?').run(serial, lic.id);
         }
         audit(req.account.id, req.account.email, 'router.add', serial);
+        vpnAccess.syncSoon(req.account.id); // the account's phones may now reach this router
         return json(res, 201, { id, name, serial, tunnel_ip: tunnelIp });
       }
 
@@ -418,25 +423,11 @@ export function createApp(db, cfg, wgAdapter) {
         const body = await readBody(req);
         const pub = String(body.public_key ?? '');
         if (!/^[A-Za-z0-9+/]{43}=$/.test(pub)) return err(res, 400, 'invalid public key');
-        const existing = db.prepare('SELECT account_id, tunnel_ip FROM vpn_peers WHERE public_key = ?').get(pub);
-        if (existing && existing.account_id !== req.account.id) return err(res, 409, 'key already registered');
-        let tunnelIp = existing?.tunnel_ip;
-        if (!tunnelIp) {
-          const n = db.prepare('SELECT COUNT(*) AS n FROM vpn_peers').get().n;
-          if (n >= 250) return err(res, 503, 'no VPN addresses left');
-          tunnelIp = tunnelIpFor(cfg.vpnBase, n + 2);
-          db.prepare('INSERT INTO vpn_peers (account_id, public_key, tunnel_ip, created_at) VALUES (?, ?, ?, ?)')
-            .run(req.account.id, pub, tunnelIp, nowIso());
-          try {
-            await wgAdapter.addPeer({ publicKey: pub, tunnelIp, comment: `phone ${req.account.email}` });
-          } catch (e) {
-            db.prepare('DELETE FROM vpn_peers WHERE public_key = ?').run(pub);
-            return err(res, 502, 'could not register the phone with the hub, try again');
-          }
-          audit(req.account.id, req.account.email, 'vpn.register', tunnelIp);
-        }
+        // Only an account with an active licence may use the VPN; vpn.js adds or restores the phone on the hub.
+        const reg = await vpnAccess.register(req.account, pub);
+        if (reg.error) return err(res, reg.status, reg.error);
         return ok(res, {
-          tunnel_ip: tunnelIp,
+          tunnel_ip: reg.tunnelIp,
           server_public_key: cfg.wgServerPublicKey,
           endpoint: cfg.wgEndpoint,
           endpoint_port: cfg.wgPort,
@@ -478,6 +469,7 @@ export function createApp(db, cfg, wgAdapter) {
           await routerBackups.removeAll(routerId); // exports hold passwords: they go with the router
           db.prepare('DELETE FROM routers WHERE id = ?').run(routerId);
           audit(req.account.id, req.account.email, 'router.remove', router.serial ?? router.name);
+          vpnAccess.syncSoon(req.account.id); // and may no longer reach this one
           return ok(res, { message: 'router removed' });
         }
 
@@ -613,5 +605,7 @@ export function createApp(db, cfg, wgAdapter) {
     }
   }
 
-  return createServer(handle);
+  const server = createServer(handle);
+  server.vpnAccess = vpnAccess; // index.js starts its sweep; tests call it directly
+  return server;
 }

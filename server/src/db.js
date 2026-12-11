@@ -182,6 +182,11 @@ export function openDb(path) {
   if (!rcols.includes('router_token_hash') && !db.prepare('PRAGMA table_info(routers)').all().some((c) => c.name === 'router_token_hash')) {
     db.exec('ALTER TABLE routers ADD COLUMN router_token_hash TEXT');
   }
+  // Phone VPN peers: on_hub = the phone's peer is on the hub now; access_sig = the router addresses its
+  // firewall rules were last written for. Rows from before these columns existed are on the hub.
+  const vcols = db.prepare('PRAGMA table_info(vpn_peers)').all().map((c) => c.name);
+  if (!vcols.includes('on_hub')) db.exec('ALTER TABLE vpn_peers ADD COLUMN on_hub INTEGER NOT NULL DEFAULT 1');
+  if (!vcols.includes('access_sig')) db.exec('ALTER TABLE vpn_peers ADD COLUMN access_sig TEXT');
   const mcols = db.prepare('PRAGMA table_info(metrics)').all().map((c) => c.name);
   if (!mcols.includes('cpu')) db.exec('ALTER TABLE metrics ADD COLUMN cpu INTEGER');
   if (!mcols.includes('mem_free_kb')) db.exec('ALTER TABLE metrics ADD COLUMN mem_free_kb INTEGER');
