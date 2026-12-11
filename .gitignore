@@ -13,3 +13,9 @@ server/data/
 *.db
 *.db-wal
 *.db-shm
+
+# Android signing keys and their passwords must never be committed
+*.jks
+*.keystore
+*.p12
+keystore.properties

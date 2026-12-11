@@ -12,15 +12,33 @@ android {
         applicationId = "com.ispmanager.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        // A release build passes -PversionCode and -PversionName (see .github/workflows/release-apk.yml).
+        // Every other build keeps the old values.
+        versionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 2
+        versionName = providers.gradleProperty("versionName").orNull
+            ?: ("1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0"))
         buildConfigField("String", "SERVER_URL", "\"https://aramtek.tech\"")
         buildConfigField("String", "OWNER_WHATSAPP", "\"963998163193\"")
+    }
+
+    // The release key is never in the repository. CI hands it over through the environment; without it
+    // (a local build, the debug workflow) the release build is simply left unsigned.
+    signingConfigs {
+        val keystoreFile = System.getenv("ARAMTEK_KEYSTORE_FILE")
+        if (!keystoreFile.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(keystoreFile)
+                storePassword = System.getenv("ARAMTEK_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ARAMTEK_KEY_ALIAS")
+                keyPassword = System.getenv("ARAMTEK_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
     compileOptions {
