@@ -350,6 +350,20 @@ describe('binary backups', () => {
 });
 
 describe('keeping the newest only', () => {
+  test('binary backups keep fewer copies than exports (they are much larger)', async () => {
+    const r = makeClient('bin-keep@example.com', '963933900077', 'SERIALBIN77', 'router-token-bin77', 'client-token-bin77');
+    const old = cfg.routerBackupKeepBinary;
+    cfg.routerBackupKeepBinary = 2;
+    try {
+      for (let i = 0; i < 5; i++) {
+        const res = await call('PUT', `/routers/${r.id}/backups?kind=backup&trigger=manual`, { body: Buffer.from(`binary backup ${i}`), headers: { ...routerAuth(r), 'Content-Type': 'application/octet-stream' } });
+        assert.equal(res.status, 201, res.text);
+      }
+    } finally { cfg.routerBackupKeepBinary = old; }
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM router_backups WHERE router_id = ? AND kind = 'backup'").get(r.id).n, 2);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM router_backups WHERE router_id = ? AND kind = 'rsc'").get(r.id).n, 0, 'exports are not affected');
+  });
+
   test('older exports beyond the limit are deleted, rows and files', async () => {
     const r = makeClient('c@example.com', '963933900003', 'SERIALCCC3', 'router-token-C', 'client-token-C');
     const old = cfg.routerBackupKeep;

@@ -118,6 +118,15 @@ describe('secrets', () => {
     assert.equal(maskSecrets('add name=x password="with spaces" profile=p1'), 'add name=x password=*** profile=p1');
     assert.equal(maskSecrets('set wpa2-pre-shared-key=abc12345 ssid=Home'), 'set wpa2-pre-shared-key=*** ssid=Home');
     assert.equal(maskSecrets('add interface=wg private-key="AAAA="'), 'add interface=wg private-key=***');
+    // Key names that are secrets but do not contain "password" or "secret".
+    assert.equal(maskSecrets('add interface=wg public-key="PUB=" preshared-key="PSK1="'), 'add interface=wg public-key="PUB=" preshared-key=***');
+    assert.equal(maskSecrets('add remote.address=1.2.3.4 tcp-md5-key=hunter2 name=peer1'), 'add remote.address=1.2.3.4 tcp-md5-key=*** name=peer1');
+    assert.equal(maskSecrets('add interface=ether1 authentication-key=abc auth-key=def type=md5'), 'add interface=ether1 authentication-key=*** auth-key=*** type=md5');
+    assert.equal(maskSecrets('set key=abc123 name=x'), 'set key=*** name=x');
+    // Names that merely contain "key" are not secrets and stay readable, so a diff still shows what changed.
+    assert.equal(maskSecrets('add public-key=AAA= group-key-update=1h host-key-size=2048'), 'add public-key=AAA= group-key-update=1h host-key-size=2048');
+    assert.equal(hasSecret('add public-key=AAA= allowed-address=10.0.0.2/32'), false);
+    assert.equal(hasSecret('add preshared-key=abc'), true);
     assert.equal(maskSecrets('add name=ipsec secret=topsecret'), 'add name=ipsec secret=***');
     assert.equal(maskSecrets('add chain=input comment=nothing'), 'add chain=input comment=nothing');
   });

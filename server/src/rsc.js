@@ -12,7 +12,9 @@ import { createHash } from 'node:crypto';
 
 // ---- secrets ----------------------------------------------------------------------------
 
-const SECRET_PAIR = /\b([\w-]*(?:password|secret|passphrase|pre-shared-key|private-key|psk)[\w-]*)=("(?:[^"\\]|\\.)*"|\S+)/gi;
+// A whole argument name is matched, so "public-key" and "group-key-update" are left alone while "preshared-key"
+// (WireGuard peers), "tcp-md5-key" (BGP), "authentication-key" (OSPF) and a bare "key" are masked.
+const SECRET_PAIR = /(?<![\w-])((?:[\w-]*(?:password|secret|passphrase|pre-?shared-key|private-key|psk|md5-key|auth(?:entication)?-key)[\w-]*)|key)=("(?:[^"\\]|\\.)*"|\S+)/gi;
 
 /** Replace the value of every password-like key with ***. */
 export function maskSecrets(text) {

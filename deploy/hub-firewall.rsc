@@ -12,6 +12,8 @@
 #      lose access to their routers until the server has written them.
 #   2. The REST user the server uses (WG_ROUTEROS_USER) must be allowed to change /ip firewall filter. That is the
 #      "write" policy. Check it with:  /user print detail where name=<that user>
+#      That gives anyone who gets into the server control of the hub's firewall, not just of its WireGuard peers.
+#      Prefer a separate user group for it, limited to this one device's REST access, with a long random password.
 #   3. Look at your existing rules first:  /ip firewall filter print
 #      Order matters. The three rules below must sit ABOVE any rule that accepts traffic on the VPN interface and above
 #      the rule that accepts the server's own traffic. place-before=0,1,2 puts them at the very top.

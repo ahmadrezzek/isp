@@ -163,7 +163,7 @@ export function createWebRoutes(db, cfg, ownerRoutes, releases) {
     if (name === 'landing') return { APK_BLOCK: links.apkBlock, APK_INFO: links.apkInfo, WA_BLOCK: links.waBlock };
     if (name === 'pricing') return { TRIAL_TEXT: esc(trialText(cfg.trialDays, lang)), PLANS_BLOCK: plansBlock(cfg.plans, lang, waButton ? `<p>${waButton}</p>` : '') };
     if (name === 'contact') return { CONTACT_BLOCK: contactBlock(cfg, lang) };
-    if (name === 'privacy') return { BACKUP_KEEP: esc(cfg.routerBackupKeep) };
+    if (name === 'privacy') return { BACKUP_KEEP: esc(cfg.routerBackupKeep), BACKUP_KEEP_BIN: esc(cfg.routerBackupKeepBinary) };
     if (name === 'refund') return { REFUND_TEXT: esc(refundText(cfg.refundDays, lang)) };
     return {};
   }

@@ -78,7 +78,7 @@ export function createRouterBackups(db, cfg) {
   const lastOf = (routerId, kind) => db.prepare('SELECT * FROM router_backups WHERE router_id = ? AND kind = ? ORDER BY id DESC LIMIT 1').get(routerId, kind);
 
   async function prune(routerId, kind) {
-    const old = db.prepare('SELECT * FROM router_backups WHERE router_id = ? AND kind = ? ORDER BY id DESC LIMIT -1 OFFSET ?').all(routerId, kind, cfg.routerBackupKeep);
+    const old = db.prepare('SELECT * FROM router_backups WHERE router_id = ? AND kind = ? ORDER BY id DESC LIMIT -1 OFFSET ?').all(routerId, kind, kind === 'backup' ? cfg.routerBackupKeepBinary : cfg.routerBackupKeep);
     for (const row of old) {
       db.prepare('DELETE FROM router_backups WHERE id = ?').run(row.id);
       await rm(fileOf(row), { force: true });

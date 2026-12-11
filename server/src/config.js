@@ -87,6 +87,8 @@ export function loadConfig(env = process.env, overrides = {}) {
     binBackupMaxBytes: num(env.BIN_BACKUP_MAX_MB, 32) * 1024 * 1024,
     // Newest backups kept per router and kind. Older ones are deleted.
     routerBackupKeep: num(env.ROUTER_BACKUP_KEEP, 120),
+    // Binary backups are large (up to BIN_BACKUP_MAX_MB each), so fewer of them are kept.
+    routerBackupKeepBinary: num(env.ROUTER_BACKUP_KEEP_BINARY, 10),
     // A copy is also stored at least this often, even when only subscribers changed.
     routerBackupEveryHours: num(env.ROUTER_BACKUP_EVERY_HOURS, 4),
     // Per-IP rate limits (attempts per minute).

@@ -278,8 +278,9 @@ describe('refund and contact from configuration', () => {
   });
 
   test('the privacy page shows how many backups are kept', async () => {
-    const other = await start({ routerBackupKeep: 55 });
-    assert.match((await get(other, '/privacy?lang=en')).text, /up to 55 of each kind/);
+    const other = await start({ routerBackupKeep: 55, routerBackupKeepBinary: 7 });
+    assert.match((await get(other, '/privacy?lang=en')).text, /up to 55 configuration exports and 7 binary backups/);
+    assert.match((await get(other, '/privacy?lang=ar')).text, /حتى 55 ملف تصدير إعدادات و7 نسخة ثنائية/);
   });
 });
 
