@@ -100,4 +100,12 @@ object ServerApi {
     /** Registers this phone's public key. The server returns the tunnel address and hub settings. */
     fun registerVpn(token: String, publicKey: String): JSONObject =
         call("POST", "/account/vpn", JSONObject().put("public_key", publicKey), token = token)
+
+    /** Reports what the client did in the app. Events: id, at (ISO time), action (code), label, router. Idempotent by id. */
+    fun postActions(token: String, events: JSONArray): JSONObject =
+        call("POST", "/account/actions", JSONObject().put("events", events), token = token)
+
+    /** The reported actions of this account, newest first. [before] is the `next_before` of the previous page. */
+    fun getActions(token: String, limit: Int, before: Long?): JSONObject =
+        call("GET", "/account/actions?limit=$limit" + (if (before != null) "&before=$before" else ""), token = token)
 }

@@ -1172,6 +1172,11 @@ object ArabicStrings {
         "Notification sound" to "نغمة التنبيه",
         "Choose the sound and importance of the alerts in the Android settings of the app." to "اختر نغمة التنبيهات وأهميتها من إعدادات أندرويد الخاصة بالتطبيق.",
         "Open notification settings" to "فتح إعدادات الإشعارات",
-        "Cannot open the notification settings." to "تعذّر فتح إعدادات الإشعارات."
+        "Cannot open the notification settings." to "تعذّر فتح إعدادات الإشعارات.",
+        "Speed profile saved: %s" to "حُفظت باقة السرعة: %s",
+        "Speed profile removed: %s" to "حُذفت باقة السرعة: %s",
+        "Open speed saved: %s" to "حُفظت السرعة المفتوحة: %s",
+        "Open speed removed: %s" to "أُزيلت السرعة المفتوحة: %s",
+        "Your actions are also saved on your account on the server, so this log comes back after you reinstall the app." to "تُحفظ إجراءاتك أيضاً في حسابك على الخادم، فيعود هذا السجل بعد إعادة تثبيت التطبيق."
     )
 }

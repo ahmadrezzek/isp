@@ -213,14 +213,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- activity log and undo ------------------------------------------------
 
-    fun logAct(text: String) {
-        activityLog.add(text)
+    /**
+     * Writes what the person did to the local log and sends it to the server in the background.
+     * [action] is a short code, [router] says the router configuration changed (cards and broadband subscribers do not count).
+     */
+    fun logAct(text: String, action: String = "app.change", router: Boolean = false) {
+        activityLog.add(text, action, router)
         activity.value = activityLog.all()
+        syncActions()
     }
 
     fun clearActivity() {
         activityLog.clear()
-        activity.value = emptyList()
+        activity.value = activityLog.all()
+    }
+
+    private val session by lazy { com.ispmanager.app.data.Session(application) }
+    private var syncing = false
+    private var syncAgain = false
+
+    init { syncActions() }
+
+    /** Sends the actions the server does not have and pulls the ones the phone does not have. Failures are retried later. */
+    fun syncActions() {
+        if (syncing) { syncAgain = true; return }
+        val token: String? = try { session.token } catch (e: Exception) { null }
+        if (token == null) return
+        syncing = true
+        viewModelScope.launch {
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.ispmanager.app.data.ActionSync.run(activityLog, token)
+                }
+                activity.value = activityLog.all()
+            } catch (e: Exception) {
+                // Offline or the server said no: the entries stay unsent and go out with the next action or the next start.
+            } finally {
+                syncing = false
+                if (syncAgain) { syncAgain = false; syncActions() }
+            }
+        }
     }
 
     private fun snap(list: List<Subscriber>) =
@@ -243,7 +275,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (s.online) a.kick(s.username)
                 } catch (e: Exception) { /* skip this one */ }
             }
-            logAct(tr("Undone: %s", u.label))
+            logAct(tr("Undone: %s", u.label), "undo")
             load(a)
         }
     }
@@ -256,7 +288,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         offerUndo(tr("Extension for %s", s.label), listOf(s))
         val info = s.info.copy(until = days?.let { LocalDate.now().plusDays(it.toLong()) })
         a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(info)))
-        logAct(if (days == null) tr("%s: extension removed", s.label) else tr("%s: extended by %s days", s.label, days))
+        logAct(if (days == null) tr("%s: extension removed", s.label) else tr("%s: extended by %s days", s.label, days), "sub.extend")
         load(a)
     }
 
@@ -418,11 +450,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun saveFree(name: String, target: String, time: String, active: Boolean, msg: String) = exec(msg) { a ->
         val ex = freeQueues.value.firstOrNull { it.name == name }
         a.saveFreeQueue(ex?.id, name, target, time, !active)
+        logAct(tr("Open speed saved: %s", name), "free.save", true)
         freeQueues.value = a.listFreeQueues()
     }
 
     fun removeFree(q: com.ispmanager.app.data.FreeQueue) = exec(tr("Removed")) { a ->
         a.deleteQueue(q.id)
+        logAct(tr("Open speed removed: %s", q.name), "free.remove", true)
         freeQueues.value = a.listFreeQueues()
     }
 
@@ -561,7 +595,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         dishCreds ?: return
         dishJob(users, { dishTarget(it) }) { host, c, sec ->
             com.ispmanager.app.data.DishSsh.changePassword(host, c, newPassword, sec)
-            logAct(tr("Dish password changed on %s", host))
+            logAct(tr("Dish password changed on %s", host), "dish.password")
             DishRun(2, tr("Password changed"))
         }
         // Each radio that took the new password is remembered with it; the others keep the old one.
@@ -581,7 +615,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun confirmDishWireless(keys: List<String>, ssid: String) {
         dishJob(keys, { dishTarget(it) }) { host, c, sec ->
             com.ispmanager.app.data.DishSsh.confirmWireless(host, c, ssid, sec)
-            logAct(tr("Wireless settings saved on %s", host))
+            logAct(tr("Wireless settings saved on %s", host), "dish.wireless")
             DishRun(2, tr("Saved"))
         }
     }
@@ -671,7 +705,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- subscribers -------------------------------------------------------
 
     fun addSubscriber(f: SubForm, onDone: () -> Unit) = exec(tr("Subscriber added"), onDone) { a ->
-        logAct(tr("%s: added", f.name.ifBlank { f.username }))
+        logAct(tr("%s: added", f.name.ifBlank { f.username }), "sub.add")
         a.addSecret(
             f.username.trim(), f.password, f.profile,
             CommentCodec.encode(f.toInfo(null)), !f.enabled
@@ -698,7 +732,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Links a dish seen on a sector radio to a subscriber: saves its address and the sector, and starts watching it. */
     fun linkDish(s: Subscriber, st: com.ispmanager.app.data.Station, sectorNum: Int) = exec(tr("Dish linked to %s", s.label)) { a ->
-        logAct(tr("%s: dish %s linked to sector %s", s.label, st.mac, sectorNum))
+        logAct(tr("%s: dish %s linked to sector %s", s.label, st.mac, sectorNum), "sub.dish_link")
         // The MAC is the key. The address is saved too when the radio shows one, so the router can watch the dish.
         val info = s.info.copy(
             dishMac = CommentCodec.normalizeMac(st.mac),
@@ -772,6 +806,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     hotspotTemplateStore.lastBackupId = result.backupId
                     hotspotLastBackupId.value = result.backupId
                 }
+                logAct(tr("Hotspot pages pushed to the router"), "hotspot.pages_push", true)
                 onDone(Result.success(Unit))
             } catch (e: Exception) {
                 onDone(Result.failure(e))
@@ -802,6 +837,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     a, conn, directory, backupId,
                     com.ispmanager.app.data.SshCreds(conn.username, conn.password, 22)
                 )
+                logAct(tr("Hotspot pages restored"), "hotspot.pages_restore", true)
                 onDone(Result.success(Unit))
             } catch (e: Exception) {
                 onDone(Result.failure(e))
@@ -818,27 +854,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveHsProfile(existingId: String?, name: String, rate: String, shared: String, onDone: () -> Unit = {}) =
         exec(tr("Saved"), onDone) { a ->
-            logAct(tr("Hotspot package saved: %s", name))
+            logAct(tr("Hotspot package saved: %s", name), "hotspot.package_save", true)
             a.saveHotspotProfile(existingId, name.trim(), rate.trim(), shared.trim())
             hotspotInfo.value = a.hotspotInfo()
         }
 
     fun deleteHsProfile(p: com.ispmanager.app.data.HotspotProfile) = exec(tr("Removed")) { a ->
-        logAct(tr("Hotspot package removed: %s", p.name))
+        logAct(tr("Hotspot package removed: %s", p.name), "hotspot.package_remove", true)
         a.deleteHotspotProfile(p.id)
         hotspotInfo.value = a.hotspotInfo()
     }
 
     fun setLoginScript(p: com.ispmanager.app.data.HotspotProfile, on: Boolean) =
         exec(if (on) tr("Card script installed on %s", p.name) else tr("Card script removed from %s", p.name)) { a ->
-            logAct(if (on) tr("Card script installed on %s", p.name) else tr("Card script removed from %s", p.name))
+            logAct(if (on) tr("Card script installed on %s", p.name) else tr("Card script removed from %s", p.name), "hotspot.card_script", true)
             if (on) a.installLoginScript(p) else a.removeLoginScript(p)
             hotspotInfo.value = a.hotspotInfo()
         }
 
     /** One step: the first-login script on every package that lacks it, and the monitor that ends expired cards. */
     fun activateValidity() = exec(tr("Validity activated")) { a ->
-        logAct(tr("Validity activated"))
+        logAct(tr("Validity activated"), "hotspot.validity", true)
         a.listHotspotProfiles().filter { !it.hasOurScript }.forEach { a.installLoginScript(it) }
         a.installMonitor()
         monitorInstalled.value = a.monitorInstalled()
@@ -846,7 +882,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setExpiryMonitor(on: Boolean) = exec(if (on) tr("Expiry monitor installed") else tr("Expiry monitor removed")) { a ->
-        logAct(if (on) tr("Expiry monitor installed") else tr("Expiry monitor removed"))
+        logAct(if (on) tr("Expiry monitor installed") else tr("Expiry monitor removed"), "hotspot.monitor", true)
         if (on) a.installMonitor() else a.removeMonitor()
         monitorInstalled.value = a.monitorInstalled()
     }
@@ -876,7 +912,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loadCards() = exec { a -> cards.value = a.listCards().also { recordCardSales(it) } }
 
     fun deleteCards(list: List<com.ispmanager.app.data.HotspotCard>) = exec(tr("Removed")) { a ->
-        logAct(tr("%s hotspot cards removed", list.size))
+        logAct(tr("%s hotspot cards removed", list.size), "hotspot.cards_remove")
         recordCardSales(list)
         list.forEach { a.deleteHotspotUser(it.id) }
         cards.value = a.listCards()
@@ -905,7 +941,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } finally {
             cardProgress.value = null
             if (made > 0) {
-                logAct(tr("%s hotspot cards created", made))
+                logAct(tr("%s hotspot cards created", made), "hotspot.cards_create")
                 message.value = tr("%s cards created", made)
             }
             cards.value = a.listCards()
@@ -917,13 +953,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveBinding(id: String?, address: String, mac: String, comment: String, onDone: () -> Unit = {}) =
         exec(tr("Saved"), onDone) { a ->
-            logAct(tr("Hotspot bypass saved: %s", address.ifBlank { mac }))
+            logAct(tr("Hotspot bypass saved: %s", address.ifBlank { mac }), "hotspot.bypass_save", true)
             a.saveBinding(id, address.trim(), CommentCodec.normalizeMac(mac).takeIf { mac.isNotBlank() }.orEmpty(), "bypassed", comment.trim())
             bindings.value = a.listBindings()
         }
 
     fun removeBinding(b: com.ispmanager.app.data.Binding) = exec(tr("Removed")) { a ->
-        logAct(tr("Hotspot bypass removed: %s", b.address.ifBlank { b.mac }))
+        logAct(tr("Hotspot bypass removed: %s", b.address.ifBlank { b.mac }), "hotspot.bypass_remove", true)
         a.deleteBinding(b.id)
         bindings.value = a.listBindings()
     }
@@ -935,13 +971,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addDhcpGuard(iface: String, extraValid: List<String>) = exec(tr("DHCP guard added on %s", iface)) { a ->
-        logAct(tr("DHCP guard added on %s", iface))
+        logAct(tr("DHCP guard added on %s", iface), "hotspot.dhcp_guard_add", true)
         a.addDhcpGuard(iface, extraValid)
         dhcpGuards.value = a.listDhcpGuards()
     }
 
     fun removeDhcpGuard(g: com.ispmanager.app.data.DhcpGuard) = exec(tr("Removed")) { a ->
-        logAct(tr("DHCP guard removed on %s", g.iface))
+        logAct(tr("DHCP guard removed on %s", g.iface), "hotspot.dhcp_guard_remove", true)
         a.deleteDhcpGuard(g.id)
         dhcpGuards.value = a.listDhcpGuards()
         rogueNow.value = a.rogueDhcp()
@@ -971,7 +1007,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Saves a dish found by the router or on the network into the subscriber: address and MAC, and starts watching it. */
     fun linkDishManually(s: Subscriber, ip: String, mac: String, sectorNum: Int? = null) = exec(tr("Dish linked to %s", s.label)) { a ->
-        logAct(tr("%s: dish %s linked", s.label, mac.ifBlank { ip }))
+        logAct(tr("%s: dish %s linked", s.label, mac.ifBlank { ip }), "sub.dish_link")
         val info = s.info.copy(
             dishMac = if (mac.isNotBlank()) CommentCodec.normalizeMac(mac) else s.info.dishMac,
             dishIp = if (ip.isNotBlank()) ip else s.info.dishIp,
@@ -1061,7 +1097,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean) = exec(tr("Payment updated")) { a ->
         offerUndo(tr("Payment of %s", s.label), listOf(s))
-        logAct(if (paid) tr("%s: month %s marked paid", s.label, month) else tr("%s: month %s marked unpaid", s.label, month))
+        logAct(if (paid) tr("%s: month %s marked paid", s.label, month) else tr("%s: month %s marked unpaid", s.label, month), "sub.paid")
         a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
         recordPayment(s, year, month, paid)
         load(a)
@@ -1070,7 +1106,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setDisabled(s: Subscriber, disabled: Boolean) =
         exec(if (disabled) tr("Subscriber disabled") else tr("Subscriber enabled")) { a ->
             offerUndo(tr("Account of %s", s.label), listOf(s))
-            logAct(if (disabled) tr("%s: disabled", s.label) else tr("%s: enabled", s.label))
+            logAct(if (disabled) tr("%s: disabled", s.label) else tr("%s: enabled", s.label), "sub.disable")
             a.patchSecret(s.id, mapOf("disabled" to disabled.toString()))
             if (disabled && s.online) a.kick(s.username)
             load(a)
@@ -1078,7 +1114,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun changeProfile(s: Subscriber, profile: String) = exec(tr("Speed changed to %s", profile)) { a ->
         offerUndo(tr("Speed of %s", s.label), listOf(s))
-        logAct(tr("%s: speed %s -> %s", s.label, s.profile, profile))
+        logAct(tr("%s: speed %s -> %s", s.label, s.profile, profile), "sub.speed")
         a.patchSecret(s.id, mapOf("profile" to profile))
         if (s.online) a.kick(s.username)
         load(a)
@@ -1090,7 +1126,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteSubscriber(s: Subscriber, onDone: () -> Unit) = exec(tr("Subscriber deleted"), onDone) { a ->
-        logAct(tr("%s: deleted", s.label))
+        logAct(tr("%s: deleted", s.label), "sub.delete")
         if (s.online) a.kick(s.username)
         a.deleteSecret(s.id)
         syncDish(a, s.username, s.username, "")
@@ -1123,6 +1159,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             else if (existing.host != ip) { a.updateDish(existing.id, ip, s.username); updated++ }
         }
         message.value = tr("Dish monitoring: %s added, %s updated.", added, updated)
+        if (added + updated > 0) logAct(tr("Dish monitoring: %s added, %s updated.", added, updated), "dish.sync", true)
         load(a)
     }
 
@@ -1133,7 +1170,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             var done = 0
             var failed = 0
             offerUndo(label, list)
-            logAct(tr("%s: %s subscribers", label, list.size))
+            logAct(tr("%s: %s subscribers", label, list.size), "sub.bulk")
             for (s in list) {
                 try { step(a, s); done++ } catch (e: Exception) { failed++ }
             }
@@ -1223,11 +1260,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveProfile(p: Profile) = exec(tr("Profile saved")) { a ->
         if (p.id.isBlank()) a.addProfile(p) else a.updateProfile(p)
+        logAct(tr("Speed profile saved: %s", p.name), "speed.profile_save", true)
         load(a)
     }
 
     fun deleteProfile(p: Profile) = exec(tr("Profile deleted")) { a ->
         a.deleteProfile(p.id)
+        logAct(tr("Speed profile removed: %s", p.name), "speed.profile_remove", true)
         load(a)
     }
 

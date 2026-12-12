@@ -6,35 +6,96 @@ import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
 
-/** What the user did in the app (disable, speed change, payment...), newest first. */
-data class ActivityEntry(val time: Long, val text: String)
+/**
+ * What the user did in the app (disable, speed change, payment...), newest first.
+ * [id] is made on the phone so the server can ignore a batch it already has. [action] is a short code for the owner's
+ * page, [router] says the action changed the router (so it is named in the backup note), [sent] says the server has it.
+ */
+data class ActivityEntry(
+    val time: Long,
+    val text: String,
+    val id: String = "",
+    val action: String = "",
+    val router: Boolean = false,
+    val sent: Boolean = false
+)
 
 class ActivityLog(context: Context) {
     private val prefs = context.getSharedPreferences("activity_log", Context.MODE_PRIVATE)
 
-    @Synchronized
-    fun all(): List<ActivityEntry> {
+    /** Entries older than this were cleared by the person: they stay hidden even when the server sends them back. */
+    private val clearedAt: Long get() = prefs.getLong("cleared_at", 0L)
+
+    private fun read(): List<ActivityEntry> {
         val text = prefs.getString("items", null) ?: return emptyList()
         return try {
             val arr = JSONArray(text)
-            (0 until arr.length()).map { ActivityEntry(arr.getJSONObject(it).getLong("t"), arr.getJSONObject(it).optString("x")) }
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                val t = o.getLong("t")
+                val x = o.optString("x")
+                // Entries from before the sync existed get a stable id made from their time and text.
+                val id = o.optString("i").ifBlank { "l" + java.lang.Long.toString(t, 36) + Integer.toHexString(x.hashCode()) }
+                ActivityEntry(t, x, id, o.optString("a"), o.optInt("r") == 1, o.optInt("s") == 1)
+            }
         } catch (e: Exception) {
             emptyList()
         }
     }
 
-    @Synchronized
-    fun add(text: String) {
-        val merged = (listOf(ActivityEntry(System.currentTimeMillis(), text)) + all()).take(300)
+    private fun write(list: List<ActivityEntry>) {
+        val cleared = clearedAt
         val arr = JSONArray()
-        merged.forEach { arr.put(JSONObject().put("t", it.time).put("x", it.text)) }
+        list.filter { !(it.sent && it.time <= cleared) }.take(MAX).forEach {
+            arr.put(
+                JSONObject().put("t", it.time).put("x", it.text).put("i", it.id).put("a", it.action)
+                    .put("r", if (it.router) 1 else 0).put("s", if (it.sent) 1 else 0)
+            )
+        }
         prefs.edit().putString("items", arr.toString()).apply()
     }
 
+    /** What the person sees: newest first, without what they cleared. */
+    @Synchronized
+    fun all(): List<ActivityEntry> = read().filter { it.time > clearedAt }
+
+    @Synchronized
+    fun add(text: String, action: String = "app.change", router: Boolean = false) {
+        val id = "a" + java.util.UUID.randomUUID().toString().replace("-", "").take(20)
+        write(listOf(ActivityEntry(System.currentTimeMillis(), text, id, action, router, false)) + read())
+    }
+
+    /** Entries the server does not have yet, oldest first, at most [max]. */
+    @Synchronized
+    fun unsent(max: Int): List<ActivityEntry> = read().filter { !it.sent }.sortedBy { it.time }.take(max)
+
+    @Synchronized
+    fun markSent(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        write(read().map { if (it.id in ids) it.copy(sent = true) else it })
+    }
+
+    /** Adds what the server holds and the phone does not (after a reinstall, or from another phone). */
+    @Synchronized
+    fun merge(remote: List<ActivityEntry>) {
+        if (remote.isEmpty()) return
+        val local = read()
+        val remoteIds = remote.map { it.id }.toHashSet()
+        val have = local.map { it.id }.toHashSet()
+        val cleared = clearedAt
+        val fresh = remote.filter { it.id !in have && it.time > cleared }
+        val merged = (local.map { if (it.id in remoteIds) it.copy(sent = true) else it } + fresh).sortedByDescending { it.time }
+        write(merged)
+    }
+
+    /** Hides everything so far. What the server has not received yet is still sent. */
     @Synchronized
     fun clear() {
-        prefs.edit().remove("items").apply()
+        prefs.edit().putLong("cleared_at", System.currentTimeMillis()).apply()
+        write(read())
     }
+
+    private companion object { const val MAX = 500 }
 }
 
 /**

@@ -39,6 +39,7 @@ fun ActivityScreen(vm: AppViewModel, onBack: () -> Unit) {
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Text("Your actions are also saved on your account on the server, so this log comes back after you reinstall the app.", color = Ui.Muted, fontSize = 12.sp)
             if (items.isEmpty()) Text("Nothing yet. Changes you make are listed here.", color = Ui.Muted)
             else SectionCard {
                 items.forEach {
