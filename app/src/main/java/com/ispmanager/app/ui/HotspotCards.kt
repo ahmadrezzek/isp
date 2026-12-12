@@ -50,7 +50,7 @@ private val shownTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 fun CardsTab(vm: AppViewModel) {
     val cards by vm.cards.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
-    // 0 = the list, 1 = design, 2 = details, 3 = PDF. In the guided flow ("wizard") the steps follow each other.
+    // 0 = the list, 1 = design, 2 = details, 5 = A4 preview and send, 3 = PDF. In the guided flow ("wizard") the steps follow each other.
     var mode by remember { mutableStateOf(0) }
     var wizard by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf<CardState?>(null) }
@@ -59,7 +59,7 @@ fun CardsTab(vm: AppViewModel) {
 
     if (mode != 0) {
         Column(Modifier.fillMaxSize()) {
-            if (wizard) Stepper(mode)
+            if (wizard) Stepper(when (mode) { 1 -> 1; 2 -> 2; 5 -> 3; else -> 4 })
             Box(Modifier.weight(1f)) {
                 when (mode) {
                     1 -> CardDesignScreen(
@@ -67,7 +67,8 @@ fun CardsTab(vm: AppViewModel) {
                         doneLabel = if (wizard) "Next: card details" else "Done",
                         onDone = { if (wizard) mode = 2 else mode = 0 }
                     )
-                    2 -> CardForm(vm, onDone = { mode = 3 }, onBack = { mode = 1 }, onDesign = { mode = 1 })
+                    2 -> CardForm(vm, onDone = { mode = 5 }, onBack = { mode = 1 }, onDesign = { mode = 1 })
+                    5 -> CardDraftPreview(vm, onBack = { mode = 2 }, onSent = { mode = 3 })
                     else -> CardPrint(
                         vm, cards, onDesign = { mode = 1 },
                         finishLabel = if (wizard) "Finish" else "Back",
@@ -87,7 +88,7 @@ fun CardsTab(vm: AppViewModel) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { wizard = true; mode = 1 }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Make new cards") }
-                Text("Three steps: choose the design, enter the details, then make the PDF.", color = Ui.Muted, fontSize = 12.sp)
+                Text("Four steps: the design, the details, the A4 preview, then send to the router and print.", color = Ui.Muted, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(onClick = { wizard = false; mode = 1 }, modifier = Modifier.weight(1f)) { Text("Card design") }
                     OutlinedButton(onClick = { wizard = false; mode = 3 }, enabled = cards.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("PDF of existing cards") }
@@ -148,7 +149,6 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
     val info by vm.hotspotInfo.collectAsStateWithLifecycle()
     val monitor by vm.monitorInstalled.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
-    val progress by vm.cardProgress.collectAsStateWithLifecycle()
     val profiles = info?.profiles.orEmpty()
     var profileName by remember { mutableStateOf(profiles.firstOrNull { it.hasOurScript }?.name ?: profiles.firstOrNull()?.name.orEmpty()) }
     var pickProfile by remember { mutableStateOf(false) }
@@ -234,10 +234,6 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
             NumField(limitH, { limitH = it }, "Connected hours", null)
             NumField(limitMb, { limitMb = it }, "Data (MB)", null)
         }
-        progress?.let {
-            LinearProgressIndicator(progress = { it.first.toFloat() / it.second }, modifier = Modifier.fillMaxWidth())
-            Text(tr("Creating %s of %s", it.first, it.second), color = Ui.Muted, fontSize = 13.sp)
-        }
         Button(
             onClick = {
                 if (!ready) {
@@ -249,16 +245,17 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
                     }
                     return@Button
                 }
-                vm.generateCards(
+                val error = vm.draftCards(
                     CardSpec(
                         profile = profileName, count = countN ?: 1, prefix = prefix, nameLen = nameN ?: 6, nameMode = nameMode,
                         passMode = passMode, passLen = passN ?: 6, passMode2 = passChars, price = price.trim(), validityValue = validN ?: 1, validityUnit = unit,
                         limitHours = limitH.toIntOrNull(), limitMb = limitMb.toIntOrNull()
-                    ), onDone
+                    )
                 )
+                if (error != null) vm.message.value = error else onDone()
             },
             enabled = !loading, modifier = Modifier.fillMaxWidth()
-        ) { Text("Create the cards and go to the PDF") }
+        ) { Text("Preview the A4 sheet") }
         OutlinedButton(onClick = onBack, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Back") }
     }
 
@@ -373,19 +370,94 @@ private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, onDesign: () -
     }
 }
 
+/** Step 3 of the guided flow: the A4 sheets as they will print. The cards are written to the router only when "Send" is pressed. */
+@Composable
+private fun CardDraftPreview(vm: AppViewModel, onBack: () -> Unit, onSent: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val draft by vm.cardDraft.collectAsStateWithLifecycle()
+    val loading by vm.loading.collectAsStateWithLifecycle()
+    val progress by vm.cardProgress.collectAsStateWithLifecycle()
+    val network by vm.networkName.collectAsStateWithLifecycle()
+    val phone by vm.networkPhone.collectAsStateWithLifecycle()
+    val saved = remember { com.ispmanager.app.data.CardTemplate(context).spec() }
+    var margin by remember { mutableStateOf("5") }
+    var gap by remember { mutableStateOf("2") }
+    var centered by remember { mutableStateOf(true) }
+
+    val d = draft
+    if (d == null) {
+        Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("There is no card draft. Go back and enter the details.", color = Ui.Muted)
+            OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+        }
+        return
+    }
+    val spec = saved.copy(marginMm = (margin.toFloatOrNull() ?: 5f).coerceIn(0f, 30f), gapMm = (gap.toFloatOrNull() ?: 2f).coerceIn(0f, 20f), centered = centered)
+    val faces = d.codes.map { com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, it.first, it.second, d.spec.validity(), d.spec.price, d.spec.profile, phone) }
+    val per = com.ispmanager.app.data.CardSheet.perPage(spec)
+    val pages = com.ispmanager.app.data.CardSheet.pages(faces.size, spec)
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionCard("Before sending") {
+            Text(tr("%s cards on the package %s, valid %s.", d.codes.size, d.spec.profile, d.spec.validity()), fontSize = 14.sp)
+            Text("Nothing is written to the router until you press Send. Check the sheets below first.", color = Ui.Muted, fontSize = 12.sp)
+        }
+        SectionCard("Page") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) { SizeField(margin, { margin = it }, "Least page margin") }
+                Box(Modifier.weight(1f)) { SizeField(gap, { gap = it }, "Gap between cards") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterPill(tr("Centre on the page"), centered) { centered = true }
+                FilterPill(tr("Start at the margin"), !centered) { centered = false }
+            }
+            Text(
+                if (per == 0) tr("The card is bigger than the page.")
+                else tr("%s cards per page (%s x %s), %s pages", per, com.ispmanager.app.data.CardSheet.columns(spec), com.ispmanager.app.data.CardSheet.rows(spec), pages),
+                color = if (per == 0) Ui.Bad else Ui.Muted, fontSize = 13.sp
+            )
+        }
+        SectionCard("Preview") {
+            if (per == 0) {
+                Text("Nothing to show.", color = Ui.Muted)
+            } else {
+                val shown = minOf(pages, 6)
+                for (p in 0 until shown) {
+                    val bmp = remember(faces, spec, p) { com.ispmanager.app.data.CardSheet.previewPage(faces, p, spec) }
+                    androidx.compose.foundation.Image(
+                        bitmap = bmp.asImageBitmap(), contentDescription = null,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(210f / 297f).border(1.dp, Ui.Muted)
+                    )
+                    Text(tr("Page %s of %s", p + 1, pages), color = Ui.Muted, fontSize = 12.sp)
+                }
+                if (pages > shown) Text(tr("Only the first %s pages are previewed. The PDF has all of them.", shown), color = Ui.Muted, fontSize = 12.sp)
+            }
+        }
+        progress?.let {
+            LinearProgressIndicator(progress = { it.first.toFloat() / it.second }, modifier = Modifier.fillMaxWidth())
+            Text(tr("Creating %s of %s", it.first, it.second), color = Ui.Muted, fontSize = 13.sp)
+        }
+        Button(
+            onClick = { vm.sendCardDraft(onSent) },
+            enabled = !loading && per > 0, modifier = Modifier.fillMaxWidth()
+        ) { Text("Send the cards to the router") }
+        OutlinedButton(onClick = onBack, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+    }
+}
+
 private fun validityCode(value: String, unit: String): String = (value.toIntOrNull() ?: 1).toString() + unit
 
 /** The three steps of making cards, with the current one marked. */
 @Composable
 private fun Stepper(step: Int) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        listOf(tr("Design"), tr("Details"), "PDF").forEachIndexed { i, label ->
+        listOf(tr("Design"), tr("Details"), tr("Preview"), "PDF").forEachIndexed { i, label ->
             val n = i + 1
             val on = n == step
             val done = n < step
             Pill(n.toString(), Color.White, if (on) Ui.Primary else if (done) Ui.Good else Ui.Muted)
             Text(label, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, color = if (on) Ui.Primary else Ui.Muted, fontSize = 14.sp)
-            if (n < 3) Text("›", color = Ui.Muted)
+            if (n < 4) Text("›", color = Ui.Muted)
         }
     }
 }

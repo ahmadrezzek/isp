@@ -118,6 +118,9 @@ data class CardSpec(
     fun limitBytes() = limitMb?.let { (it.toLong() * 1048576L).toString() }.orEmpty()
 }
 
+/** The cards of one batch before they exist on the router: the chosen settings, the batch label and (name, password) pairs. */
+data class CardDraft(val spec: CardSpec, val batch: String, val codes: List<Pair<String, String>>)
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ConnectionStore(app)
     private val appPrefs = AppPrefs(app)
@@ -918,36 +921,56 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         cards.value = a.listCards()
     }
 
-    /** Makes the cards one by one, so a failure in the middle keeps the ones already made. */
-    fun generateCards(spec: CardSpec, onDone: () -> Unit) = exec(null, onDone) { a ->
-        if (spec.price.isNotBlank()) cardStore.saveUnit(com.ispmanager.app.data.CardCodec.priceUnit(spec.price))
-        val taken = a.hotspotUserNames().toMutableSet()
+    /** Cards worked out on the phone and shown in the A4 preview. Nothing is on the router until [sendCardDraft]. */
+    val cardDraft = MutableStateFlow<CardDraft?>(null)
+
+    /** Works out the user names and passwords on the phone. Returns an error text, or null when the draft is ready. */
+    fun draftCards(spec: CardSpec): String? {
         val batch = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
         val rnd = java.security.SecureRandom()
         fun pick(len: Int, chars: String) = buildString { repeat(len) { append(chars[rnd.nextInt(chars.length)]) } }
-        var made = 0
-        try {
-            repeat(spec.count) {
-                var name: String
-                var guard = 0
-                do { name = spec.prefix + pick(spec.nameLen, spec.nameChars()); guard++ } while (name in taken && guard < 50)
-                if (name in taken) throw IllegalStateException(tr("Not enough different codes with this length. Use a longer code."))
-                taken += name
-                val pass = when (spec.passMode) { 0 -> name; 1 -> pick(spec.passLen, spec.passChars()); else -> "" }
-                a.addCard(name, pass, spec.profile, spec.validity(), batch, spec.price, spec.limitUptime(), spec.limitBytes())
-                made++
-                cardProgress.value = made to spec.count
-            }
-        } finally {
-            cardProgress.value = null
-            if (made > 0) {
-                logAct(tr("%s hotspot cards created", made), "hotspot.cards_create")
-                message.value = tr("%s cards created", made)
-            }
-            cards.value = a.listCards()
+        val seen = HashSet<String>()
+        val codes = ArrayList<Pair<String, String>>()
+        for (n in 0 until spec.count) {
+            var name: String
+            var guard = 0
+            do { name = spec.prefix + pick(spec.nameLen, spec.nameChars()); guard++ } while (name in seen && guard < 50)
+            if (name in seen) return tr("Not enough different codes with this length. Use a longer code.")
+            seen += name
+            val pass = when (spec.passMode) { 0 -> name; 1 -> pick(spec.passLen, spec.passChars()); else -> "" }
+            codes += name to pass
         }
+        cardDraft.value = CardDraft(spec, batch, codes)
+        return null
     }
 
+    /** Writes the drafted cards to the router one by one, so a failure in the middle keeps the ones already made. */
+    fun sendCardDraft(onDone: () -> Unit) {
+        val d = cardDraft.value ?: return
+        exec(null, { cardDraft.value = null; onDone() }) { a ->
+            val spec = d.spec
+            if (spec.price.isNotBlank()) cardStore.saveUnit(com.ispmanager.app.data.CardCodec.priceUnit(spec.price))
+            val taken = a.hotspotUserNames().toSet()
+            if (d.codes.any { it.first in taken }) {
+                throw IllegalStateException(tr("A code is already used on the router. Go back and make the preview again."))
+            }
+            var made = 0
+            try {
+                for ((name, pass) in d.codes) {
+                    a.addCard(name, pass, spec.profile, spec.validity(), d.batch, spec.price, spec.limitUptime(), spec.limitBytes())
+                    made++
+                    cardProgress.value = made to d.codes.size
+                }
+            } finally {
+                cardProgress.value = null
+                if (made > 0) {
+                    logAct(tr("%s hotspot cards created", made), "hotspot.cards_create")
+                    message.value = tr("%s cards created", made)
+                }
+                cards.value = a.listCards()
+            }
+        }
+    }
 
     fun loadBindings() = exec { a -> bindings.value = a.listBindings() }
 

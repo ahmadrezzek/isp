@@ -1177,6 +1177,14 @@ object ArabicStrings {
         "Speed profile removed: %s" to "حُذفت باقة السرعة: %s",
         "Open speed saved: %s" to "حُفظت السرعة المفتوحة: %s",
         "Open speed removed: %s" to "أُزيلت السرعة المفتوحة: %s",
+        "Four steps: the design, the details, the A4 preview, then send to the router and print." to "أربع خطوات: التصميم، ثم التفاصيل، ثم معاينة A4، ثم الإرسال إلى الراوتر والطباعة.",
+        "Preview the A4 sheet" to "معاينة صفحة A4",
+        "Before sending" to "قبل الإرسال",
+        "%s cards on the package %s, valid %s." to "%s كرت على الباقة %s، صلاحية %s.",
+        "Nothing is written to the router until you press Send. Check the sheets below first." to "لا يُكتب شيء على الراوتر حتى تضغط إرسال. راجع الصفحات أدناه أولاً.",
+        "Send the cards to the router" to "إرسال الكروت إلى الراوتر",
+        "There is no card draft. Go back and enter the details." to "لا توجد مسودة كروت. ارجع وأدخل التفاصيل.",
+        "A code is already used on the router. Go back and make the preview again." to "أحد الأكواد مستخدم على الراوتر. ارجع وأنشئ المعاينة من جديد.",
         "Your actions are also saved on your account on the server, so this log comes back after you reinstall the app." to "تُحفظ إجراءاتك أيضاً في حسابك على الخادم، فيعود هذا السجل بعد إعادة تثبيت التطبيق."
     )
 }
