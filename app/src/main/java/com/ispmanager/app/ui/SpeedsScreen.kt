@@ -37,20 +37,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ispmanager.app.data.Profile
 
 @Composable
-fun SpeedsScreen(vm: AppViewModel, onBack: (() -> Unit)? = null) {
+fun SpeedsScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolean = false) {
     val profiles by vm.profiles.collectAsStateWithLifecycle()
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<Profile?>(null) }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Bar("Speeds", onBack = onBack)
+            if (!embedded) Bar("Speeds", onBack = onBack)
             LazyColumn(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                item { FreeAllCard(vm) }
                 items(profiles, key = { it.id }) { p ->
                     val users = subs.count { it.profile == p.name }
                     Surface(

@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -175,24 +177,27 @@ fun Avatar(name: String, ring: Color, size: Dp = 42.dp) {
     }
 }
 
-/** Row of pill tabs used inside a section (for example Sectors | Ports | Alerts). */
+/** Row of pill tabs used inside a section (for example Sectors | Ports | Alerts). More than four tabs scroll sideways. */
 @Composable
 fun SegmentTabs(labels: List<String>, selected: Int, badges: Map<Int, Int> = emptyMap(), onSelect: (Int) -> Unit) {
+    val scrolls = labels.size > 4
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-            .background(Ui.Track, RoundedCornerShape(16.dp)).padding(4.dp),
+            .background(Ui.Track, RoundedCornerShape(16.dp))
+            .then(if (scrolls) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
+            .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         labels.forEachIndexed { i, label ->
             val on = i == selected
             Box(
-                Modifier.weight(1f)
+                (if (scrolls) Modifier else Modifier.weight(1f))
                     .background(
                         if (on) Ui.Card else Color.Transparent,
                         RoundedCornerShape(13.dp)
                     )
                     .clickable { onSelect(i) }
-                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                    .padding(vertical = 10.dp, horizontal = if (scrolls) 14.dp else 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -200,7 +205,8 @@ fun SegmentTabs(labels: List<String>, selected: Int, badges: Map<Int, Int> = emp
                         label,
                         fontSize = 13.sp,
                         fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
-                        color = if (on) Ui.Primary else Ui.Muted
+                        color = if (on) Ui.Primary else Ui.Muted,
+                        maxLines = 1
                     )
                     val n = badges[i] ?: 0
                     if (n > 0) Pill(n.toString(), Color.White, Ui.Bad)

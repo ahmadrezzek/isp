@@ -33,19 +33,28 @@ import com.ispmanager.app.data.DhcpGuard
 import com.ispmanager.app.data.HotspotProfile
 import com.ispmanager.app.data.tr
 
-/** Hotspot tools. The router is asked first whether it has a hotspot server at all; nothing is changed by looking. */
+/**
+ * The hotspot section: status, cards, packages, sales and the tools around them, as tabs.
+ * The router is asked first whether it has a hotspot server at all; nothing is changed by looking.
+ */
 @Composable
-fun HotspotScreen(vm: AppViewModel, onBack: () -> Unit) {
+fun HotspotScreen(vm: AppViewModel, onBack: (() -> Unit)? = null) {
     val info by vm.hotspotInfo.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
-    var tab by remember { mutableStateOf(0) }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(Unit) { vm.loadHotspot() }
 
     val i = info
     val hasHotspot = i != null && i.servers.isNotEmpty()
     // Without a hotspot server only the status page and the DHCP guard (which does not need a hotspot) are offered.
-    val tabs = if (hasHotspot) listOf(0, 1, 2, 4, 3) else listOf(0, 3)
-    val labels = tabs.map { when (it) { 0 -> tr("Status"); 1 -> tr("Cards"); 2 -> tr("Skip login"); 4 -> tr("Pages"); else -> tr("DHCP guard") } }
+    // Codes: 0 status, 1 cards, 5 packages, 6 sales, 2 skip login, 4 pages, 3 DHCP guard.
+    val tabs = if (hasHotspot) listOf(0, 1, 5, 6, 2, 4, 3) else listOf(0, 3)
+    val labels = tabs.map {
+        when (it) {
+            0 -> tr("Status"); 1 -> tr("Cards"); 5 -> tr("Packages"); 6 -> tr("Sales")
+            2 -> tr("Skip login"); 4 -> tr("Pages"); else -> tr("DHCP guard")
+        }
+    }
     val shown = tabs.getOrElse(tab) { 0 }
 
     Column(Modifier.fillMaxSize()) {
@@ -59,6 +68,8 @@ fun HotspotScreen(vm: AppViewModel, onBack: () -> Unit) {
         when (shown) {
             0 -> HotspotStatus(vm)
             1 -> CardsTab(vm)
+            5 -> HotspotPackages(vm)
+            6 -> SalesScreen(vm, embedded = true, only = com.ispmanager.app.data.SaleEntry.HOTSPOT)
             2 -> BypassList(vm)
             4 -> HotspotPagesScreen(vm)
             else -> DhcpGuardTab(vm)
@@ -72,10 +83,6 @@ private fun HotspotStatus(vm: AppViewModel) {
     val loading by vm.loading.collectAsStateWithLifecycle()
     val monitor by vm.monitorInstalled.collectAsStateWithLifecycle()
     val test by vm.hotspotTest.collectAsStateWithLifecycle()
-    var editing by remember { mutableStateOf<HotspotProfile?>(null) }
-    var adding by remember { mutableStateOf(false) }
-    var scriptFor by remember { mutableStateOf<HotspotProfile?>(null) }
-    var deleting by remember { mutableStateOf<HotspotProfile?>(null) }
     var showTest by remember { mutableStateOf(false) }
     var confirmActivate by remember { mutableStateOf(false) }
 
@@ -148,69 +155,9 @@ private fun HotspotStatus(vm: AppViewModel) {
                     }
                 }
             }
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Box(Modifier.weight(1f)) { GroupLabel("Packages") }
-                    TextButton(onClick = { adding = true }, enabled = !loading) { Text("Add a package") }
-                }
-            }
-            items(i.profiles, key = { "profile-" + it.id }) { p ->
-                SectionCard(p.name) {
-                    if (p.rateLimit.isNotBlank()) Text(tr("Speed") + ": " + p.rateLimit, fontSize = 13.sp)
-                    if (p.sharedUsers.isNotBlank()) Text(tr("Devices per card") + ": " + p.sharedUsers, fontSize = 13.sp)
-                    Text(
-                        when {
-                            p.hasOurScript -> tr("Card script installed")
-                            p.hasOtherScript -> tr("Has another login script")
-                            else -> tr("No login script")
-                        },
-                        color = if (p.hasOurScript) Ui.Good else Ui.Muted, fontSize = 12.sp
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(onClick = { editing = p }, enabled = !loading, modifier = Modifier.weight(1f)) { Text("Edit") }
-                        if (p.hasOurScript) {
-                            OutlinedButton(onClick = { vm.setLoginScript(p, false) }, enabled = !loading, modifier = Modifier.weight(1f)) { Text("Remove script") }
-                        } else {
-                            Button(onClick = { scriptFor = p }, enabled = !loading, modifier = Modifier.weight(1f)) { Text("Install script") }
-                        }
-                    }
-                    TextButton(onClick = { deleting = p }, enabled = !loading) { Text("Remove this package") }
-                }
-            }
         }
     }
 
-    if (adding || editing != null) {
-        val e = editing
-        ProfileDialog(
-            initial = e,
-            onSave = { n, r, sh -> vm.saveHsProfile(e?.id, n, r, sh) { adding = false; editing = null } },
-            onDismiss = { adding = false; editing = null }
-        )
-    }
-    scriptFor?.let { p ->
-        AlertDialog(
-            onDismissRequest = { scriptFor = null },
-            title = { Text(tr("Install the card script on %s?", p.name)) },
-            text = {
-                Text(
-                    if (p.hasOtherScript) tr("This package already has a login script. It is kept, and the card script is added after it. You can remove only the card script later.")
-                    else tr("The package gets a small login script that records the first login of each card. You can remove it later.")
-                )
-            },
-            confirmButton = { TextButton(onClick = { vm.setLoginScript(p, true); scriptFor = null }) { Text("Install script") } },
-            dismissButton = { TextButton(onClick = { scriptFor = null }) { Text("Cancel") } }
-        )
-    }
-    deleting?.let { p ->
-        ConfirmDialog(
-            title = tr("Remove %s?", p.name),
-            text = tr("Users on this package keep working only if another package is set for them."),
-            confirm = "Remove", danger = true,
-            onConfirm = { vm.deleteHsProfile(p); deleting = null },
-            onDismiss = { deleting = null }
-        )
-    }
     if (confirmActivate) {
         ConfirmDialog(
             title = tr("Activate validity?"),
@@ -246,6 +193,87 @@ private fun HotspotStatus(vm: AppViewModel) {
         )
     }
 }
+
+/** The hotspot packages (user profiles): speed, devices per card, and the card login script. */
+@Composable
+private fun HotspotPackages(vm: AppViewModel) {
+    val info by vm.hotspotInfo.collectAsStateWithLifecycle()
+    val loading by vm.loading.collectAsStateWithLifecycle()
+    var editing by remember { mutableStateOf<HotspotProfile?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var scriptFor by remember { mutableStateOf<HotspotProfile?>(null) }
+    var deleting by remember { mutableStateOf<HotspotProfile?>(null) }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val i = info
+        if (i == null) {
+            item { Text(if (loading) "Loading..." else "Nothing loaded yet.", color = Ui.Muted) }
+            return@LazyColumn
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Box(Modifier.weight(1f)) { GroupLabel("Packages") }
+                TextButton(onClick = { adding = true }, enabled = !loading) { Text("Add a package") }
+            }
+        }
+        items(i.profiles, key = { "profile-" + it.id }) { p ->
+            SectionCard(p.name) {
+                if (p.rateLimit.isNotBlank()) Text(tr("Speed") + ": " + p.rateLimit, fontSize = 13.sp)
+                if (p.sharedUsers.isNotBlank()) Text(tr("Devices per card") + ": " + p.sharedUsers, fontSize = 13.sp)
+                Text(
+                    when {
+                        p.hasOurScript -> tr("Card script installed")
+                        p.hasOtherScript -> tr("Has another login script")
+                        else -> tr("No login script")
+                    },
+                    color = if (p.hasOurScript) Ui.Good else Ui.Muted, fontSize = 12.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { editing = p }, enabled = !loading, modifier = Modifier.weight(1f)) { Text("Edit") }
+                    if (p.hasOurScript) {
+                        OutlinedButton(onClick = { vm.setLoginScript(p, false) }, enabled = !loading, modifier = Modifier.weight(1f)) { Text("Remove script") }
+                    } else {
+                        Button(onClick = { scriptFor = p }, enabled = !loading, modifier = Modifier.weight(1f)) { Text("Install script") }
+                    }
+                }
+                TextButton(onClick = { deleting = p }, enabled = !loading) { Text("Remove this package") }
+            }
+        }
+    }
+
+    if (adding || editing != null) {
+        val e = editing
+        ProfileDialog(
+            initial = e,
+            onSave = { n, r, sh -> vm.saveHsProfile(e?.id, n, r, sh) { adding = false; editing = null } },
+            onDismiss = { adding = false; editing = null }
+        )
+    }
+    scriptFor?.let { p ->
+        AlertDialog(
+            onDismissRequest = { scriptFor = null },
+            title = { Text(tr("Install the card script on %s?", p.name)) },
+            text = {
+                Text(
+                    if (p.hasOtherScript) tr("This package already has a login script. It is kept, and the card script is added after it. You can remove only the card script later.")
+                    else tr("The package gets a small login script that records the first login of each card. You can remove it later.")
+                )
+            },
+            confirmButton = { TextButton(onClick = { vm.setLoginScript(p, true); scriptFor = null }) { Text("Install script") } },
+            dismissButton = { TextButton(onClick = { scriptFor = null }) { Text("Cancel") } }
+        )
+    }
+    deleting?.let { p ->
+        ConfirmDialog(
+            title = tr("Remove %s?", p.name),
+            text = tr("Users on this package keep working only if another package is set for them."),
+            confirm = "Remove", danger = true,
+            onConfirm = { vm.deleteHsProfile(p); deleting = null },
+            onDismiss = { deleting = null }
+        )
+    }
+}
+
 
 @Composable
 private fun ProfileDialog(initial: HotspotProfile?, onSave: (String, String, String) -> Unit, onDismiss: () -> Unit) {

@@ -30,7 +30,7 @@ private fun money(v: Double) = "$" + CommentCodec.fmtFee(v)
 
 /** Daily and monthly sales, hotspot cards and broadband payments apart. */
 @Composable
-fun SalesScreen(vm: AppViewModel, onBack: () -> Unit) {
+fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolean = false, only: String? = null) {
     val sales by vm.sales.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(0) }
@@ -38,7 +38,7 @@ fun SalesScreen(vm: AppViewModel, onBack: () -> Unit) {
     // Reading the cards records the ones used since the last visit.
     LaunchedEffect(Unit) { vm.loadCards() }
 
-    val buckets = sales.groupBy { if (tab == 0) it.date else it.date.take(7) }
+    val buckets = sales.filter { only == null || (it.kind == SaleEntry.HOTSPOT) == (only == SaleEntry.HOTSPOT) }.groupBy { if (tab == 0) it.date else it.date.take(7) }
         .map { (key, list) ->
             Bucket(key).also { b ->
                 list.forEach { e ->
@@ -48,7 +48,7 @@ fun SalesScreen(vm: AppViewModel, onBack: () -> Unit) {
         }.sortedByDescending { it.label }
 
     Column(Modifier.fillMaxSize()) {
-        Bar("Sales", onBack = onBack)
+        if (!embedded) Bar("Sales", onBack = onBack)
         SegmentTabs(listOf(tr("Daily"), tr("Monthly")), tab, emptyMap()) { tab = it }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
@@ -61,11 +61,11 @@ fun SalesScreen(vm: AppViewModel, onBack: () -> Unit) {
             items(buckets, key = { "sales-" + it.label }) { b ->
                 SectionCard {
                     Text(b.label, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    if (only == null || only == SaleEntry.HOTSPOT) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(tr("Hotspot") + " (" + b.hsN + ")")
                         Text(CommentCodec.fmtFee(b.hsSum) + if (unit.isBlank()) "" else " $unit", fontWeight = FontWeight.SemiBold)
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    if (only == null || only == SaleEntry.BROADBAND) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(tr("Broadband") + " (" + b.bbN + ")")
                         Text(money(b.bbSum), fontWeight = FontWeight.SemiBold)
                     }

@@ -1150,6 +1150,28 @@ object ArabicStrings {
         "Restore" to "استعادة",
         "Hotspot pages restored" to "تمت استعادة صفحات الهوتسبوت",
         "Could not restore the hotspot pages" to "تعذّرت استعادة صفحات الهوتسبوت",
-        "No backup from this app is known yet." to "لا توجد نسخة احتياطية معروفة من هذا التطبيق بعد."
+        "No backup from this app is known yet." to "لا توجد نسخة احتياطية معروفة من هذا التطبيق بعد.",
+
+        // sections: add-ons, general settings, licence
+        "Add-ons" to "الإضافات",
+        "Coming soon" to "قريباً",
+        "Exempt WhatsApp from the speed limit" to "استثناء واتساب من حدّ السرعة",
+        "WhatsApp traffic will not count against the package speed." to "لن تُحسب حركة واتساب ضمن سرعة الباقة.",
+        "Exempt PUBG Mobile from the speed limit" to "استثناء ببجي موبايل من حدّ السرعة",
+        "PUBG Mobile traffic will not count against the package speed." to "لن تُحسب حركة ببجي موبايل ضمن سرعة الباقة.",
+        "Block internet sharing from the hotspot" to "حظر مشاركة الإنترنت من الهوتسبوت",
+        "Stops a phone from sharing a hotspot card with other devices." to "يمنع الهاتف من مشاركة بطاقة الهوتسبوت مع أجهزة أخرى.",
+        "General settings" to "الإعدادات العامة",
+        "Language, theme, app lock, licence, notification sound, activity log" to "اللغة والمظهر وقفل التطبيق والترخيص ونغمة التنبيه وسجل العمليات",
+        "Background alerts, dish monitoring, sales reports" to "التنبيهات في الخلفية ومراقبة الصحون وتقارير المبيعات",
+        "Licence" to "الترخيص",
+        "Valid until" to "صالح حتى",
+        "%s days left" to "متبقٍ %s يوماً",
+        "The licence has ended. Contact the owner to renew it." to "انتهى الترخيص. تواصل مع المالك لتجديده.",
+        "The licence date is not known yet. Open the app with the internet on." to "تاريخ الترخيص غير معروف بعد. افتح التطبيق والإنترنت متصل.",
+        "Notification sound" to "نغمة التنبيه",
+        "Choose the sound and importance of the alerts in the Android settings of the app." to "اختر نغمة التنبيهات وأهميتها من إعدادات أندرويد الخاصة بالتطبيق.",
+        "Open notification settings" to "فتح إعدادات الإشعارات",
+        "Cannot open the notification settings." to "تعذّر فتح إعدادات الإشعارات."
     )
 }

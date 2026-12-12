@@ -6,8 +6,9 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AttachMoney
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Wifi
@@ -53,17 +54,16 @@ import com.ispmanager.app.data.tr
 
 sealed interface Screen {
     data object Home : Screen
+    /** Broadband: subscribers, speeds, payments, sales and the network, as tabs. */
     data object List : Screen
-    data object Network : Screen
-    data object Billing : Screen
+    data object Hotspot : Screen
+    data object Addons : Screen
+    data object Alerts : Screen
     data object Settings : Screen
     data class Detail(val id: String) : Screen
     data class Form(val id: String?) : Screen
     data class SectorDetail(val id: String) : Screen
     data class SectorForm(val id: String?) : Screen
-    data object Speeds : Screen
-    data object Hotspot : Screen
-    data object Sales : Screen
     data object DishTools : Screen
     data object RouterSettings : Screen
     data object Activity : Screen
@@ -84,6 +84,7 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
     var screen by remember {
         mutableStateOf<Screen>(if (connections.isEmpty()) Screen.RouterSettings else Screen.Home)
     }
+    var bbTab by remember { mutableStateOf(0) }
     var netTab by remember { mutableStateOf(0) }
     var locked by remember { mutableStateOf(lockEnabled) }
 
@@ -125,7 +126,7 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
                 if (locked && lockEnabled) {
                     LockScreen(onUnlocked = { locked = false })
                 } else {
-                    Content(vm, screen, { screen = it }, netTab, { netTab = it })
+                    Content(vm, screen, { screen = it }, bbTab, { bbTab = it }, netTab, { netTab = it })
                 }
             }
         }
@@ -133,10 +134,8 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
 }
 
 @Composable
-private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netTab: Int, setNetTab: (Int) -> Unit) {
+private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTab: Int, setBbTab: (Int) -> Unit, netTab: Int, setNetTab: (Int) -> Unit) {
     val snackbar = remember { SnackbarHostState() }
-    // Where Hotspot and Sales go back to: Home when opened from there, Settings otherwise.
-    val backTo = remember { mutableStateOf<Screen>(Screen.Settings) }
     val message by vm.message.collectAsStateWithLifecycle()
     val sectors by vm.sectors.collectAsStateWithLifecycle()
     val dishes by vm.dishes.collectAsStateWithLifecycle()
@@ -158,21 +157,20 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
         }
     }
 
-    val isTab = screen is Screen.Home || screen is Screen.List || screen is Screen.Network ||
-        screen is Screen.Billing || screen is Screen.Settings
+    val isTab = screen is Screen.Home || screen is Screen.List || screen is Screen.Hotspot ||
+        screen is Screen.Addons || screen is Screen.Alerts || screen is Screen.Settings
     val incidents = sectors.count { it.isDown } + dishes.count { it.isDown }
 
     BackHandler(enabled = screen !is Screen.Home) {
         go(
             when (val s = screen) {
                 is Screen.Form -> if (s.id != null) Screen.Detail(s.id) else Screen.List
-                is Screen.SectorForm -> if (s.id != null) Screen.SectorDetail(s.id) else Screen.Network
-                is Screen.SectorDetail -> Screen.Network
-                Screen.DishTools -> Screen.Network
+                is Screen.SectorForm -> if (s.id != null) Screen.SectorDetail(s.id) else Screen.List
+                is Screen.SectorDetail -> Screen.List
+                Screen.DishTools -> Screen.List
                 is Screen.Detail -> Screen.List
-                Screen.Hotspot, Screen.Sales -> backTo.value
                 is Screen.RouterScript -> Screen.Routers
-                Screen.Speeds, Screen.RouterSettings, Screen.Activity, Screen.ApiGuide, Screen.AddRouter, Screen.Routers, Screen.RemoteAccess -> Screen.Settings
+                Screen.RouterSettings, Screen.Activity, Screen.ApiGuide, Screen.AddRouter, Screen.Routers, Screen.RemoteAccess -> Screen.Settings
                 else -> Screen.Home
             }
         )
@@ -187,13 +185,14 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                     containerColor = Ui.Card,
                     tonalElevation = 0.dp
                 ) {
-                    TabItem(screen is Screen.Home, Icons.Filled.Home, "Home") { go(Screen.Home) }
-                    TabItem(screen is Screen.List, Icons.Filled.People, "Clients") { go(Screen.List) }
-                    TabItem(screen is Screen.Network, Icons.Filled.Wifi, "Network", incidents) {
+                    TabItem(screen is Screen.Home, Icons.Filled.Home, "Dashboard") { go(Screen.Home) }
+                    TabItem(screen is Screen.List, Icons.Filled.People, "Broadband") { go(Screen.List) }
+                    TabItem(screen is Screen.Hotspot, Icons.Filled.Wifi, "Hotspot") { go(Screen.Hotspot) }
+                    TabItem(screen is Screen.Addons, Icons.Filled.Extension, "Add-ons") { go(Screen.Addons) }
+                    TabItem(screen is Screen.Alerts, Icons.Filled.Notifications, "Alerts", incidents) {
                         vm.refreshEvents()
-                        go(Screen.Network)
+                        go(Screen.Alerts)
                     }
-                    TabItem(screen is Screen.Billing, Icons.Filled.AttachMoney, "Billing") { go(Screen.Billing) }
                     TabItem(screen is Screen.Settings, Icons.Filled.Settings, "Settings") { go(Screen.Settings) }
                 }
             }
@@ -215,39 +214,38 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
             when (val s = target) {
                 Screen.Home -> DashboardScreen(
                     vm,
-                    onOpenClients = { go(Screen.List) },
+                    onOpenClients = { setBbTab(0); go(Screen.List) },
                     onOpenSub = { go(Screen.Detail(it)) },
-                    onOpenSector = { go(Screen.SectorDetail(it)) },
+                    onOpenSector = { setBbTab(4); setNetTab(0); go(Screen.SectorDetail(it)) },
                     onAdd = { go(Screen.Form(null)) },
-                    onOpenAlerts = { setNetTab(4); go(Screen.Network) },
+                    onOpenAlerts = { vm.refreshEvents(); go(Screen.Alerts) },
                     onOpenSettings = { go(Screen.Settings) },
-                    onOpenHotspot = { backTo.value = Screen.Home; go(Screen.Hotspot) },
-                    onOpenSales = { backTo.value = Screen.Home; go(Screen.Sales) }
+                    onOpenHotspot = { go(Screen.Hotspot) },
+                    onOpenSales = { setBbTab(3); go(Screen.List) }
                 )
-                Screen.List -> SubscribersScreen(
-                    vm,
-                    onOpen = { go(Screen.Detail(it)) },
-                    onAdd = { go(Screen.Form(null)) }
-                )
-                Screen.Network -> NetworkScreen(
-                    vm, netTab, setNetTab, incidents,
-                    onOpenSector = { go(Screen.SectorDetail(it)) },
+                Screen.List -> BroadbandScreen(
+                    vm, bbTab, setBbTab, netTab, setNetTab,
                     onOpenSub = { go(Screen.Detail(it)) },
+                    onAdd = { go(Screen.Form(null)) },
+                    onOpenSector = { go(Screen.SectorDetail(it)) },
                     onAddSector = { go(Screen.SectorForm(null)) },
-                    onOpenSettings = { go(Screen.Settings) },
                     onOpenDishTools = { go(Screen.DishTools) }
                 )
+                Screen.Hotspot -> HotspotScreen(vm)
+                Screen.Addons -> AddonsScreen(vm)
+                Screen.Alerts -> AlertsScreen(
+                    vm,
+                    onOpenSector = { setBbTab(4); setNetTab(0); go(Screen.SectorDetail(it)) },
+                    onOpenSub = { go(Screen.Detail(it)) },
+                    onOpenTools = { go(Screen.Settings) }
+                )
                 Screen.DishTools -> DishToolsScreen(
-                    vm, onBack = { go(Screen.Network) },
+                    vm, onBack = { go(Screen.List) },
                     onOpenSector = { go(Screen.SectorDetail(it)) }
                 )
-                Screen.Billing -> PaymentsScreen(vm, onOpenSub = { go(Screen.Detail(it)) })
                 Screen.Settings -> SettingsScreen(
                     vm,
                     onRouter = { go(Screen.RouterSettings) },
-                    onSpeeds = { go(Screen.Speeds) },
-                    onHotspot = { backTo.value = Screen.Settings; go(Screen.Hotspot) },
-                    onSales = { backTo.value = Screen.Settings; go(Screen.Sales) },
                     onActivity = { go(Screen.Activity) },
                     onApiGuide = { go(Screen.ApiGuide) },
                     onAddRouter = { go(Screen.AddRouter) },
@@ -267,18 +265,15 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, netT
                 )
                 is Screen.SectorDetail -> SectorDetailScreen(
                     vm, s.id,
-                    onBack = { go(Screen.Network) },
+                    onBack = { go(Screen.List) },
                     onEdit = { go(Screen.SectorForm(s.id)) },
                     onOpenSub = { go(Screen.Detail(it)) }
                 )
                 is Screen.SectorForm -> SectorFormScreen(
                     vm, s.id,
-                    onBack = { go(if (s.id != null) Screen.SectorDetail(s.id) else Screen.Network) },
-                    onSaved = { go(if (s.id != null) Screen.SectorDetail(s.id) else Screen.Network) }
+                    onBack = { go(if (s.id != null) Screen.SectorDetail(s.id) else Screen.List) },
+                    onSaved = { go(if (s.id != null) Screen.SectorDetail(s.id) else Screen.List) }
                 )
-                Screen.Speeds -> SpeedsScreen(vm, onBack = { go(Screen.Settings) })
-                Screen.Hotspot -> HotspotScreen(vm, onBack = { go(backTo.value) })
-                Screen.Sales -> SalesScreen(vm, onBack = { go(backTo.value) })
                 Screen.RouterSettings -> RouterScreen(
                     vm,
                     onConnected = { go(Screen.Home) },
@@ -315,7 +310,7 @@ private fun androidx.compose.foundation.layout.RowScope.TabItem(
             if (badge > 0) BadgedBox(badge = { Badge { androidx.compose.material3.Text(badge.toString()) } }) { Icon(icon, contentDescription = null) }
             else Icon(icon, contentDescription = null)
         },
-        label = { Text(label, fontSize = 11.sp, maxLines = 1) },
+        label = { Text(label, fontSize = 10.sp, maxLines = 1) },
         colors = NavigationBarItemDefaults.colors(
             selectedIconColor = Ui.Primary,
             selectedTextColor = Ui.Primary,

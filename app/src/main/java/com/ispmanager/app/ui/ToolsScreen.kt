@@ -84,33 +84,28 @@ private fun MenuItem(icon: androidx.compose.ui.graphics.vector.ImageVector, titl
 
 private fun settingsTitle(page: String) = when (page) {
     "router" -> tr("Router and network")
-    "services" -> tr("Hotspot and sales")
     "billing" -> tr("Subscribers and billing")
     "monitor" -> tr("Monitoring and alerts")
     "backup" -> tr("Backup")
-    "security" -> tr("Security")
-    else -> tr("Appearance")
+    else -> tr("General settings")
 }
 
-/** The first page of Settings: the settings grouped by what they are for. */
+/** The first page of Settings: the settings grouped by what they are for. Hotspot, speeds and sales live in their own sections. */
 @Composable
-private fun SettingsHub(onPage: (String) -> Unit, onActivity: () -> Unit, summary: String) {
+private fun SettingsHub(onPage: (String) -> Unit, summary: String) {
     SectionCard {
         Text(tr("Your network"), color = Ui.Muted, fontSize = 12.sp)
         Text(summary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
     }
+    MenuItem(Icons.Filled.Palette, "General settings", "Language, theme, app lock, licence, notification sound, activity log", { onPage("general") })
     MenuItem(Icons.Filled.Router, "Router and network", "Router connection, network name and phone, WAN port", { onPage("router") })
-    MenuItem(Icons.Filled.Wifi, "Hotspot and sales", "Hotspot cards, packages, sales and sales reports", { onPage("services") })
     MenuItem(Icons.Filled.People, "Subscribers and billing", "Late subscribers, reminder message, import and export", { onPage("billing") })
-    MenuItem(Icons.Filled.Notifications, "Monitoring and alerts", "Background alerts, dish monitoring", { onPage("monitor") })
+    MenuItem(Icons.Filled.Notifications, "Monitoring and alerts", "Background alerts, dish monitoring, sales reports", { onPage("monitor") })
     MenuItem(Icons.Filled.Backup, "Backup", "Backups on the router, daily automatic backup", { onPage("backup") })
-    MenuItem(Icons.Filled.Lock, "Security", "App lock", { onPage("security") })
-    MenuItem(Icons.Filled.Palette, "Appearance", "Language, theme, text size", { onPage("appearance") })
-    MenuItem(Icons.Filled.History, "Activity log", "What you changed in the app and when", onActivity)
 }
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit, onHotspot: () -> Unit, onSales: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit, onAddRouter: () -> Unit, onRouters: () -> Unit, onRemoteAccess: () -> Unit) {
+fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit, onAddRouter: () -> Unit, onRouters: () -> Unit, onRemoteAccess: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { MonitorPrefs(context) }
     val subs by vm.subscribers.collectAsStateWithLifecycle()
@@ -182,6 +177,16 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
         }
     }
 
+    val licenceExpiry = remember {
+        try {
+            val session = com.ispmanager.app.data.Session(context)
+            val pem = session.publicKeyPem
+            val list = session.licenceTokens
+            if (pem != null && list != null) com.ispmanager.app.data.LicenceCheck.latestExpiry(org.json.JSONArray(list), pem) else null
+        } catch (e: Exception) {
+            null
+        }
+    }
     var page by remember { mutableStateOf<String?>(null) }
     val withDish = subs.count { it.info.dishIp.isNotBlank() }
     val monitored = dishes.size
@@ -195,7 +200,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
         ) {
             if (page == null) {
                 SettingsHub(
-                    onPage = { page = it }, onActivity = onActivity,
+                    onPage = { page = it },
                     summary = if (netNameSaved.isBlank()) tr("Set your network name and phone in Router and network.") else netNameSaved + if (netPhoneSaved.isBlank()) "" else "  ·  " + netPhoneSaved
                 )
                 val version = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (e: Exception) { "" }
@@ -240,21 +245,6 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
                     onPick = { wan = it; vm.setWanPort(it) }
                 )
                 Text("The dashboard graph shows the traffic of this port.", color = Ui.Muted, fontSize = 12.sp)
-            }
-
-                }
-                "services" -> {
-                    MenuItem(Icons.Filled.Wifi, "Hotspot", "Status, cards and their validity, devices that skip the login, unknown DHCP servers", onHotspot)
-                    MenuItem(Icons.Filled.Speed, "Speeds", "PPP profiles: add, edit or remove packages", onSpeeds)
-                    MenuItem(Icons.Filled.BarChart, "Sales", "Daily and monthly sales: hotspot cards and broadband apart", onSales)
-            SectionCard("Sales reports") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Report at the end of each day and month", fontSize = 15.sp)
-                        Text("A notification with the hotspot cards and broadband payments of the day or month. Needs background alerts on.", color = Ui.Muted, fontSize = 12.sp)
-                    }
-                    Switch(checked = salesReports, onCheckedChange = { vm.setSalesReports(it) })
-                }
             }
 
                 }
@@ -316,6 +306,16 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
                 Text("On some phones also set the app battery use to Unrestricted, otherwise Android may stop it.", color = Ui.Muted, fontSize = 12.sp)
             }
 
+            SectionCard("Sales reports") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Report at the end of each day and month", fontSize = 15.sp)
+                        Text("A notification with the hotspot cards and broadband payments of the day or month. Needs background alerts on.", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                    Switch(checked = salesReports, onCheckedChange = { vm.setSalesReports(it) })
+                }
+            }
+
             SectionCard("Dish monitoring") {
                 Text(tr("Dishes watched by the router (Netwatch): %s", monitored), fontSize = 14.sp)
                 Text(tr("Subscribers with a dish IP saved: %s", withDish), color = Ui.Muted, fontSize = 13.sp)
@@ -351,27 +351,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
             }
 
                 }
-                "security" -> {
-            SectionCard("App lock") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Lock the app", fontSize = 15.sp)
-                        Text("Asks for your fingerprint, face or phone PIN when you open the app.", color = Ui.Muted, fontSize = 12.sp)
-                    }
-                    Switch(checked = lockOn, onCheckedChange = { on ->
-                        if (!on) vm.setLock(false)
-                        else {
-                            val ok = androidx.biometric.BiometricManager.from(context).canAuthenticate(
-                                androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                                    androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                            ) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
-                            if (ok) vm.setLock(true) else vm.message.value = tr("Set a screen lock or fingerprint on the phone first.")
-                        }
-                    })
-                }
-            }
-                }
-                "appearance" -> {
+                else -> {
             SectionCard("Language") {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     if (language == Lang.AR) {
@@ -400,6 +380,55 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSpeeds: () -> Unit,
                     }
                 }
             }
+
+            SectionCard("App lock") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Lock the app", fontSize = 15.sp)
+                        Text("Asks for your fingerprint, face or phone PIN when you open the app.", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                    Switch(checked = lockOn, onCheckedChange = { on ->
+                        if (!on) vm.setLock(false)
+                        else {
+                            val ok = androidx.biometric.BiometricManager.from(context).canAuthenticate(
+                                androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                                    androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                            ) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
+                            if (ok) vm.setLock(true) else vm.message.value = tr("Set a screen lock or fingerprint on the phone first.")
+                        }
+                    })
+                }
+            }
+
+            SectionCard("Licence") {
+                val expiry = licenceExpiry
+                if (expiry == null) {
+                    Text("The licence date is not known yet. Open the app with the internet on.", color = Ui.Muted, fontSize = 13.sp)
+                } else {
+                    val daysLeft = ((expiry - System.currentTimeMillis()) / 86_400_000L).toInt()
+                    KeyValue(tr("Valid until"), java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(expiry)))
+                    Text(
+                        if (daysLeft >= 0) tr("%s days left", daysLeft) else tr("The licence has ended. Contact the owner to renew it."),
+                        color = if (daysLeft in 0..7) Ui.Warn else if (daysLeft < 0) Ui.Bad else Ui.Muted, fontSize = 13.sp
+                    )
+                }
+            }
+
+            SectionCard("Notification sound") {
+                Text("Choose the sound and importance of the alerts in the Android settings of the app.", color = Ui.Muted, fontSize = 12.sp)
+                OutlinedButton(onClick = {
+                    try {
+                        context.startActivity(
+                            android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        )
+                    } catch (e: Exception) {
+                        vm.message.value = tr("Cannot open the notification settings.")
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text("Open notification settings") }
+            }
+
+            MenuItem(Icons.Filled.History, "Activity log", "What you changed in the app and when", onActivity)
 
                 }
             }

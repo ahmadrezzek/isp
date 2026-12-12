@@ -55,7 +55,7 @@ fun payColors(kind: PayKind): Pair<Color, Color> = when (kind) {
 }
 
 @Composable
-fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> Unit) {
+fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> Unit, embedded: Boolean = false) {
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val conn = vm.activeConn()
@@ -100,22 +100,32 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            Bar(
-                title = if (selecting) tr("%s selected", selected.size) else tr("Clients"),
-                actions = {
-                    if (selecting) {
-                        TextButton(onClick = { selected = subs.filter { matches(it) }.map { it.id }.toSet() }) { Text("All") }
-                    } else {
-                        IconButton(onClick = { vm.refresh() }) {
-                            Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
-                        }
+            val barTitle = if (selecting) tr("%s selected", selected.size) else tr("Clients")
+            val barActions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+                if (selecting) {
+                    TextButton(onClick = { selected = subs.filter { matches(it) }.map { it.id }.toSet() }) { Text("All") }
+                } else {
+                    IconButton(onClick = { vm.refresh() }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
                     }
-                    TextButton(onClick = {
-                        selecting = !selecting
-                        selected = emptySet()
-                    }) { Text(if (selecting) "Done" else "Select") }
                 }
-            )
+                TextButton(onClick = {
+                    selecting = !selecting
+                    selected = emptySet()
+                }) { Text(if (selecting) "Done" else "Select") }
+            }
+            if (embedded) {
+                // Inside the Broadband section the section title and tabs are already above: only the actions stay.
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(if (selecting) barTitle else "", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
+                    barActions()
+                }
+            } else {
+                Bar(title = barTitle, actions = barActions)
+            }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
 
             if (conn == null) {

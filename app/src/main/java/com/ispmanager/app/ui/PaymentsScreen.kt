@@ -57,7 +57,7 @@ internal fun whatsappNumber(phone: String): String {
 private fun money(v: Double): String = "$" + String.format(Locale.US, "%,.0f", v)
 
 @Composable
-fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
+fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Boolean = false) {
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val today = LocalDate.now()
@@ -109,7 +109,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Bar("Billing")
+        if (!embedded) Bar("Billing")
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)

@@ -91,28 +91,58 @@ fun ApiGuideScreen(onBack: () -> Unit) {
     }
 }
 
-/** Sectors, ports and alerts together: everything about the network, split by tabs. */
+/** Sectors, receivers, discovery and ports: the network part of Broadband, split by tabs. Alerts have their own section. */
 @Composable
 fun NetworkScreen(
     vm: AppViewModel,
     tab: Int,
     onTab: (Int) -> Unit,
-    badge: Int,
     onOpenSector: (String) -> Unit,
     onOpenSub: (String) -> Unit,
     onAddSector: () -> Unit,
-    onOpenSettings: () -> Unit,
     onOpenDishTools: () -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
-        Bar("Network")
-        SegmentTabs(listOf(tr("Sectors"), tr("Receivers"), tr("Discover"), tr("Ports"), tr("Alerts")), tab, mapOf(4 to badge), onTab)
+        SegmentTabs(listOf(tr("Sectors"), tr("Receivers"), tr("Discover"), tr("Ports")), tab, emptyMap(), onTab)
         when (tab) {
             0 -> SectorsScreen(vm, onOpen = onOpenSector, onAdd = onAddSector, embedded = true)
             1 -> ReceiversScreen(vm, onContinue = onOpenDishTools)
             2 -> DiscoveryScreen(vm, onOpenSub = onOpenSub)
-            3 -> PortsScreen(vm, embedded = true)
-            else -> AlertsScreen(vm, onOpenSector = onOpenSector, onOpenSub = onOpenSub, onOpenTools = onOpenSettings, embedded = true)
+            else -> PortsScreen(vm, embedded = true)
+        }
+    }
+}
+
+/**
+ * The Broadband section: subscribers, speeds, payments, sales and the network, as tabs.
+ * Tab codes: 0 subscribers, 1 speeds, 2 payments, 3 sales, 4 network.
+ */
+@Composable
+fun BroadbandScreen(
+    vm: AppViewModel,
+    tab: Int,
+    onTab: (Int) -> Unit,
+    netTab: Int,
+    onNetTab: (Int) -> Unit,
+    onOpenSub: (String) -> Unit,
+    onAdd: () -> Unit,
+    onOpenSector: (String) -> Unit,
+    onAddSector: () -> Unit,
+    onOpenDishTools: () -> Unit
+) {
+    Column(Modifier.fillMaxSize()) {
+        Bar("Broadband")
+        SegmentTabs(listOf(tr("Subscribers"), tr("Speeds"), tr("Payments"), tr("Sales"), tr("Network")), tab, emptyMap(), onTab)
+        when (tab) {
+            0 -> SubscribersScreen(vm, onOpen = onOpenSub, onAdd = onAdd, embedded = true)
+            1 -> SpeedsScreen(vm, embedded = true)
+            2 -> PaymentsScreen(vm, onOpenSub = onOpenSub, embedded = true)
+            3 -> SalesScreen(vm, embedded = true, only = com.ispmanager.app.data.SaleEntry.BROADBAND)
+            else -> NetworkScreen(
+                vm, netTab, onNetTab,
+                onOpenSector = onOpenSector, onOpenSub = onOpenSub,
+                onAddSector = onAddSector, onOpenDishTools = onOpenDishTools
+            )
         }
     }
 }

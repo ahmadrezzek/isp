@@ -51,4 +51,16 @@ object LicenceCheck {
         }
         return n
     }
+
+    /** The latest expiry (epoch ms) among the correctly signed licences in [list], or null when there is none. */
+    fun latestExpiry(list: JSONArray, pem: String): Long? {
+        var best: Long? = null
+        for (i in 0 until list.length()) {
+            val token = list.optJSONObject(i)?.optString("token").orEmpty()
+            val payload = verify(token, pem) ?: continue
+            val expires = runCatching { Instant.parse(payload.getString("licence_expires_at")).toEpochMilli() }.getOrNull() ?: continue
+            if (best == null || expires > best) best = expires
+        }
+        return best
+    }
 }
