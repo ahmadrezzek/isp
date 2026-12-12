@@ -118,6 +118,22 @@ CREATE TABLE IF NOT EXISTS router_backups (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS router_backups_router ON router_backups(router_id, kind, id);
+-- What the client did in the app (sent by the app, handed back to it after a reinstall, shown to the owner).
+-- event_id is made by the app, so a batch sent twice is stored once. router_change = the action changed the
+-- router's configuration; such actions become the note beside the backup that follows them.
+CREATE TABLE IF NOT EXISTS client_actions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  event_id TEXT NOT NULL,
+  device_name TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  action TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  router_change INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (account_id, event_id)
+);
+CREATE INDEX IF NOT EXISTS client_actions_account ON client_actions(account_id, id);
 -- Android app builds uploaded by the owner. The file is stored as <sha256>.apk in the APK directory.
 -- At most one row is 'active' (the one /download/app.apk serves); older ones stay 'archived' for rollback.
 CREATE TABLE IF NOT EXISTS app_releases (
@@ -187,6 +203,10 @@ export function openDb(path) {
   const vcols = db.prepare('PRAGMA table_info(vpn_peers)').all().map((c) => c.name);
   if (!vcols.includes('on_hub')) db.exec('ALTER TABLE vpn_peers ADD COLUMN on_hub INTEGER NOT NULL DEFAULT 1');
   if (!vcols.includes('access_sig')) db.exec('ALTER TABLE vpn_peers ADD COLUMN access_sig TEXT');
+  // The last time the router offered a backup that the server could read (stored or not).
+  if (!db.prepare('PRAGMA table_info(routers)').all().some((c) => c.name === 'backup_checked_at')) {
+    db.exec('ALTER TABLE routers ADD COLUMN backup_checked_at TEXT');
+  }
   const mcols = db.prepare('PRAGMA table_info(metrics)').all().map((c) => c.name);
   if (!mcols.includes('cpu')) db.exec('ALTER TABLE metrics ADD COLUMN cpu INTEGER');
   if (!mcols.includes('mem_free_kb')) db.exec('ALTER TABLE metrics ADD COLUMN mem_free_kb INTEGER');

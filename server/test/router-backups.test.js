@@ -70,6 +70,7 @@ before(async () => {
   cfg = loadConfig({}, {
     masterKey: 'c'.repeat(64), dbPath: ':memory:', licenceKeyPath: ':memory:', loginPerMinute: 1000,
     routerBackupDir: dir, apkDir: join(dir, 'apk'), publicUrl: 'https://example.test',
+    routerBackupEveryHours: 4, // these tests age copies by 5 hours; the default (24) is tested in account-file.test.js
   });
   db = openDb(':memory:');
   const { secret } = createOwner(db, cfg, 'owner@example.com', 'owner-password-123');

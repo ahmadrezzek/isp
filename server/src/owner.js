@@ -65,7 +65,7 @@ export function createOwner(db, cfg, email, password) {
   return { secret, uri: otpauthUri(secret, e) };
 }
 
-export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess } = {}) {
+export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions } = {}) {
   const limiter = new Limiter(cfg.loginPerMinute, 60_000);
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
 
@@ -160,6 +160,107 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
         ...a,
         licences: (byAcc.get(a.id) ?? []).map((l) => ({ ...l, active: l.status === 'active' && Date.parse(l.expires_at) > now })),
       })));
+      return true;
+    }
+
+    // One client's file: everything the owner needs to see about them on one page (no keys, no tokens, no hashes).
+    if (method === 'GET' && parts[2] === 'accounts' && parts.length === 4) {
+      const accountId = accountIdOf(parts, 3);
+      const account = db.prepare('SELECT id, email, phone, full_name, network_name, created_at, activated_at, disabled FROM accounts WHERE id = ?').get(accountId);
+      if (!account) return fail(res, 404, 'account not found'), true;
+      const now = Date.now();
+      const licences = db.prepare('SELECT id, serial, plan, status, starts_at, expires_at FROM licences WHERE account_id = ? ORDER BY id').all(accountId)
+        .map((l) => ({ ...l, active: l.status === 'active' && Date.parse(l.expires_at) > now }));
+      const routers = db.prepare(`
+        SELECT r.id, r.name, r.serial, r.tunnel_ip, r.enrolled_at, r.last_seen, r.latency_ms, r.backup_checked_at,
+               (SELECT cpu FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS cpu,
+               (SELECT mem_free_kb FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS mem_free_kb,
+               (SELECT mem_total_kb FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS mem_total_kb,
+               (SELECT COUNT(*) FROM router_backups b WHERE b.router_id = r.id AND b.kind = 'rsc') AS rsc_copies,
+               (SELECT COUNT(*) FROM router_backups b WHERE b.router_id = r.id AND b.kind = 'backup') AS binary_copies,
+               (SELECT MAX(created_at) FROM router_backups b WHERE b.router_id = r.id) AS last_copy_at
+        FROM routers r WHERE r.account_id = ? ORDER BY r.id`).all(accountId)
+        .map((r) => ({ ...r, online: !!r.last_seen && now - Date.parse(r.last_seen) < cfg.onlineSeconds * 1000 }));
+      const phones = db.prepare('SELECT tunnel_ip, on_hub, created_at FROM vpn_peers WHERE account_id = ? ORDER BY id').all(accountId)
+        .map((p) => ({ tunnel_ip: p.tunnel_ip, on_hub: !!p.on_hub, created_at: p.created_at }));
+      const devices = db.prepare('SELECT name, created_at, last_seen FROM devices WHERE account_id = ? ORDER BY last_seen DESC').all(accountId);
+      send(res, 200, {
+        account, licences, routers, phones, devices,
+        vpn_allowed: vpnAccess ? vpnAccess.entitled(accountId) : null,
+        actions_total: clientActions ? clientActions.count(accountId) : 0,
+      });
+      return true;
+    }
+
+    // What the client did in the app (see client-actions.js), newest first.
+    if (method === 'GET' && parts[2] === 'accounts' && parts[4] === 'actions' && parts.length === 5) {
+      const accountId = accountIdOf(parts, 3);
+      if (!db.prepare('SELECT id FROM accounts WHERE id = ?').get(accountId)) return fail(res, 404, 'account not found'), true;
+      const q = new URL(req.url, 'http://x').searchParams;
+      send(res, 200, clientActions ? clientActions.list(accountId, { limit: q.get('limit'), before: q.get('before') }) : { actions: [], next_before: null });
+      return true;
+    }
+
+    // The server's own trail for this account: logins, licence changes, router changes, what the owner did.
+    if (method === 'GET' && parts[2] === 'accounts' && parts[4] === 'audit' && parts.length === 5) {
+      const accountId = accountIdOf(parts, 3);
+      if (!db.prepare('SELECT id FROM accounts WHERE id = ?').get(accountId)) return fail(res, 404, 'account not found'), true;
+      send(res, 200, db.prepare('SELECT at, actor, action, detail FROM audit WHERE account_id = ? ORDER BY id DESC LIMIT 100').all(accountId));
+      return true;
+    }
+
+    // Delete an account for good, with everything that belongs to it. The owner must type the account's email.
+    //   1. the account is locked first (disabled, signed out everywhere), so nothing new can happen to it;
+    //   2. phones and routers are taken off the hub. If the hub cannot be reached nothing is deleted and the owner
+    //      can try again: a peer left behind on the hub would be a way in that nobody is watching;
+    //   3. the backup files, then the rows (the rest follows by ON DELETE CASCADE) and the account's audit entries;
+    //   4. one line stays in the audit trail: who deleted account number N, and when. No name, no email.
+    // This exists only here, behind the password + TOTP session: the legacy /admin API has no way to destroy an account.
+    if (method === 'DELETE' && parts[2] === 'accounts' && parts.length === 4) {
+      const accountId = accountIdOf(parts, 3);
+      const account = db.prepare('SELECT id, email FROM accounts WHERE id = ?').get(accountId);
+      if (!account) return fail(res, 404, 'account not found'), true;
+      const body = await readJson(req);
+      if (normalizeEmail(body.confirm_email) !== account.email) return fail(res, 400, 'confirm_email must be the account email'), true;
+
+      db.prepare('UPDATE accounts SET disabled = 1 WHERE id = ?').run(accountId);
+      db.prepare('DELETE FROM devices WHERE account_id = ?').run(accountId);
+      db.prepare('DELETE FROM web_sessions WHERE account_id = ?').run(accountId);
+
+      let failures = 0;
+      if (vpnAccess) failures += (await vpnAccess.purge(accountId)).failures;
+      const routers = db.prepare('SELECT id, public_key FROM routers WHERE account_id = ?').all(accountId);
+      for (const r of routers) {
+        if (!r.public_key) continue;
+        try { await wgAdapter.removePeer({ publicKey: r.public_key }); } catch { failures++; }
+      }
+      if (failures) {
+        audit(accountId, actor, 'account.delete_blocked', 'the hub could not be reached; nothing was deleted');
+        return fail(res, 502, 'the hub could not be reached, so nothing was deleted. The account is disabled; try again in a minute'), true;
+      }
+
+      if (routerBackups) for (const r of routers) await routerBackups.removeAll(r.id);
+      db.exec('BEGIN');
+      try {
+        db.prepare('DELETE FROM audit WHERE account_id = ?').run(accountId);
+        db.prepare('DELETE FROM accounts WHERE id = ?').run(accountId);
+        audit(null, actor, 'account.delete', `account #${accountId} deleted with ${routers.length} router(s)`);
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+      send(res, 200, {
+        deleted: accountId,
+        routers: routers.length,
+        // The customer's router keeps its own setup and keeps trying to reach the server. Run this on it to clean it.
+        router_cleanup: [
+          '/system scheduler remove [find where name~"^aramtek"]',
+          '/ip address remove [find where interface="wg-isp"]',
+          '/interface wireguard peers remove [find where interface="wg-isp"]',
+          '/interface wireguard remove [find where name="wg-isp"]',
+        ].join('\n'),
+      });
       return true;
     }
 

@@ -66,19 +66,20 @@
   });
 
   // ---- tabs -----------------------------------------------------------------------
-  document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => {
-    document.querySelectorAll('nav button').forEach((x) => x.removeAttribute('aria-current'));
-    b.setAttribute('aria-current', 'page');
-    const tab = b.dataset.tab;
-    $('#tab-accounts').classList.toggle('hidden', tab !== 'accounts');
-    $('#tab-audit').classList.toggle('hidden', tab !== 'audit');
-    $('#tab-routers').classList.toggle('hidden', tab !== 'routers');
-    $('#tab-releases').classList.toggle('hidden', tab !== 'releases');
+  // 'account' (one client's file) is opened from the accounts list, so the Accounts button stays marked.
+  function showTab(tab) {
+    document.querySelectorAll('nav button').forEach((x) => {
+      if (x.dataset.tab === (tab === 'account' ? 'accounts' : tab)) x.setAttribute('aria-current', 'page');
+      else x.removeAttribute('aria-current');
+    });
+    for (const name of ['accounts', 'account', 'audit', 'routers', 'releases']) $(`#tab-${name}`).classList.toggle('hidden', tab !== name);
+    $('#backupPanel').classList.add('hidden');
     if (tab === 'releases') loadReleases();
     if (tab === 'audit') loadAudit();
     if (tab === 'routers') loadRouters();
     if (tab === 'accounts') loadAccounts();
-  }));
+  }
+  document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
 
   // ---- accounts -------------------------------------------------------------------
   async function loadAccounts() {
@@ -100,6 +101,7 @@
         el('div', { class: 'muted', text: `${a.email} · ${a.phone} · #${a.id}` }),
       ),
       el('div', { class: 'row' },
+        fileButton(a),
         disableButton(a),
       ),
     );
@@ -200,6 +202,161 @@
     } catch (err) { say(err.message, true); }
   });
 
+  // ---- one client's file ------------------------------------------------------------
+  const fileState = { id: null, account: null, next: null };
+
+  function fileButton(a) {
+    const b = el('button', { text: 'ملف العميل' });
+    b.addEventListener('click', () => openAccount(a.id));
+    return b;
+  }
+
+  const kv = (pairs) => {
+    const dl = el('dl', { class: 'kv' });
+    for (const [k, v] of pairs) dl.append(el('dt', { text: k }), el('dd', {}, v));
+    return dl;
+  };
+  const dateText = (iso) => (iso ? new Date(iso).toLocaleString('ar') : '—');
+
+  async function openAccount(id) {
+    try {
+      const data = await api('GET', `/accounts/${id}`);
+      const [actions, audit] = await Promise.all([api('GET', `/accounts/${id}/actions?limit=50`), api('GET', `/accounts/${id}/audit`)]);
+      fileState.id = id;
+      fileState.account = data.account;
+      fileState.next = actions.next_before;
+      renderAccountFile(data, actions, audit);
+      showTab('account');
+      window.scrollTo({ top: 0 });
+    } catch (err) { say(err.message, true); }
+  }
+
+  function renderAccountFile(d, actions, audit) {
+    const a = d.account;
+    const box = $('#accountFile');
+    const back = el('button', { class: 'ghost', type: 'button', text: '→ الحسابات' });
+    back.addEventListener('click', () => showTab('accounts'));
+
+    const flags = el('div', { class: 'row' });
+    if (a.disabled) flags.append(el('span', { class: 'badge bad', text: 'معطّل' }));
+    if (!a.activated_at) flags.append(el('span', { class: 'badge bad', text: 'بانتظار التفعيل' }));
+    flags.append(el('span', { class: 'badge', text: d.vpn_allowed ? 'الـ VPN مسموح' : 'الـ VPN غير مسموح' }));
+
+    const head = el('div', { class: 'card' },
+      el('div', { class: 'row', style: 'justify-content:space-between' }, el('h2', { text: `${a.network_name} — ${a.full_name}` }), back),
+      kv([
+        ['البريد', el('code', { text: a.email })],
+        ['الجوال', el('code', { text: a.phone })],
+        ['رقم الحساب', el('code', { text: `#${a.id}` })],
+        ['أُنشئ', dateText(a.created_at)],
+        ['فُعّل', dateText(a.activated_at)],
+      ]),
+      flags,
+    );
+
+    // router(s)
+    const routers = el('div', { class: 'card' }, el('h2', { text: 'الراوتر' }));
+    if (!d.routers.length) routers.append(el('p', { class: 'muted', text: 'لم يضف العميل راوتراً بعد.' }));
+    for (const r of d.routers) {
+      const copies = el('button', { class: 'ghost', type: 'button', text: 'النسخ الاحتياطية' });
+      copies.addEventListener('click', () => openBackups({ id: r.id, serial: r.serial, network_name: a.network_name }));
+      routers.append(el('div', { class: 'lic' },
+        el('div', { class: 'row' },
+          el('span', { class: r.online ? 'ok' : 'bad', text: r.online ? 'متصل' : 'غير متصل' }),
+          el('code', { text: r.serial ?? '—' }), el('code', { text: r.tunnel_ip }), copies),
+        kv([
+          ['آخر اتصال', dateText(r.last_seen)],
+          ['الحالة الصحية', healthCell(r)],
+          ['نسخ RSC', String(r.rsc_copies)],
+          ['نسخ Backup', String(r.binary_copies)],
+          ['آخر نسخة محفوظة', dateText(r.last_copy_at)],
+          ['آخر فحص للنسخ', r.backup_checked_at ? dateText(r.backup_checked_at) : 'لم يرفع الراوتر نسخة بعد (يحتاج سكربت التسجيل الجديد)'],
+        ])));
+    }
+
+    // licences, phones, devices
+    const lic = el('div', { class: 'card' }, el('h2', { text: 'التراخيص' }));
+    if (!d.licences.length) lic.append(el('p', { class: 'muted', text: 'لا توجد تراخيص.' }));
+    for (const l of d.licences) lic.append(licenceRow({ ...l }));
+    const people = el('div', { class: 'card' }, el('h2', { text: 'الأجهزة والهواتف' }));
+    people.append(el('h3', { class: 'muted', text: 'أجهزة تسجيل الدخول' }));
+    if (!d.devices.length) people.append(el('p', { class: 'muted', text: 'لا يوجد جهاز مسجّل الدخول.' }));
+    for (const dev of d.devices) people.append(el('div', {}, el('strong', { text: dev.name }), ' ', el('span', { class: 'muted', text: `آخر ظهور ${dateText(dev.last_seen)}` })));
+    people.append(el('h3', { class: 'muted', text: 'هواتف الـ VPN' }));
+    if (!d.phones.length) people.append(el('p', { class: 'muted', text: 'لم يفعّل العميل الـ VPN.' }));
+    for (const p of d.phones) people.append(el('div', {}, el('code', { text: p.tunnel_ip }), ' ', el('span', { class: p.on_hub ? 'ok' : 'muted', text: p.on_hub ? 'على الشبكة المركزية' : 'مسحوب من الشبكة' })));
+
+    // what the client did in the app
+    const acts = el('div', { class: 'card' },
+      el('div', { class: 'row', style: 'justify-content:space-between' }, el('h2', { text: 'إجراءات العميل في التطبيق' }), el('span', { class: 'muted', text: `${d.actions_total} إجراء محفوظ` })));
+    const table = el('table', {}, el('thead', {}, el('tr', {}, el('th', { text: 'الوقت' }), el('th', { text: 'الجهاز' }), el('th', { text: 'الإجراء' }))), el('tbody', { id: 'actionRows' }));
+    const wrap = el('div', { class: 'table-wrap' }, table);
+    const more = el('button', { class: 'ghost', type: 'button', text: 'عرض المزيد' });
+    more.addEventListener('click', loadMoreActions);
+    more.id = 'actionsMore';
+    acts.append(wrap, more);
+    if (!actions.actions.length) acts.insertBefore(el('p', { class: 'muted', text: 'لم يرسل التطبيق أي إجراء بعد (يحتاج إصداراً حديثاً من التطبيق).' }), wrap);
+
+    // the server's own trail
+    const trail = el('div', { class: 'card' }, el('h2', { text: 'سجل الخادم لهذا الحساب' }));
+    const trailRows = audit.map((r) => el('tr', {}, el('td', { text: dateText(r.at) }), el('td', { text: r.actor }), el('td', { text: r.action }), el('td', { text: r.detail ?? '' })));
+    trail.append(el('div', { class: 'table-wrap' }, el('table', {}, el('thead', {}, el('tr', {}, ...['الوقت', 'من', 'الإجراء', 'التفاصيل'].map((t) => el('th', { text: t })))), el('tbody', {}, ...trailRows))));
+
+    box.replaceChildren(head, routers, lic, people, acts, trail, dangerZone(a));
+    appendActions(actions.actions);
+    $('#actionsMore').classList.toggle('hidden', !actions.next_before);
+  }
+
+  function appendActions(list) {
+    const body = $('#actionRows');
+    for (const r of list) {
+      body.append(el('tr', {},
+        el('td', { text: dateText(r.at) }),
+        el('td', { text: r.device }),
+        el('td', {}, r.label || r.action, ' ', r.router ? el('span', { class: 'badge', text: 'تعديل على الراوتر' }) : '', el('div', { class: 'muted' }, el('code', { text: r.action })))));
+    }
+  }
+
+  async function loadMoreActions() {
+    if (!fileState.next) return;
+    try {
+      const page = await api('GET', `/accounts/${fileState.id}/actions?limit=50&before=${fileState.next}`);
+      fileState.next = page.next_before;
+      appendActions(page.actions);
+      $('#actionsMore').classList.toggle('hidden', !page.next_before);
+    } catch (err) { say(err.message, true); }
+  }
+
+  // Delete for good. Two steps on purpose: type the email, then press the button twice.
+  function dangerZone(a) {
+    const email = el('input', { type: 'email', dir: 'ltr', placeholder: 'اكتب بريد الحساب للتأكيد', autocomplete: 'off', 'aria-label': 'بريد الحساب للتأكيد' });
+    const btn = armedButton('حذف الحساب نهائياً', 'اضغط للتأكيد: لا رجعة', async () => {
+      if (!email.value.trim()) throw new Error('اكتب بريد الحساب أولاً لتأكيد الحذف');
+      const r = await api('DELETE', `/accounts/${a.id}`, { confirm_email: email.value.trim() });
+      say(`حُذف الحساب #${r.deleted} وكل ما يتعلق به`);
+      renderDeleted(a, r);
+    });
+    return el('div', { class: 'card danger' },
+      el('h2', { class: 'bad', text: 'حذف الحساب نهائياً' }),
+      el('p', { class: 'muted', text: 'يُحذف الحساب مع راوتره ونسخه الاحتياطية وتراخيصه وأجهزته وهواتف الـ VPN وسجل إجراءاته، ولا يمكن التراجع. لا يبقى في سجل التدقيق إلا سطر بلا أسماء.' }),
+      el('div', { class: 'row' }, email, btn));
+  }
+
+  function renderDeleted(a, r) {
+    const back = el('button', { type: 'button', text: 'العودة إلى الحسابات' });
+    back.addEventListener('click', () => showTab('accounts'));
+    const box = el('div', { class: 'card' },
+      el('h2', { text: `حُذف الحساب #${r.deleted}` }),
+      el('p', {}, `أُزيل ${r.routers} راوتر من الشبكة المركزية مع كل بيانات الحساب.`));
+    if (r.routers) {
+      box.append(
+        el('p', { class: 'muted', text: 'راوتر العميل نفسه يحتفظ بإعداده ويحاول الاتصال بالخادم كل دقيقة دون جدوى. إن أردت تنظيفه، شغّل هذه الأوامر في طرفيته:' }),
+        el('pre', { class: 'line', text: r.router_cleanup }));
+    }
+    box.append(back);
+    $('#accountFile').replaceChildren(box);
+  }
+
   // ---- audit ----------------------------------------------------------------------
   async function loadAudit() {
     try {
@@ -246,7 +403,7 @@
 
   function healthCell(r) {
     const parts = [];
-    if (r.cpu != null) parts.push(`${r.cpu}%`);
+    if (r.cpu != null) parts.push(`معالج ${r.cpu}%`);
     if (r.mem_free_kb != null && r.mem_total_kb > 0) {
       const usedPct = 100 - Math.round((r.mem_free_kb * 100) / r.mem_total_kb);
       parts.push(`ذاكرة ${usedPct}%`);
@@ -384,6 +541,7 @@
 
   // ---- router backups: list, pick two, compare --------------------------------------
   const REASON = { first: 'أول نسخة', config_change: 'تغيّر في الإعدادات', scheduled: 'نسخة مجدولة', manual: 'يدوية' };
+  const SOURCE = { app: 'من التطبيق', external: 'تعديل من خارج التطبيق (Winbox أو غيره)' };
   const CATEGORY = {
     users: 'المستخدمون', passwords: 'كلمات المرور', interfaces: 'الواجهات', firewall: 'Firewall', ip_pools: 'IP Pools',
     hotspot: 'Hotspot', pppoe: 'PPPoE', routes: 'Routes', network: 'الشبكة', wireless: 'اللاسلكي',
@@ -415,6 +573,7 @@
       const data = await api('GET', `/routers/${r.id}/backups`);
       bk.router = r;
       bk.list = data.backups;
+      $('#backupChecked').textContent = data.checked_at ? `آخر مرة عرض فيها الراوتر نسخة: ${when(data.checked_at)}` : 'لم يرفع الراوتر أي نسخة بعد';
       bk.cats = new Set();
       const rscs = bk.list.filter((x) => x.kind === 'rsc');
       bk.to = rscs[0]?.id ?? null;
@@ -444,7 +603,10 @@
         el('td', {}, isRsc ? radio('bkto', b.id, b.id === bk.to, (id) => { bk.to = id; }) : ''),
         el('td', { text: when(b.created_at) }),
         el('td', { text: isRsc ? 'RSC' : 'Backup' }),
-        el('td', {}, el('div', { text: REASON[b.reason] ?? b.reason }), b.note ? el('div', { class: 'muted', text: b.note }) : ''),
+        el('td', {},
+          el('div', { text: REASON[b.reason] ?? b.reason }),
+          SOURCE[b.source] ? el('div', { class: b.source === 'external' ? 'bad' : 'ok', text: SOURCE[b.source] }) : '',
+          b.note ? el('div', { class: 'muted', text: b.note }) : ''),
         el('td', { text: changeText(b.summary) }),
         el('td', { text: kb(b.size) }),
         el('td', {}, el('a', { href: `/owner/api/routers/${bk.router.id}/backups/${b.id}`, text: 'تنزيل' })),

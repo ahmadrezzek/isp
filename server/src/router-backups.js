@@ -14,6 +14,11 @@
  *                                                               -> stored ("scheduled")
  *   - anything else                                             -> not stored, answered 200 { stored: false }
  * trigger=manual stores whenever the export differs from the last one.
+ * The binary backup (kind=backup) is offered once a day and is kept once a day (a copy is stored when the last one
+ * is at least ROUTER_BACKUP_EVERY_HOURS minus one hour old).
+ *
+ * Every copy gets a note: the note= the caller sent, or else what the client changed in the app since the previous
+ * copy (client-actions.js). A configuration change with no note was not made in the app: the list says 'external'.
  *
  * Reading (client app with its device token, or the owner panel):
  *   GET .../backups                         list, newest first, with a summary of what changed
@@ -63,7 +68,7 @@ const cleanNote = (v) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim()
 /** A name for a downloaded file that is safe on every system: letters, digits, dot, dash, underscore. */
 const safeName = (s) => String(s).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'router';
 
-export function createRouterBackups(db, cfg) {
+export function createRouterBackups(db, cfg, { clientActions } = {}) {
   const busy = new Set();
   const dirOf = (routerId) => join(cfg.routerBackupDir, String(routerId));
   const fileOf = (row) => join(dirOf(row.router_id), `${row.id}.enc`);
@@ -111,10 +116,21 @@ export function createRouterBackups(db, cfg) {
 
   // ---- what the list and the API show -----------------------------------------------
 
+  /**
+   * Where the change came from, for people: 'app' (the client did it in the app, and the note says what),
+   * 'external' (the configuration changed and the app reported nothing: Winbox, SSH or a script),
+   * 'schedule', 'first' or 'manual'.
+   */
+  const sourceOf = (r) => {
+    if (r.reason === 'first' || r.reason === 'scheduled' || r.reason === 'manual') return r.reason === 'scheduled' ? 'schedule' : r.reason;
+    return r.note ? 'app' : 'external';
+  };
+
   const publicRow = (r) => ({
     id: r.id,
     kind: r.kind,
     reason: r.reason,
+    source: sourceOf(r),
     note: r.note,
     size: r.size,
     created_at: r.created_at,
@@ -133,7 +149,17 @@ export function createRouterBackups(db, cfg) {
 
   // ---- receiving an export from a router --------------------------------------------
 
-  const subscribersOnlyWait = (last) => (Date.now() - Date.parse(last.created_at)) / 3_600_000 < cfg.routerBackupEveryHours;
+  // How long a stored copy blocks the next scheduled one. The binary backup is offered once a day, and the clock of
+  // the router and the upload time drift by seconds, so a copy that is a few minutes short of a full day still counts.
+  const subscribersOnlyWait = (last) => {
+    const hours = last.kind === 'backup' ? Math.max(0, cfg.routerBackupEveryHours - 1) : cfg.routerBackupEveryHours;
+    return (Date.now() - Date.parse(last.created_at)) / 3_600_000 < hours;
+  };
+
+  const markChecked = (router) => db.prepare('UPDATE routers SET backup_checked_at = ? WHERE id = ?').run(nowIso(), router.id);
+
+  /** A note given by the caller wins; otherwise what the client changed in the app since the previous copy. */
+  const noteFor = (router, last, given) => given || (last && clientActions ? clientActions.noteSince(router.account_id, last.created_at) : '');
 
   async function ingest(router, req, res, query) {
     const kind = query.get('kind') || 'rsc';
@@ -155,16 +181,18 @@ export function createRouterBackups(db, cfg) {
       const last = lastOf(router.id, kind);
 
       if (kind === 'backup') {
+        markChecked(router);
         const fullHash = createHash('sha256').update(body).digest('hex');
         if (last && last.full_hash === fullHash) return send(res, 200, { stored: false, id: last.id, why: 'unchanged' });
         if (trigger === 'auto' && last && subscribersOnlyWait(last)) return send(res, 200, { stored: false, id: last.id, why: 'waiting' });
-        const row = await store(router, { kind, reason: last ? (trigger === 'manual' ? 'manual' : 'scheduled') : 'first', note, summary: null, fullHash, plain: body });
+        const row = await store(router, { kind, reason: last ? (trigger === 'manual' ? 'manual' : 'scheduled') : 'first', note: noteFor(router, last, note), summary: null, fullHash, plain: body });
         return send(res, 201, { stored: true, id: row.id, reason: row.reason });
       }
 
       const text = body.toString('utf8');
       if (!looksLikeRsc(text)) throw new BackupError('this does not look like a RouterOS export (.rsc)');
       const fp = fingerprints(parseRsc(text));
+      markChecked(router);
 
       let reason;
       if (!last) reason = 'first';
@@ -176,7 +204,7 @@ export function createRouterBackups(db, cfg) {
 
       let summary = null;
       if (last) summary = lightSummary(diffRsc((await readPlain(last)).toString('utf8'), text));
-      const row = await store(router, { kind, reason, note, summary, fullHash: fp.full, configHash: fp.config, plain: body });
+      const row = await store(router, { kind, reason, note: noteFor(router, last, note), summary, fullHash: fp.full, configHash: fp.config, plain: body });
       return send(res, 201, { stored: true, id: row.id, reason });
     } finally {
       busy.delete(router.id);
@@ -193,7 +221,8 @@ export function createRouterBackups(db, cfg) {
 
   function list(res, router) {
     const rows = db.prepare('SELECT * FROM router_backups WHERE router_id = ? ORDER BY id DESC LIMIT 500').all(router.id);
-    send(res, 200, { router_id: router.id, categories: CATEGORIES, keep: cfg.routerBackupKeep, backups: rows.map(publicRow) });
+    const checked = db.prepare('SELECT backup_checked_at FROM routers WHERE id = ?').get(router.id)?.backup_checked_at ?? null;
+    send(res, 200, { router_id: router.id, categories: CATEGORIES, keep: cfg.routerBackupKeep, keep_binary: cfg.routerBackupKeepBinary, checked_at: checked, backups: rows.map(publicRow) });
   }
 
   async function compare(res, router, query) {

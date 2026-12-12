@@ -89,8 +89,11 @@ export function loadConfig(env = process.env, overrides = {}) {
     routerBackupKeep: num(env.ROUTER_BACKUP_KEEP, 120),
     // Binary backups are large (up to BIN_BACKUP_MAX_MB each), so fewer of them are kept.
     routerBackupKeepBinary: num(env.ROUTER_BACKUP_KEEP_BINARY, 10),
-    // A copy is also stored at least this often, even when only subscribers changed.
-    routerBackupEveryHours: num(env.ROUTER_BACKUP_EVERY_HOURS, 4),
+    // A copy is also stored at least this often, even when only subscribers changed. The routers offer a
+    // binary backup once a day, so one copy a day is the default.
+    routerBackupEveryHours: num(env.ROUTER_BACKUP_EVERY_HOURS, 24),
+    // What the app reports about the client's actions, kept per account. Older ones are deleted.
+    clientActionsKeep: Math.max(100, num(env.CLIENT_ACTIONS_KEEP, 5000)),
     // Per-IP rate limits (attempts per minute).
     loginPerMinute: num(env.LOGIN_PER_MINUTE, 10),
     ...overrides,

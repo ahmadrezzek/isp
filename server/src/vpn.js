@@ -110,6 +110,28 @@ export function createVpnAccess(db, cfg, wg, log = console) {
   }
   const idle = async () => { while (pending.size) await Promise.all([...pending]); };
 
+  /**
+   * Takes every phone of an account off the hub for good, because the account is being deleted: the firewall rules
+   * first, then the peer, then the row. A phone that could not be removed stays in the table (and the account stays
+   * disabled), so the next sweep keeps trying.
+   */
+  async function purgeNow(accountId) {
+    const peers = db.prepare('SELECT * FROM vpn_peers WHERE account_id = ?').all(accountId);
+    let failures = 0;
+    for (const p of peers) {
+      try {
+        if (cfg.wgFirewall) await wg.setAccess({ from: p.tunnel_ip, to: [] });
+        await wg.removePeer({ publicKey: p.public_key });
+        db.prepare('DELETE FROM vpn_peers WHERE id = ?').run(p.id);
+      } catch (e) {
+        failures++;
+        log.error?.(`vpn: could not remove phone ${p.tunnel_ip} of account ${accountId} from the hub: ${e.message}`);
+      }
+    }
+    return { phones: peers.length, failures };
+  }
+  const purge = (accountId) => queued(accountId, () => purgeNow(accountId));
+
   /** Registers a phone's public key, or returns the address it already has. */
   async function register(account, publicKey) {
     const existing = db.prepare('SELECT * FROM vpn_peers WHERE public_key = ?').get(publicKey);
@@ -176,5 +198,5 @@ export function createVpnAccess(db, cfg, wg, log = console) {
   }
   function stop() { if (timer) clearInterval(timer); timer = null; }
 
-  return { entitled, allocate, register, sync, syncSoon, sweep, reconcile, start, stop, idle };
+  return { entitled, allocate, register, purge, sync, syncSoon, sweep, reconcile, start, stop, idle };
 }

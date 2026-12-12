@@ -103,12 +103,31 @@ describe('script generation', () => {
     assert.equal(lines.length, 3);
   });
 
-  test('the two schedulers are created under their own names and intervals', () => {
+  test('the three schedulers are created under their own names and intervals', () => {
     const s = buildEnrollScript(ARGS);
     assert.match(s, /^add name="aramtek-heartbeat" interval=1m on-event=\$ev$/m);
     assert.match(s, /^add name="aramtek-backup" interval=30m on-event=\$evb$/m);
+    assert.match(s, /^add name="aramtek-backup-bin" interval=1d on-event=\$evbb$/m);
     // each one is built from its own expression, so the greedy-match trap cannot mix them
-    assert.equal((s.match(/\. \$rtoken \. /g) ?? []).length, 2);
+    assert.equal((s.match(/\. \$rtoken \. /g) ?? []).length, 3);
+  });
+
+  test('the daily binary backup saves unencrypted, then uploads the .backup file with the router token', () => {
+    const s = buildEnrollScript(ARGS);
+    // The expression spans several lines: from ":local evbb" to the scheduler that uses it.
+    const block = s.slice(s.indexOf(':local evbb '), s.indexOf('add name="aramtek-backup-bin"'));
+    assert.ok(block.length > 50, 'the expression that builds the scheduler script is there');
+    assert.ok(block.includes('/system backup save name=\\"aramtek-auto\\" dont-encrypt=yes'));
+    assert.ok(block.includes('backups?kind=backup&trigger=auto'));
+    assert.ok(block.includes('src-path=\\"aramtek-auto.backup\\"'));
+    assert.equal((block.match(/\. \$rtoken \. /g) ?? []).length, 1, 'the token is spliced in once, as its own literal');
+    assert.ok(!block.includes('.rsc') && !block.includes('/export'), 'nothing of the text export in the binary one');
+  });
+
+  test('a re-run removes the old binary backup scheduler too', () => {
+    const s = buildEnrollScript(ARGS);
+    const cleanup = s.indexOf(':if ([:len [find name="aramtek-backup-bin"]] > 0) do={remove [find name="aramtek-backup-bin"]}');
+    assert.ok(cleanup > 0 && cleanup < s.indexOf('# --- fresh setup'));
   });
 
   test('a re-run removes the old backup scheduler too, before building anything', () => {

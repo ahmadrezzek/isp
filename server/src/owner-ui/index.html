@@ -46,6 +46,10 @@
   .table-wrap { overflow-x: auto; }
   .lic { border-top: 1px dashed var(--line); padding-top: 8px; margin-top: 8px; }
   .hidden { display: none !important; }
+  .danger { border-color: var(--bad); }
+  pre.line { margin: 6px 0; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
+  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 6px 0; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   #msg { min-height: 1.6em; }
   .login { max-width: 380px; margin: 40px auto; }
   form.stack { display: grid; gap: 8px; }
@@ -83,6 +87,24 @@
     </nav>
     <div id="msg" role="status"></div>
 
+    <div id="backupPanel" class="card hidden">
+      <div class="row noprint" style="justify-content:space-between">
+        <div><h2 id="backupTitle"></h2><div id="backupChecked" class="muted"></div></div>
+        <button class="ghost" id="backupClose" type="button">إغلاق</button>
+      </div>
+      <div class="table-wrap noprint">
+        <table>
+          <thead><tr><th>من</th><th>إلى</th><th>التاريخ</th><th>النوع</th><th>السبب</th><th>ما تغيّر</th><th>الحجم</th><th></th></tr></thead>
+          <tbody id="backupRows"></tbody>
+        </table>
+      </div>
+      <div class="row noprint" style="margin-top:8px">
+        <button id="compareBtn" type="button">قارن النسختين المحددتين</button>
+        <span class="muted">يمكن مقارنة أي نسختين، وليس الأخيرتين فقط. كلمات المرور تظهر مخفية (***) في المقارنة.</span>
+      </div>
+      <div id="diffBox"></div>
+    </div>
+
     <section id="tab-accounts">
       <div class="card">
         <h2>حساب جديد</h2>
@@ -104,29 +126,16 @@
       <div id="accounts"></div>
     </section>
 
+    <section id="tab-account" class="hidden">
+      <div id="accountFile"></div>
+    </section>
+
     <section id="tab-routers" class="hidden">
       <div class="card table-wrap">
         <table>
           <thead><tr><th>الحالة</th><th>السيريال</th><th>الشبكة</th><th>النفق</th><th>آخر اتصال (UTC)</th><th>زمن الاستجابة</th><th>الحالة الصحية</th><th></th></tr></thead>
           <tbody id="routerRows"></tbody>
         </table>
-      </div>
-      <div id="backupPanel" class="card hidden">
-        <div class="row noprint" style="justify-content:space-between">
-          <h2 id="backupTitle"></h2>
-          <button class="ghost" id="backupClose" type="button">إغلاق</button>
-        </div>
-        <div class="table-wrap noprint">
-          <table>
-            <thead><tr><th>من</th><th>إلى</th><th>التاريخ</th><th>النوع</th><th>السبب</th><th>ما تغيّر</th><th>الحجم</th><th></th></tr></thead>
-            <tbody id="backupRows"></tbody>
-          </table>
-        </div>
-        <div class="row noprint" style="margin-top:8px">
-          <button id="compareBtn" type="button">قارن النسختين المحددتين</button>
-          <span class="muted">يمكن مقارنة أي نسختين، وليس الأخيرتين فقط. كلمات المرور تظهر مخفية (***) في المقارنة.</span>
-        </div>
-        <div id="diffBox"></div>
       </div>
     </section>
 

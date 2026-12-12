@@ -14,6 +14,8 @@
  * often, but the SERVER decides whether a copy is worth keeping (see router-backups.js): it stores the copy only
  * when the configuration changed, or when the last copy is older than a few hours. Subscribers added to the
  * hotspot or to PPP alone do not count as a change. The export file stays on the router as well.
+ *
+ * A third scheduler, "aramtek-backup-bin", saves a binary backup once a day and uploads it the same way.
  */
 
 /** Escape text for use inside a RouterOS double-quoted string literal. */
@@ -71,8 +73,24 @@ function backupSource(baseUrl, routerId) {
   ].join('\n');
 }
 
+/**
+ * The binary backup (.backup), offered once a day. It restores the whole router, passwords and certificates
+ * included, which an export cannot. The file keeps one name, so the router holds one copy at a time.
+ * dont-encrypt=yes: the server stores it encrypted, and an encrypted file would need a password that
+ * nobody keeps.
+ */
+function backupBinarySource(baseUrl, routerId) {
+  return [
+    '/system backup save name="aramtek-auto" dont-encrypt=yes',
+    ':delay 5s',
+    `/tool fetch url="${baseUrl}/routers/${routerId}/backups?kind=backup&trigger=auto" http-method=put upload=yes src-path="aramtek-auto.backup" http-header-field=("Authorization: Bearer " . "$RTOKEN" . ",Content-Type: application/octet-stream") output=none check-certificate=yes`,
+  ].join('\n');
+}
+
 /** How often the router offers its export. The server keeps a copy only when it is worth keeping. */
 const BACKUP_POLL = '30m';
+/** The binary backup is offered once a day. */
+const BACKUP_BINARY_POLL = '1d';
 
 /**
  * Turn scheduler source with one $RTOKEN placeholder into a RouterOS expression that builds the stored
@@ -102,6 +120,7 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
   // Each scheduler source is split around $RTOKEN, then escaped once for the string literal that builds it.
   const evExpr = spliceToken(heartbeatSource(base, rid));
   const evbExpr = spliceToken(backupSource(base, rid));
+  const evbBinExpr = spliceToken(backupBinarySource(base, rid));
 
   return [
     '# ARAM-TEK enrollment for this router. Paste the whole block into a terminal on the router.',
@@ -114,6 +133,7 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
     '/system scheduler',
     ':if ([:len [find name="aramtek-heartbeat"]] > 0) do={remove [find name="aramtek-heartbeat"]}',
     ':if ([:len [find name="aramtek-backup"]] > 0) do={remove [find name="aramtek-backup"]}',
+    ':if ([:len [find name="aramtek-backup-bin"]] > 0) do={remove [find name="aramtek-backup-bin"]}',
     '/ip address',
     ':if ([:len [find interface="wg-isp"]] > 0) do={remove [find interface="wg-isp"]}',
     '/interface wireguard peers',
@@ -136,7 +156,9 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
     'add name="aramtek-heartbeat" interval=1m on-event=$ev',
     `:local evb ${evbExpr}`,
     `add name="aramtek-backup" interval=${BACKUP_POLL} on-event=$evb`,
-    `:put "ARAM-TEK: enrolled fresh. Heartbeat runs every minute; the configuration is backed up to the server when it changes (checked every ${BACKUP_POLL})."`,
+    `:local evbb ${evbBinExpr}`,
+    `add name="aramtek-backup-bin" interval=${BACKUP_BINARY_POLL} on-event=$evbb`,
+    `:put "ARAM-TEK: enrolled fresh. Heartbeat runs every minute; the configuration is backed up to the server when it changes (checked every ${BACKUP_POLL}) and a full binary backup is sent once a day."`,
     '',
   ].join('\n');
 }

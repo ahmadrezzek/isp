@@ -7,6 +7,8 @@
  * POST /auth/login                      – return a device token
  * DELETE /auth/device                   – revoke the calling device token
  * GET  /account                         – account + its licences
+ * POST /account/actions                 – the app reports what the client did (batch, idempotent) [device token]
+ * GET  /account/actions                 – those actions back, newest first, paged with ?before= [device token]
  * GET  /licence/public-key              – Ed25519 public key that verifies licence tokens
  * GET  /licence/tokens                  – one signed token per active licence [device token]
  * GET  /routers                         – list routers owned by this account
@@ -36,6 +38,7 @@ import { createWebRoutes } from './web.js';
 import { createVpnAccess } from './vpn.js';
 import { createReleases } from './releases.js';
 import { createRouterBackups } from './router-backups.js';
+import { createClientActions, ActionError } from './client-actions.js';
 import { buildEnrollScript } from './routeros-script.js';
 
 // ---- tiny helpers -------------------------------------------------------------------
@@ -125,9 +128,10 @@ export function createApp(db, cfg, wgAdapter) {
   // Rate limiters are per app instance, so each server (and each test server) keeps its own counts.
   const loginLimiter = new Limiter(cfg.loginPerMinute, 60_000);
   const releases = createReleases(db, cfg);
-  const routerBackups = createRouterBackups(db, cfg);
+  const clientActions = createClientActions(db, cfg);
+  const routerBackups = createRouterBackups(db, cfg, { clientActions });
   const vpnAccess = createVpnAccess(db, cfg, wgAdapter);
-  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess });
+  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions });
   const webRoutes = createWebRoutes(db, cfg, ownerRoutes, releases);
 
   // Constant-time check of the owner's admin key.
@@ -333,6 +337,23 @@ export function createApp(db, cfg, wgAdapter) {
           'SELECT at, actor, action, detail FROM audit WHERE account_id = ? ORDER BY id DESC LIMIT 200',
         ).all(req.account.id);
         return ok(res, rows);
+      }
+
+      // ---- what the client did in the app: the app sends it, and gets it back after a reinstall ----
+      // (/account/activity above is a different thing: the audit trail the server itself writes.)
+      if (parts[0] === 'account' && parts[1] === 'actions' && parts.length === 2 && (method === 'POST' || method === 'GET')) {
+        if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
+        try {
+          if (method === 'GET') {
+            const q = new URL(req.url, 'http://x').searchParams;
+            return ok(res, clientActions.list(req.account.id, { limit: q.get('limit'), before: q.get('before') }));
+          }
+          const body = await readBody(req, 131072);
+          return ok(res, clientActions.record(req.account.id, req.device.name, body.events));
+        } catch (e) {
+          if (e instanceof ActionError) return err(res, e.status, e.message);
+          throw e;
+        }
       }
 
       // ---- licence: public key for the app -----------------------------------------
