@@ -1480,6 +1480,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         events.value = emptyList()
     }
 
+    // ---- devices opened for a while through the tunnel -----------------------------
+
+    val tempOpenings = MutableStateFlow<List<com.ispmanager.app.data.TempOpening>>(emptyList())
+
+    fun loadTempOpenings() {
+        val a = api() ?: return
+        viewModelScope.launch {
+            try { tempOpenings.value = a.listTempOpenings() } catch (e: Exception) { /* the list stays as it was */ }
+        }
+    }
+
+    /**
+     * Opens a device inside the network to this phone's tunnel for a while, then gives the address to open in the browser.
+     * Only meaningful outside the network, where the router is reached at its tunnel address.
+     */
+    fun openDevice(ip: String, port: Int, minutes: Int, onOpened: (String) -> Unit) {
+        val host = activeConn()?.tunnelHost
+        if (host.isNullOrBlank()) {
+            message.value = tr("The router's tunnel address is not known yet. Connect from outside the network once.")
+            return
+        }
+        var url: String? = null
+        exec(tr("Opened for %s minutes", minutes), { url?.let(onOpened) }) { a ->
+            val o = a.openDeviceTemporarily(ip, port, minutes)
+            logAct(tr("Opened %s for %s minutes", ip, minutes), "device.open", true)
+            tempOpenings.value = a.listTempOpenings()
+            url = (if (port == 443) "https" else "http") + "://" + host + ":" + o.listenPort + "/"
+        }
+    }
+
+    fun closeOpening(token: String) = exec(tr("Closed")) { a ->
+        val ip = tempOpenings.value.firstOrNull { it.token == token }?.deviceIp.orEmpty()
+        a.closeTempOpening(token)
+        logAct(tr("Closed the opening of %s", ip), "device.close", true)
+        tempOpenings.value = a.listTempOpenings()
+    }
+
     // ---- router connections ------------------------------------------------
 
     fun testConnection(draft: RouterConn, onResult: (ok: Boolean, text: String, fingerprint: String?) -> Unit) {

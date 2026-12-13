@@ -73,6 +73,8 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
     val s = subs.firstOrNull { it.id == id }
 
     var confirmDelete by remember { mutableStateOf(false) }
+    var openDishDialog by remember { mutableStateOf(false) }
+    val needsTunnel = rememberNeedsTunnel(vm)
     var extendDialog by remember { mutableStateOf(false) }
     var receiptFor by remember { mutableStateOf<List<Pair<Int, Int>>?>(null) }
     var qualityTick by remember { mutableStateOf(0) }
@@ -236,9 +238,25 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                         }
                     }
                     IconAction(Icons.Filled.OpenInBrowser, "Open dish", Modifier.weight(1f), enabled = s.info.dishIp.isNotBlank()) {
-                        openWeb(context, s.info.dishIp) { vm.message.value = tr("Cannot open the page.") }
+                        // Outside the network the dish is only reachable through the tunnel, and only for a while.
+                        if (needsTunnel) openDishDialog = true
+                        else openWeb(context, s.info.dishIp) { vm.message.value = tr("Cannot open the page.") }
                     }
                 }
+            }
+
+            OpeningsCard(vm, s.info.dishIp)
+            if (openDishDialog) {
+                OpenDeviceDialog(
+                    s.info.dishIp,
+                    onOpen = { port, minutes ->
+                        openDishDialog = false
+                        vm.openDevice(s.info.dishIp, port, minutes) { url ->
+                            openWeb(context, url) { vm.message.value = tr("Cannot open the page.") }
+                        }
+                    },
+                    onDismiss = { openDishDialog = false }
+                )
             }
 
             DishFromSectorCard(vm, s, sectors)

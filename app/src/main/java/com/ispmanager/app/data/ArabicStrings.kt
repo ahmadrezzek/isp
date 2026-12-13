@@ -1260,6 +1260,23 @@ object ArabicStrings {
         "Connected, but the certificate does not match the one the router reports. Run the setup again on a network you trust." to "متصل لكن الشهادة لا تطابق ما يذكره الراوتر. أعد الإعداد على شبكة تثق بها.",
         "The router has no secure web service (www-ssl)." to "لا توجد في الراوتر خدمة ويب آمنة (www-ssl).",
         "Router setup wizard" to "معالج إعداد الراوتر",
-        "Type the admin login once: the app creates its own user, the secure access and the link to your account" to "اكتب دخول المدير مرة واحدة: ينشئ التطبيق مستخدمه الخاص والوصول الآمن والربط بحسابك"
+        "Type the admin login once: the app creates its own user, the secure access and the link to your account" to "اكتب دخول المدير مرة واحدة: ينشئ التطبيق مستخدمه الخاص والوصول الآمن والربط بحسابك",
+        "Open the device from outside" to "فتح الجهاز من الخارج",
+        "The router will let this phone reach %s through the secure tunnel. It closes by itself when the time ends, even if you close the app." to "سيسمح الراوتر لهذا الهاتف بالوصول إلى %s عبر النفق الآمن. ويُغلق من تلقاء نفسه عند انتهاء الوقت حتى لو أغلقت التطبيق.",
+        "Secure web (443)" to "ويب آمن (443)",
+        "Web (80)" to "ويب (80)",
+        "Open" to "فتح",
+        "Open from outside" to "مفتوح من الخارج",
+        "Open in browser" to "فتح في المتصفح",
+        "Close now" to "إغلاق الآن",
+        "It closes by itself when the time set on the router ends." to "يُغلق من تلقاء نفسه عند انتهاء الوقت المضبوط على الراوتر.",
+        "The router's tunnel address is not known yet. Connect from outside the network once." to "عنوان النفق للراوتر غير معروف بعد. اتصل مرة واحدة من خارج الشبكة.",
+        "Opened for %s minutes" to "فُتح لمدة %s دقيقة",
+        "Opened %s for %s minutes" to "فتح %s لمدة %s دقيقة",
+        "Closed" to "أُغلق",
+        "Closed the opening of %s" to "إغلاق فتح %s",
+        "The device address is not a valid IP address." to "عنوان الجهاز ليس عنوان IP صحيحاً.",
+        "No free port was found. Close an open device first." to "لم يُعثر على منفذ حر. أغلق جهازاً مفتوحاً أولاً.",
+        "The router did not open the device. Try again." to "لم يفتح الراوتر الجهاز. حاول مجدداً."
     )
 }

@@ -711,21 +711,80 @@ class RouterApi(
         )
     }
 
-    /** Saves a script on the router, runs it once, and removes it again. Throws what the router answers if the run fails. */
-    suspend fun runTemporaryScript(name: String, source: String) {
+    /**
+     * Saves a script on the router, runs it once, and removes it again. Throws what the router answers if the run fails.
+     * [policy] is what the script may do; the setup wizard (admin login) needs everything, the app's own user does not.
+     */
+    suspend fun runTemporaryScript(
+        name: String, source: String,
+        policy: String = "ftp,reboot,read,write,policy,test,password,sniff,sensitive,romon"
+    ) {
         findId("/system/script", name)?.let { call("DELETE", "/system/script/$it") }
         val created = JSONObject(
-            call(
-                "PUT", "/system/script",
-                JSONObject().put("name", name).put("source", source)
-                    .put("policy", "ftp,reboot,read,write,policy,test,password,sniff,sensitive,romon")
-            )
+            call("PUT", "/system/script", JSONObject().put("name", name).put("source", source).put("policy", policy))
         )
         val id = created.optString(".id")
         try {
             call("POST", "/system/script/run", JSONObject().put("number", id.ifBlank { name }))
         } finally {
             try { call("DELETE", "/system/script/${id.ifBlank { findId("/system/script", name).orEmpty() }}") } catch (e: Exception) { /* leave it */ }
+        }
+    }
+
+    // ---- temporary opening of a device inside the network ------------------------------------
+
+    /** Installs (or refreshes) the cleanup that runs every minute and closes the openings whose time has passed. */
+    private suspend fun ensureTempSweeper() {
+        val policy = "read,write,policy,test"
+        val sid = findId("/system/script", TempOpen.SWEEP)
+        val sb = JSONObject().put("name", TempOpen.SWEEP).put("source", TempOpen.sweepSource()).put("policy", policy)
+        if (sid == null) call("PUT", "/system/script", sb) else call("PATCH", "/system/script/$sid", sb)
+        if (findId("/system/scheduler", TempOpen.SWEEP) == null) {
+            call(
+                "PUT", "/system/scheduler",
+                JSONObject().put("name", TempOpen.SWEEP).put("on-event", TempOpen.SWEEP)
+                    .put("interval", "1m").put("policy", policy).put("start-time", "00:00:00")
+            )
+        }
+    }
+
+    /** The openings that are on the router now (all phones of this account share them). */
+    suspend fun listTempOpenings(): List<TempOpening> =
+        objects(call("GET", "/ip/firewall/nat?chain=dstnat&.proplist=.id,comment,dst-port,to-addresses,to-ports")).mapNotNull { o ->
+            val c = o.optString("comment")
+            if (!c.startsWith(TempOpen.PREFIX)) null
+            else TempOpening(
+                token = c.removePrefix(TempOpen.PREFIX).substringBefore(' '),
+                listenPort = o.optString("dst-port").toIntOrNull() ?: 0,
+                deviceIp = o.optString("to-addresses"),
+                devicePort = o.optString("to-ports").toIntOrNull() ?: 0
+            )
+        }
+
+    /**
+     * Opens [deviceIp]:[devicePort] to the tunnel for [minutes] minutes. The router closes it by itself when the time ends.
+     * Only the rules for this one device and port are added.
+     */
+    suspend fun openDeviceTemporarily(deviceIp: String, devicePort: Int, minutes: Int): TempOpening {
+        if (!TempOpen.isIp(deviceIp)) throw RouterException(tr("The device address is not a valid IP address."))
+        ensureTempSweeper()
+        val port = TempOpen.pickPort(listTempOpenings().map { it.listenPort }.toSet())
+            ?: throw RouterException(tr("No free port was found. Close an open device first."))
+        val token = TempOpen.newToken()
+        runTemporaryScript(
+            TempOpen.scriptName(token), TempOpen.openSource(token, deviceIp, devicePort, port, minutes),
+            policy = "read,write,policy,test"
+        )
+        return listTempOpenings().firstOrNull { it.token == token }
+            ?: throw RouterException(tr("The router did not open the device. Try again."))
+    }
+
+    /** Closes one opening now: removes its three rules. */
+    suspend fun closeTempOpening(token: String) {
+        for (path in listOf("/ip/firewall/nat", "/ip/firewall/filter")) {
+            objects(call("GET", "$path?.proplist=.id,comment"))
+                .filter { it.optString("comment").startsWith(TempOpen.PREFIX + token) }
+                .forEach { call("DELETE", "$path/" + it.optString(".id")) }
         }
     }
 
