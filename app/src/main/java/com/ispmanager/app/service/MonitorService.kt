@@ -85,14 +85,18 @@ class MonitorService : Service() {
         var lastSectorRead = 0L
 
         while (scope.isActive) {
+            val outside = try { com.ispmanager.app.data.AppPrefs(this).outsideNetwork } catch (e: Exception) { false }
             val conn = try {
                 val store = ConnectionStore(this)
-                store.loadAll().firstOrNull { it.id == store.loadActiveId() }
+                store.loadAll().firstOrNull { it.id == store.loadActiveId() }?.forMode(outside)
             } catch (e: Exception) {
                 null // the encrypted store can fail to open on some phones; try again next round
             }
             if (conn == null) {
                 updateOngoing(tr("No router configured"))
+            } else if (outside && !com.ispmanager.app.data.PhoneVpn.isUp(this)) {
+                // Outside the network the router answers only through the tunnel. Do not report it as down while the tunnel is off.
+                updateOngoing(tr("Waiting for the secure tunnel"))
             } else {
                 if (conn.id != prevConnId) {
                     prev = null

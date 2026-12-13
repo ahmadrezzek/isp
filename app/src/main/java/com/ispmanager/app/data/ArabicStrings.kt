@@ -1195,6 +1195,27 @@ object ArabicStrings {
         "Send the cards to the router" to "إرسال الكروت إلى الراوتر",
         "There is no card draft. Go back and enter the details." to "لا توجد مسودة كروت. ارجع وأدخل التفاصيل.",
         "A code is already used on the router. Go back and make the preview again." to "أحد الأكواد مستخدم على الراوتر. ارجع وأنشئ المعاينة من جديد.",
-        "Your actions are also saved on your account on the server, so this log comes back after you reinstall the app." to "تُحفظ إجراءاتك أيضاً في حسابك على الخادم، فيعود هذا السجل بعد إعادة تثبيت التطبيق."
+        "Your actions are also saved on your account on the server, so this log comes back after you reinstall the app." to "تُحفظ إجراءاتك أيضاً في حسابك على الخادم، فيعود هذا السجل بعد إعادة تثبيت التطبيق.",
+        "Where are you now?" to "أين أنت الآن؟",
+        "Choose how the app reaches your router." to "اختر كيف يصل التطبيق إلى الراوتر.",
+        "Inside the network" to "داخل الشبكة",
+        "Outside the network" to "خارج الشبكة",
+        "Connects straight to the router on your local network." to "اتصال مباشر بالراوتر عبر شبكتك المحلية.",
+        "Turns on the secure tunnel by itself, then connects to the router." to "يشغّل النفق الآمن تلقائياً ثم يتصل بالراوتر.",
+        "Continue anyway" to "المتابعة على أي حال",
+        "Ask me every time the app opens" to "اسألني عند كل فتح للتطبيق",
+        "When off, the app repeats your last answer." to "عند إيقافه يكرر التطبيق إجابتك الأخيرة.",
+        "Connecting…" to "جارٍ الاتصال…",
+        "Add a router first." to "أضف راوتراً أولاً.",
+        "Starting the secure tunnel…" to "جارٍ تشغيل النفق الآمن…",
+        "Looking for the router…" to "جارٍ البحث عن الراوتر…",
+        "No linked router was found on your account. Open the app once inside the network to link the router." to "لم يُعثر على راوتر مرتبط بحسابك. افتح التطبيق مرة داخل الشبكة لربط الراوتر.",
+        "Checking the router…" to "جارٍ فحص الراوتر…",
+        "The tunnel is on, but the router did not answer: %s" to "النفق يعمل لكن الراوتر لم يردّ: %s",
+        "Where you are" to "مكانك الآن",
+        "Outside the network: the app reaches the router through the secure tunnel." to "خارج الشبكة: يصل التطبيق إلى الراوتر عبر النفق الآمن.",
+        "Inside the network: the app talks to the router directly." to "داخل الشبكة: يتصل التطبيق بالراوتر مباشرة.",
+        "Change where I am" to "تغيير مكاني",
+        "Waiting for the secure tunnel" to "بانتظار النفق الآمن"
     )
 }

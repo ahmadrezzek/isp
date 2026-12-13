@@ -105,7 +105,7 @@ private fun SettingsHub(onPage: (String) -> Unit, summary: String) {
 }
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit, onAddRouter: () -> Unit, onRouters: () -> Unit, onRemoteAccess: () -> Unit, onServerBackups: () -> Unit) {
+fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit, onAddRouter: () -> Unit, onRouters: () -> Unit, onChooseLocation: () -> Unit, onServerBackups: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { MonitorPrefs(context) }
     val subs by vm.subscribers.collectAsStateWithLifecycle()
@@ -207,9 +207,25 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onActivity: () -> Uni
                 Text("Build " + version, color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp))
             } else when (page) {
                 "router" -> {
+                    SectionCard("Where you are") {
+                        val outsideNow by vm.outside.collectAsStateWithLifecycle()
+                        var askStart by remember { mutableStateOf(vm.askAtStart()) }
+                        Text(
+                            if (outsideNow) "Outside the network: the app reaches the router through the secure tunnel."
+                            else "Inside the network: the app talks to the router directly.",
+                            fontSize = 14.sp
+                        )
+                        OutlinedButton(onClick = onChooseLocation, modifier = Modifier.fillMaxWidth()) { Text("Change where I am") }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Ask me every time the app opens", fontSize = 15.sp)
+                                Text("When off, the app repeats your last answer.", color = Ui.Muted, fontSize = 12.sp)
+                            }
+                            Switch(checked = askStart, onCheckedChange = { askStart = it; vm.setAskAtStart(it) })
+                        }
+                    }
                     MenuItem(Icons.Filled.Router, "Router connection", "Address, port, username and password. Switch between routers", onRouter)
                     MenuItem(Icons.Filled.VpnKey, "Limited router user", "Create a safer user for this app instead of admin", onApiGuide)
-                    MenuItem(Icons.Filled.Router, "Remote access", "Reach your routers from outside the local network", onRemoteAccess)
                     MenuItem(Icons.Filled.Router, "My routers", "Routers on your account and whether they are online", onRouters)
                     MenuItem(Icons.Filled.Router, "Add router by serial", "Register a licensed router and get its setup script", onAddRouter)
             SectionCard("Network details") {

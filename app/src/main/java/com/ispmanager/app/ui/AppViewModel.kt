@@ -180,10 +180,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var portTick = 0
     private var dashTick = 0
 
+    /** True once the person answered "inside or outside the network" (or saved a router) in this run. */
+    val started = MutableStateFlow(false)
+    /** True while the phone reaches the router through the VPN tunnel. */
+    val outside = MutableStateFlow(appPrefs.outsideNetwork)
+
     init {
         I18n.current = appPrefs.language
         events.value = eventLog.all()
+    }
+
+    fun askAtStart(): Boolean = appPrefs.askAtStart
+    fun setAskAtStart(v: Boolean) { appPrefs.askAtStart = v }
+    fun lastOutside(): Boolean = appPrefs.outsideNetwork
+
+    /** Called by the start screen once the way to reach the router is ready. */
+    fun beginSession(outsideNetwork: Boolean) {
+        appPrefs.outsideNetwork = outsideNetwork
+        outside.value = outsideNetwork
+        apiCache = null
+        started.value = true
         if (activeConn() != null) refresh()
+    }
+
+    /** Remembers the router's tunnel address without reloading anything. */
+    fun setTunnelHost(id: String, ip: String) {
+        val list = connections.value.map { if (it.id == id) it.copy(tunnelHost = ip) else it }
+        connections.value = list
+        store.saveAll(list)
+        apiCache = null
     }
 
     // ---- language ------------------------------------------------------------
@@ -630,7 +655,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun activeConn(): RouterConn? = connections.value.firstOrNull { it.id == activeId.value }
 
     private fun api(): RouterApi? {
-        val c = activeConn() ?: return null
+        val c = activeConn()?.forMode(outside.value) ?: return null
         apiCache?.let { if (it.first == c) return it.second }
         return RouterApi(c).also { apiCache = c to it }
     }
@@ -1483,6 +1508,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun saveConnection(c: RouterConn) {
+        // Saving a router by hand also answers the start question: the person is on the network they typed.
+        if (!started.value) started.value = true
         val list = connections.value.toMutableList()
         val index = list.indexOfFirst { it.id == c.id }
         if (index >= 0) list[index] = c else list += c

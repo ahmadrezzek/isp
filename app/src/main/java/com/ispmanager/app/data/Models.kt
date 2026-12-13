@@ -11,8 +11,16 @@ data class RouterConn(
     val username: String,
     val password: String,
     val useHttps: Boolean,
-    val certFingerprint: String?
-)
+    val certFingerprint: String?,
+    /** The router's address inside the VPN tunnel. Used instead of [host] when the phone is outside the network. */
+    val tunnelHost: String? = null
+) {
+    /** The connection to use now: outside the network the router is reached at its tunnel address. */
+    fun forMode(outside: Boolean): RouterConn {
+        val t = tunnelHost
+        return if (outside && !t.isNullOrBlank()) copy(host = t) else this
+    }
+}
 
 data class Profile(
     val id: String,

@@ -133,7 +133,8 @@ private fun DraftForm(
         username = user.trim(),
         password = pass,
         useHttps = https,
-        certFingerprint = if (https) fingerprint else null
+        certFingerprint = if (https) fingerprint else null,
+        tunnelHost = initial.tunnelHost
     )
 
     Column(
