@@ -101,6 +101,10 @@ object ServerApi {
     fun registerVpn(token: String, publicKey: String): JSONObject =
         call("POST", "/account/vpn", JSONObject().put("public_key", publicKey), token = token)
 
+    /** The copies of the router's settings that the server holds (list with source and note, no file contents). */
+    fun routerBackups(token: String, routerId: Int): JSONObject =
+        call("GET", "/routers/$routerId/backups", token = token)
+
     /** Reports what the client did in the app. Events: id, at (ISO time), action (code), label, router. Idempotent by id. */
     fun postActions(token: String, events: JSONArray): JSONObject =
         call("POST", "/account/actions", JSONObject().put("events", events), token = token)

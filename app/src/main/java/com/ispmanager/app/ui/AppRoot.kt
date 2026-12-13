@@ -72,6 +72,7 @@ sealed interface Screen {
     data object Routers : Screen
     data class RouterScript(val id: Int) : Screen
     data object RemoteAccess : Screen
+    data object ServerBackups : Screen
 }
 
 @Composable
@@ -170,7 +171,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 Screen.DishTools -> Screen.List
                 is Screen.Detail -> Screen.List
                 is Screen.RouterScript -> Screen.Routers
-                Screen.RouterSettings, Screen.Activity, Screen.ApiGuide, Screen.AddRouter, Screen.Routers, Screen.RemoteAccess -> Screen.Settings
+                Screen.RouterSettings, Screen.Activity, Screen.ApiGuide, Screen.AddRouter, Screen.Routers, Screen.RemoteAccess, Screen.ServerBackups -> Screen.Settings
                 else -> Screen.Home
             }
         )
@@ -250,7 +251,8 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                     onApiGuide = { go(Screen.ApiGuide) },
                     onAddRouter = { go(Screen.AddRouter) },
                     onRouters = { go(Screen.Routers) },
-                    onRemoteAccess = { go(Screen.RemoteAccess) }
+                    onRemoteAccess = { go(Screen.RemoteAccess) },
+                    onServerBackups = { go(Screen.ServerBackups) }
                 )
                 is Screen.Detail -> DetailScreen(
                     vm, s.id,
@@ -283,6 +285,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 Screen.ApiGuide -> ApiGuideScreen(onBack = { go(Screen.Settings) })
                 Screen.AddRouter -> AddRouterScreen(onDone = { go(Screen.Routers) })
                 Screen.RemoteAccess -> RemoteAccessScreen(onBack = { go(Screen.Settings) })
+                Screen.ServerBackups -> ServerBackupsScreen(onBack = { go(Screen.Settings) })
                 Screen.Routers -> RoutersScreen(
                     onBack = { go(Screen.Settings) },
                     onAdd = { go(Screen.AddRouter) },

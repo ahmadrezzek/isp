@@ -105,7 +105,7 @@ private fun SettingsHub(onPage: (String) -> Unit, summary: String) {
 }
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit, onAddRouter: () -> Unit, onRouters: () -> Unit, onRemoteAccess: () -> Unit) {
+fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit, onAddRouter: () -> Unit, onRouters: () -> Unit, onRemoteAccess: () -> Unit, onServerBackups: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { MonitorPrefs(context) }
     val subs by vm.subscribers.collectAsStateWithLifecycle()
@@ -326,6 +326,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onActivity: () -> Uni
 
                 }
                 "backup" -> {
+            MenuItem(Icons.Filled.Backup, "Backups on the server", "Daily and on every change, with what was done before each copy", onServerBackups)
             SectionCard("Router backup") {
                 Button(onClick = { vm.createBackup() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
                     Text("Create backup on the router")
