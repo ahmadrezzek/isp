@@ -52,7 +52,8 @@ object RouterSetup {
     const val APP_USER = "ispapp"
     const val GROUP = "isp-app"
     const val CERT = "aramtek-rest"
-    const val REST_PORT = 8443
+    /** The secure web service port the wizard sets up: the standard one. */
+    const val REST_PORT = 443
     /** Must match the hub's WireGuard network (the same value the enrollment script uses). */
     const val TUNNEL_NET = "10.99.0.0/16"
     const val TUNNEL_IF = "wg-isp"
@@ -93,7 +94,7 @@ object RouterSetup {
     private suspend fun connect(input: SetupInput): RouterApi {
         var plain: RouterConn? = null
         var lastError = ""
-        val tries = listOf(true to REST_PORT, true to 443, false to 80)
+        val tries = listOf(true to REST_PORT, true to 8443, false to 80)
         for ((https, port) in tries) {
             val conn = RouterConn(
                 id = "setup", name = "", host = input.host.trim(), port = port,

@@ -668,10 +668,14 @@ class RouterApi(
             call(
                 "PUT", "/certificate",
                 JSONObject().put("name", name).put("common-name", "ARAM-TEK router").put("days-valid", "3650")
-                    .put("key-size", "2048").put("key-usage", "digital-signature,key-encipherment,tls-server")
+                    // key-cert-sign is what lets a certificate sign itself. Without it RouterOS answers "CA not found".
+                    .put("key-size", "2048").put("key-usage", "digital-signature,key-encipherment,tls-server,key-cert-sign")
             )
             call("POST", "/certificate/sign", JSONObject().put("number", name))
             cert = objects(call("GET", "/certificate?name=" + enc(name))).firstOrNull()
+            if (cert == null || cert.optString("private-key") != "true") {
+                throw RouterException(tr("The router did not finish signing the certificate."))
+            }
         }
         return cert?.optString("fingerprint")?.lowercase()?.replace(":", "")?.ifBlank { null }
     }

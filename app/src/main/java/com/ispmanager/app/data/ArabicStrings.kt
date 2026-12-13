@@ -1277,6 +1277,7 @@ object ArabicStrings {
         "Closed the opening of %s" to "إغلاق فتح %s",
         "The device address is not a valid IP address." to "عنوان الجهاز ليس عنوان IP صحيحاً.",
         "No free port was found. Close an open device first." to "لم يُعثر على منفذ حر. أغلق جهازاً مفتوحاً أولاً.",
-        "The router did not open the device. Try again." to "لم يفتح الراوتر الجهاز. حاول مجدداً."
+        "The router did not open the device. Try again." to "لم يفتح الراوتر الجهاز. حاول مجدداً.",
+        "The router did not finish signing the certificate." to "لم ينهِ الراوتر توقيع الشهادة."
     )
 }
