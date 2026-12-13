@@ -19,7 +19,13 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
-class RouterException(message: String) : Exception(message)
+open class RouterException(message: String, val code: Int = 0) : Exception(message)
+
+/** The router did not answer at all (no connection, timeout, TLS failure), as opposed to answering with an error. */
+class RouterUnreachable(message: String) : RouterException(message)
+
+/** What the router says about itself. [serial] is null on routers without a serial (for example a virtual one). */
+data class RouterIdentity(val serial: String?, val model: String, val version: String)
 
 /**
  * Router certificates are usually self-signed. We accept the certificate the
@@ -52,15 +58,23 @@ class PinningTrustManager(private val pinned: String?) : X509TrustManager {
 }
 
 /** Thin wrapper over the RouterOS v7 REST API (/rest). */
-class RouterApi(private val conn: RouterConn) {
+class RouterApi(
+    private val conn: RouterConn,
+    /** Seconds to wait for an answer. The setup wizard waits longer: signing a certificate can take a while. */
+    readSeconds: Long = 20,
+    connectSeconds: Long = 8
+) {
     private val trust = PinningTrustManager(conn.certFingerprint)
     private val base = "${if (conn.useHttps) "https" else "http"}://${conn.host}:${conn.port}/rest"
 
     val seenFingerprint: String? get() = trust.seen
 
+    /** The connection this object was made with. */
+    fun connection(): RouterConn = conn
+
     private val client: OkHttpClient = OkHttpClient.Builder().apply {
-        connectTimeout(8, TimeUnit.SECONDS)
-        readTimeout(20, TimeUnit.SECONDS)
+        connectTimeout(connectSeconds, TimeUnit.SECONDS)
+        readTimeout(readSeconds, TimeUnit.SECONDS)
         writeTimeout(20, TimeUnit.SECONDS)
         if (conn.useHttps) {
             val ctx = SSLContext.getInstance("TLS")
@@ -87,13 +101,13 @@ class RouterApi(private val conn: RouterConn) {
             try {
                 client.newCall(request).execute().use { response ->
                     val text = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) throw RouterException(errorText(response.code, text))
+                    if (!response.isSuccessful) throw RouterException(errorText(response.code, text), response.code)
                     text
                 }
             } catch (e: RouterException) {
                 throw e
             } catch (e: IOException) {
-                throw RouterException(tr("Cannot reach the router: %s", e.message ?: e.javaClass.simpleName))
+                throw RouterUnreachable(tr("Cannot reach the router: %s", e.message ?: e.javaClass.simpleName))
             }
         }
 
@@ -600,6 +614,116 @@ class RouterApi(private val conn: RouterConn) {
             val prefix = "isp-test:$token:"
             return objects(call("GET", "/log?.proplist=message")).map { it.optString("message") }
                 .filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
+        } finally {
+            try { call("DELETE", "/system/script/${id.ifBlank { findId("/system/script", name).orEmpty() }}") } catch (e: Exception) { /* leave it */ }
+        }
+    }
+
+    // ---- first-time setup ------------------------------------------------------------------
+    // Used only by the setup wizard, with the router's admin login typed in by the person. Nothing here is saved.
+    // Every call can be repeated safely: it finds what is already there and updates it.
+
+    suspend fun identity(): RouterIdentity {
+        val res = JSONObject(call("GET", "/system/resource"))
+        val board = try { JSONObject(call("GET", "/system/routerboard")) } catch (e: RouterException) { null }
+        val serial = board?.optString("serial-number")?.trim()?.takeIf { it.isNotBlank() }
+        return RouterIdentity(serial, res.optString("board-name", "RouterOS"), res.optString("version"))
+    }
+
+    /** Creates the user group, or adds the missing rights to it. Rights already in the group are kept. */
+    suspend fun ensureGroup(name: String, policies: Set<String>) {
+        val existing = objects(call("GET", "/user/group?name=" + enc(name))).firstOrNull()
+        if (existing == null) {
+            call("PUT", "/user/group", JSONObject().put("name", name).put("policy", policies.joinToString(",")))
+        } else {
+            val have = existing.optString("policy").split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            if (!have.containsAll(policies)) {
+                call("PATCH", "/user/group/" + existing.optString(".id"), JSONObject().put("policy", (have + policies).joinToString(",")))
+            }
+        }
+    }
+
+    /** Creates the user, or sets its group and a new password when it already exists. */
+    suspend fun ensureUser(name: String, group: String, password: String) {
+        val id = findId("/user", name)
+        if (id == null) {
+            call("PUT", "/user", JSONObject().put("name", name).put("group", group).put("password", password))
+        } else {
+            call("PATCH", "/user/$id", JSONObject().put("group", group).put("password", password).put("disabled", "false"))
+        }
+    }
+
+    /**
+     * Makes a self-signed certificate for the router's secure web service, unless a finished one with this name exists.
+     * Returns its SHA-256 fingerprint as lower-case hex without colons, or null when the router does not say.
+     */
+    suspend fun ensureCertificate(name: String): String? {
+        var cert = objects(call("GET", "/certificate?name=" + enc(name))).firstOrNull()
+        if (cert != null && cert.optString("private-key") != "true") {
+            // A half-made one (never signed): start again.
+            call("DELETE", "/certificate/" + cert.optString(".id"))
+            cert = null
+        }
+        if (cert == null) {
+            call(
+                "PUT", "/certificate",
+                JSONObject().put("name", name).put("common-name", "ARAM-TEK router").put("days-valid", "3650")
+                    .put("key-size", "2048").put("key-usage", "digital-signature,key-encipherment,tls-server")
+            )
+            call("POST", "/certificate/sign", JSONObject().put("number", name))
+            cert = objects(call("GET", "/certificate?name=" + enc(name))).firstOrNull()
+        }
+        return cert?.optString("fingerprint")?.lowercase()?.replace(":", "")?.ifBlank { null }
+    }
+
+    /** Lets phones that come through the tunnel reach the router's secure web service. The rule goes first in the input chain. */
+    suspend fun ensureTunnelRule(port: Int, tunnelNet: String, tunnelInterface: String) {
+        val comment = "aramtek-rest"
+        val rule = JSONObject().put("chain", "input").put("action", "accept").put("protocol", "tcp")
+            .put("dst-port", port.toString()).put("src-address", tunnelNet).put("in-interface", tunnelInterface)
+            .put("comment", comment)
+        val existing = objects(call("GET", "/ip/firewall/filter?comment=" + enc(comment))).firstOrNull()
+        if (existing != null) {
+            call("PATCH", "/ip/firewall/filter/" + existing.optString(".id"), rule)
+            return
+        }
+        try {
+            call("PUT", "/ip/firewall/filter", JSONObject(rule.toString()).put("place-before", "0"))
+        } catch (e: RouterUnreachable) {
+            throw e
+        } catch (e: RouterException) {
+            // No rule to go before, or this version does not take place-before: add it, then move it to the top.
+            val created = JSONObject(call("PUT", "/ip/firewall/filter", rule))
+            val first = objects(call("GET", "/ip/firewall/filter?.proplist=.id")).firstOrNull()?.optString(".id")
+            val mine = created.optString(".id")
+            if (first != null && mine.isNotBlank() && first != mine) {
+                call("POST", "/ip/firewall/filter/move", JSONObject().put("numbers", mine).put("destination", first))
+            }
+        }
+    }
+
+    /** Turns on the secure web service (the REST API) with the given certificate and port. */
+    suspend fun enableRestOverTls(certificate: String, port: Int) {
+        val id = findId("/ip/service", "www-ssl") ?: throw RouterException(tr("The router has no secure web service (www-ssl)."))
+        call(
+            "PATCH", "/ip/service/$id",
+            JSONObject().put("certificate", certificate).put("port", port.toString()).put("disabled", "false")
+        )
+    }
+
+    /** Saves a script on the router, runs it once, and removes it again. Throws what the router answers if the run fails. */
+    suspend fun runTemporaryScript(name: String, source: String) {
+        findId("/system/script", name)?.let { call("DELETE", "/system/script/$it") }
+        val created = JSONObject(
+            call(
+                "PUT", "/system/script",
+                JSONObject().put("name", name).put("source", source)
+                    .put("policy", "ftp,reboot,read,write,policy,test,password,sniff,sensitive,romon")
+            )
+        )
+        val id = created.optString(".id")
+        try {
+            call("POST", "/system/script/run", JSONObject().put("number", id.ifBlank { name }))
         } finally {
             try { call("DELETE", "/system/script/${id.ifBlank { findId("/system/script", name).orEmpty() }}") } catch (e: Exception) { /* leave it */ }
         }

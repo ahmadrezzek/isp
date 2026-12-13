@@ -105,7 +105,7 @@ private fun SettingsHub(onPage: (String) -> Unit, summary: String) {
 }
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit, onAddRouter: () -> Unit, onRouters: () -> Unit, onChooseLocation: () -> Unit, onServerBackups: () -> Unit) {
+fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit, onAddRouter: () -> Unit, onRouters: () -> Unit, onChooseLocation: () -> Unit, onServerBackups: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { MonitorPrefs(context) }
     val subs by vm.subscribers.collectAsStateWithLifecycle()
@@ -224,6 +224,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onActivity: () -> Uni
                             Switch(checked = askStart, onCheckedChange = { askStart = it; vm.setAskAtStart(it) })
                         }
                     }
+                    MenuItem(Icons.Filled.Router, "Router setup wizard", "Type the admin login once: the app creates its own user, the secure access and the link to your account", onSetupWizard)
                     MenuItem(Icons.Filled.Router, "Router connection", "Address, port, username and password. Switch between routers", onRouter)
                     MenuItem(Icons.Filled.VpnKey, "Limited router user", "Create a safer user for this app instead of admin", onApiGuide)
                     MenuItem(Icons.Filled.Router, "My routers", "Routers on your account and whether they are online", onRouters)

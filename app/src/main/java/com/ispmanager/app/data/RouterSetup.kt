@@ -1,0 +1,289 @@
+package com.ispmanager.app.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.security.SecureRandom
+import java.time.Instant
+import java.util.Locale
+import java.util.UUID
+
+/** The steps of the router setup, in the order they run. */
+enum class SetupStep(val title: String) {
+    Connect("Connect to the router"),
+    User("Create the app's limited user"),
+    Link("Link the router to your account"),
+    Access("Turn on the secure access"),
+    Check("Check that the app can connect"),
+}
+
+enum class StepState { Waiting, Running, Done, Warning, Failed }
+
+/** The setup stopped because it needs one more thing from the person. */
+class SetupNeeds(val kind: Kind, message: String) : Exception(message) {
+    enum class Kind { PlainHttp, Serial }
+}
+
+/** The setup stopped for a reason the person has to fix on the router or at the owner. */
+class SetupFailure(message: String) : Exception(message)
+
+/** What the person typed. [adminPassword] is used during the setup only: it is never stored or logged. */
+class SetupInput(
+    val host: String,
+    val adminUser: String,
+    val adminPassword: String,
+    val routerName: String,
+    /** Used only when the router has no serial number of its own. */
+    val serial: String,
+    /** The router offers only an unencrypted connection (port 80). The person has agreed to use it once. */
+    val allowPlainHttp: Boolean,
+)
+
+/**
+ * First-time setup of a router, done by the app itself over the router's REST API with the admin login the
+ * person types once. It creates a limited user for the app, links the router to the account on the server, and
+ * turns on the secure web service so the app (inside the network, and through the tunnel from outside) can use it.
+ *
+ * Every step can be repeated: it finds what is already there and updates it. The admin password never leaves
+ * this object: the connection that is returned and saved holds only the limited user's login.
+ */
+object RouterSetup {
+    const val APP_USER = "ispapp"
+    const val GROUP = "isp-app"
+    const val CERT = "aramtek-rest"
+    const val REST_PORT = 8443
+    /** Must match the hub's WireGuard network (the same value the enrollment script uses). */
+    const val TUNNEL_NET = "10.99.0.0/16"
+    const val TUNNEL_IF = "wg-isp"
+
+    /** What the app needs from the router. `policy` is added only if the router refuses the app's scripts without it. */
+    val BASE_POLICIES = setOf("read", "write", "test", "api", "rest-api", "sensitive", "ftp")
+
+    /** A random password for the limited user: 24 letters and digits. It is never shown. */
+    fun randomPassword(): String {
+        val chars = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val rnd = SecureRandom()
+        return buildString { repeat(24) { append(chars[rnd.nextInt(chars.length)]) } }
+    }
+
+    /** "7.15.3 (stable)" is at least 7.13: true. Unknown text: false. */
+    fun versionAtLeast(version: String, major: Int, minor: Int): Boolean {
+        val m = Regex("""^\s*(\d+)\.(\d+)""").find(version) ?: return false
+        val a = m.groupValues[1].toInt()
+        val b = m.groupValues[2].toInt()
+        return a > major || (a == major && b >= minor)
+    }
+
+    private fun text(o: JSONObject, key: String): String = if (o.isNull(key)) "" else o.optString(key)
+
+    private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
+
+    /** Runs one router step. An answer with an error is reported with [what] in front; a router that vanished is passed on as it is. */
+    private suspend fun <T> within(what: String, block: suspend () -> T): T =
+        try {
+            block()
+        } catch (e: RouterUnreachable) {
+            throw e
+        } catch (e: RouterException) {
+            throw SetupFailure(what + ": " + (e.message ?: ""))
+        }
+
+    /** Finds a way in with the admin login: the secure service first, an unencrypted one only if the person agreed. */
+    private suspend fun connect(input: SetupInput): RouterApi {
+        var plain: RouterConn? = null
+        var lastError = ""
+        val tries = listOf(true to REST_PORT, true to 443, false to 80)
+        for ((https, port) in tries) {
+            val conn = RouterConn(
+                id = "setup", name = "", host = input.host.trim(), port = port,
+                username = input.adminUser.trim(), password = input.adminPassword, useHttps = https, certFingerprint = null
+            )
+            val api = RouterApi(conn, readSeconds = 120, connectSeconds = 4)
+            try {
+                api.systemSummary()
+                if (https) return api
+                plain = conn
+            } catch (e: RouterException) {
+                when (e.code) {
+                    401 -> throw SetupFailure(tr("Wrong username or password (401)."))
+                    403 -> throw SetupFailure(tr("This login has no permission for the setup. Use the admin login of the router."))
+                }
+                lastError = e.message.orEmpty()
+            }
+        }
+        if (plain != null) {
+            if (!input.allowPlainHttp) {
+                throw SetupNeeds(
+                    SetupNeeds.Kind.PlainHttp,
+                    tr("The router offers only an unencrypted connection. The admin password would cross your own network without encryption, once. Tick the box to allow it for this setup.")
+                )
+            }
+            return RouterApi(plain, readSeconds = 120, connectSeconds = 4)
+        }
+        throw SetupFailure(
+            tr("Could not reach the router at %s. Check the address, that the phone is on the router's network, and that the web service (IP > Services > www-ssl or www) is on.", input.host.trim()) +
+                if (lastError.isBlank()) "" else "\n$lastError"
+        )
+    }
+
+    /** The app's user must log in and run a script. Returns null when it can, or what the router said. */
+    private suspend fun limitedProblem(conn: RouterConn): String? =
+        try {
+            val api = RouterApi(conn, readSeconds = 60, connectSeconds = 6)
+            api.systemSummary()
+            if (api.runSelfTest().isEmpty()) tr("The router did not confirm the app's test script.") else null
+        } catch (e: RouterException) {
+            e.message ?: tr("Request failed")
+        }
+
+    /**
+     * Runs the whole setup. [report] is told about each step as it starts and ends.
+     * Returns the connection to save: the limited user, the secure port, the pinned certificate and the tunnel address.
+     */
+    suspend fun run(input: SetupInput, session: Session, report: (SetupStep, StepState, String) -> Unit): RouterConn {
+        val token = session.token ?: throw SetupFailure(tr("Sign in again"))
+        var step = SetupStep.Connect
+        try {
+            // 1. Connect with the admin login and read what the router is.
+            report(step, StepState.Running, "")
+            val adminApi = connect(input)
+            val ident = adminApi.identity()
+            report(step, StepState.Done, "${ident.model} · v${ident.version}")
+
+            // 2. A limited user for the app. Its password is random and kept only in the app's encrypted storage.
+            step = SetupStep.User
+            report(step, StepState.Running, "")
+            val appPassword = randomPassword()
+            within(tr("Could not create the app's user")) {
+                adminApi.ensureGroup(GROUP, BASE_POLICIES)
+                adminApi.ensureUser(APP_USER, GROUP, appPassword)
+            }
+            val adminConn = adminApi.connection()
+            val limited = adminConn.copy(username = APP_USER, password = appPassword)
+            var problem = limitedProblem(limited)
+            if (problem != null) {
+                // Some versions only let a user create scripts with the "policy" right. Add it and try once more.
+                adminApi.ensureGroup(GROUP, BASE_POLICIES + "policy")
+                problem = limitedProblem(limited)
+            }
+            if (problem == null) {
+                report(step, StepState.Done, APP_USER)
+            } else {
+                // It can log in (the self-test needs that to fail first), so the app mostly works; say what is missing.
+                val canLogin = try { RouterApi(limited, 30, 6).systemSummary(); true } catch (e: RouterException) { false }
+                if (!canLogin) throw SetupFailure(tr("The app's user could not log in: %s", problem))
+                report(step, StepState.Warning, tr("The user works, but the router refused the app's test script: %s", problem))
+            }
+
+            // 3. Link the router to the account on the server and enrol it (this creates the tunnel interface).
+            step = SetupStep.Link
+            report(step, StepState.Running, "")
+            val serial = (ident.serial ?: input.serial.trim()).uppercase(Locale.ROOT)
+            if (serial.isBlank()) {
+                throw SetupNeeds(SetupNeeds.Kind.Serial, tr("This router has no serial number of its own. Type its serial (or any name you use for it)."))
+            }
+            val name = input.routerName.trim().ifBlank { ident.model }
+            val before = io { ServerApi.routers(token) }
+            var row: JSONObject? = if (before.length() > 0) before.getJSONObject(0) else null
+            if (row != null && !text(row, "serial").equals(serial, ignoreCase = true)) {
+                throw SetupFailure(tr("Your account already has a router with another serial (%s). Ask the owner to replace it first.", text(row, "serial")))
+            }
+            val routerId = row?.optInt("id") ?: io { ServerApi.addRouter(token, serial, name) }
+            val seenAt = row?.let { text(it, "last_seen") }.orEmpty()
+            val keyBefore = row?.let { text(it, "public_key") }.orEmpty()
+            val online = seenAt.isNotBlank() && try {
+                Instant.now().epochSecond - Instant.parse(seenAt).epochSecond < 300
+            } catch (e: Exception) { false }
+            if (online) {
+                report(step, StepState.Done, tr("Already linked and online"))
+            } else {
+                if (!versionAtLeast(ident.version, 7, 13)) {
+                    throw SetupFailure(tr("Linking needs RouterOS 7.13 or newer. This router has %s. Update it first.", ident.version))
+                }
+                val script = io { ServerApi.routerScript(token, routerId) }
+                try {
+                    adminApi.runTemporaryScript("aramtek-enroll", script)
+                } catch (e: RouterException) {
+                    throw SetupFailure(tr("The linking script failed on the router: %s", e.message ?: ""))
+                }
+                var linked = false
+                var round = 0
+                while (!linked && round < 30) {
+                    val list = io { ServerApi.routers(token) }
+                    for (i in 0 until list.length()) {
+                        val r = list.getJSONObject(i)
+                        if (r.optInt("id") != routerId) continue
+                        row = r
+                        if (text(r, "public_key").isNotBlank() &&
+                            (text(r, "public_key") != keyBefore || text(r, "last_seen") != seenAt)
+                        ) linked = true
+                    }
+                    if (!linked) { round++; delay(2000) }
+                }
+                if (!linked) {
+                    throw SetupFailure(tr("The router did not report to the server. Check that it has internet and the right date and time, then try again."))
+                }
+                report(step, StepState.Done, tr("Linked to your account"))
+            }
+            val tunnelIp = row?.let { text(it, "tunnel_ip") }.orEmpty().ifBlank { null }
+
+            // 4. The secure web service with its own certificate, and a rule that lets the tunnel reach it.
+            step = SetupStep.Access
+            report(step, StepState.Running, "")
+            val routerFingerprint = within(tr("Could not make the router's certificate")) { adminApi.ensureCertificate(CERT) }
+            within(tr("Could not add the firewall rule for the tunnel")) { adminApi.ensureTunnelRule(REST_PORT, TUNNEL_NET, TUNNEL_IF) }
+            try {
+                within(tr("Could not turn on the secure web service")) { adminApi.enableRestOverTls(CERT, REST_PORT) }
+            } catch (e: RouterUnreachable) {
+                // When this connection was the secure service itself, it restarts under us. The next step shows whether it worked.
+                if (!adminConn.useHttps) throw e
+            }
+            report(step, StepState.Done, tr("Port %s, own certificate", REST_PORT))
+
+            // 5. Log in as the app's user on the secure port, exactly as the app will from now on.
+            step = SetupStep.Check
+            report(step, StepState.Running, "")
+            val finalConn = RouterConn(
+                id = UUID.randomUUID().toString(), name = name, host = input.host.trim(), port = REST_PORT,
+                username = APP_USER, password = appPassword, useHttps = true, certFingerprint = null, tunnelHost = tunnelIp
+            )
+            var seen: String? = null
+            var lastError = ""
+            var tries = 0
+            while (seen == null && tries < 8) {
+                val api = RouterApi(finalConn, readSeconds = 30, connectSeconds = 6)
+                try {
+                    api.systemSummary()
+                    seen = api.seenFingerprint
+                } catch (e: RouterException) {
+                    lastError = e.message.orEmpty()
+                    tries++
+                    delay(1500)
+                }
+            }
+            if (seen == null) throw SetupFailure(tr("The app's user could not connect on port %s: %s", REST_PORT, lastError))
+            val sameCert = routerFingerprint == null || seen.replace(":", "").equals(routerFingerprint, ignoreCase = true)
+            if (sameCert) {
+                report(step, StepState.Done, if (routerFingerprint == null) tr("Connected") else tr("Connected, certificate verified"))
+            } else {
+                report(step, StepState.Warning, tr("Connected, but the certificate does not match the one the router reports. Run the setup again on a network you trust."))
+            }
+            return finalConn.copy(certFingerprint = seen)
+        } catch (e: SetupNeeds) {
+            report(step, StepState.Failed, e.message.orEmpty())
+            throw e
+        } catch (e: SetupFailure) {
+            report(step, StepState.Failed, e.message.orEmpty())
+            throw e
+        } catch (e: ServerException) {
+            val msg = tr(e.message ?: "Could not reach the server")
+            report(step, StepState.Failed, msg)
+            throw SetupFailure(msg)
+        } catch (e: RouterException) {
+            val msg = e.message ?: tr("Request failed")
+            report(step, StepState.Failed, msg)
+            throw SetupFailure(msg)
+        }
+    }
+}
