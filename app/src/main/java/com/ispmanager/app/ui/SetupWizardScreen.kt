@@ -1,0 +1,227 @@
+package com.ispmanager.app.ui
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ispmanager.app.data.RouterConn
+import com.ispmanager.app.data.RouterSetup
+import com.ispmanager.app.data.SetupFailure
+import com.ispmanager.app.data.SetupInput
+import com.ispmanager.app.data.SetupNeeds
+import com.ispmanager.app.data.SetupStep
+import com.ispmanager.app.data.ServerException
+import com.ispmanager.app.data.Session
+import com.ispmanager.app.data.StepState
+import com.ispmanager.app.data.tr
+import kotlinx.coroutines.launch
+
+/** The address of the router the phone is connected to by Wi-Fi or cable, as a first guess for the address field. */
+private fun guessRouterAddress(context: Context): String {
+    return try {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val net = cm.activeNetwork ?: return ""
+        val caps = cm.getNetworkCapabilities(net)
+        val local = caps != null &&
+            (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+        if (!local) return ""
+        cm.getLinkProperties(net)?.routes
+            ?.firstOrNull { it.isDefaultRoute && it.gateway is java.net.Inet4Address }
+            ?.gateway?.hostAddress.orEmpty()
+    } catch (e: Exception) {
+        ""
+    }
+}
+
+/**
+ * Sets a router up from the app: the person types the router's admin login once, and the app creates its own
+ * limited user, turns on the secure access and links the router to the account. The admin login is kept in
+ * memory only while this screen is open; it is never saved.
+ */
+@Composable
+fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit) {
+    val context = LocalContext.current
+    val session = remember { Session(context) }
+    val scope = rememberCoroutineScope()
+    var host by remember { mutableStateOf(guessRouterAddress(context)) }
+    var adminUser by remember { mutableStateOf("admin") }
+    var adminPass by remember { mutableStateOf("") }
+    var routerName by remember { mutableStateOf("") }
+    var serial by remember { mutableStateOf("") }
+    var allowHttp by remember { mutableStateOf(false) }
+    var needsSerial by remember { mutableStateOf(false) }
+    var needsHttp by remember { mutableStateOf(false) }
+    var running by remember { mutableStateOf(false) }
+    var finished by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val states = remember { mutableStateMapOf<SetupStep, StepState>() }
+    val notes = remember { mutableStateMapOf<SetupStep, String>() }
+
+    fun start() {
+        if (host.isBlank()) { error = tr("Enter the router address."); return }
+        error = null
+        needsSerial = false
+        needsHttp = false
+        states.clear()
+        notes.clear()
+        running = true
+        scope.launch {
+            try {
+                val conn: RouterConn = RouterSetup.run(
+                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp), session
+                ) { step, state, note ->
+                    states[step] = state
+                    notes[step] = note
+                }
+                // Only now is anything kept on the phone, and only the limited user's login.
+                // Running the wizard again for the same router replaces its saved connection instead of adding a second one.
+                val same = vm.connections.value.firstOrNull { it.host == conn.host || (conn.tunnelHost != null && it.tunnelHost == conn.tunnelHost) }
+                val toSave = conn.copy(id = same?.id ?: conn.id)
+                vm.saveConnection(toSave)
+                if (vm.activeId.value != toSave.id) vm.setActive(toSave.id)
+                vm.beginSession(false)
+                vm.logAct(tr("Router set up from the app"), "router.setup", true)
+                adminPass = ""
+                finished = true
+            } catch (e: SetupNeeds) {
+                error = e.message
+                if (e.kind == SetupNeeds.Kind.Serial) needsSerial = true else needsHttp = true
+            } catch (e: SetupFailure) {
+                error = e.message
+            } catch (e: ServerException) {
+                error = tr(e.message ?: "Could not reach the server")
+            } catch (e: Exception) {
+                error = tr("The setup stopped: %s", e.message ?: e.javaClass.simpleName)
+            } finally {
+                running = false
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Set up your router", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Ui.Text)
+        if (!finished) {
+            Text(
+                "Connect the phone to the router's Wi-Fi or cable, then type the router's admin login once. The app creates its own limited user, turns on the secure access and links the router to your account. The admin password is used only for this setup and is never saved.",
+                color = Ui.Muted, fontSize = 13.sp
+            )
+            SectionCard {
+                OutlinedTextField(
+                    host, { host = normalizeDigits(it).trim() }, label = { Text("Router address") },
+                    singleLine = true, enabled = !running, textStyle = numberStyle(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    adminUser, { adminUser = it }, label = { Text("Admin username") },
+                    singleLine = true, enabled = !running, modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    adminPass, { adminPass = it }, label = { Text("Admin password") },
+                    singleLine = true, enabled = !running, visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    routerName, { routerName = it }, label = { Text("Router name (optional)") },
+                    singleLine = true, enabled = !running, modifier = Modifier.fillMaxWidth()
+                )
+                if (needsSerial) {
+                    OutlinedTextField(
+                        serial, { serial = it }, label = { Text("Router serial") },
+                        singleLine = true, enabled = !running, modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (needsHttp) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = allowHttp, onCheckedChange = { allowHttp = it }, enabled = !running)
+                        Text("Allow an unencrypted connection for this one-time setup", fontSize = 13.sp)
+                    }
+                }
+            }
+            Button(onClick = { start() }, enabled = !running, modifier = Modifier.fillMaxWidth()) {
+                Text(if (states.isEmpty()) "Set up the router" else "Try again")
+            }
+        }
+
+        if (states.isNotEmpty()) {
+            SectionCard {
+                SetupStep.values().forEach { step ->
+                    StepRow(tr(step.title), states[step] ?: StepState.Waiting, notes[step].orEmpty())
+                }
+            }
+        }
+        error?.let { Text(it, color = Ui.Bad, fontSize = 13.sp) }
+
+        if (finished) {
+            Text("The router is ready. The app talks to it with its own limited user.", color = Ui.Good, fontSize = 14.sp)
+            Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
+        } else {
+            TextButton(onClick = onManual, enabled = !running, modifier = Modifier.fillMaxWidth()) {
+                Text("I prefer to enter the connection by hand")
+            }
+            if (states.isEmpty()) {
+                Text(
+                    "The router needs RouterOS 7 with the web service on (IP > Services). Linking needs RouterOS 7.13 or newer and an internet connection on the router.",
+                    color = Ui.Muted, fontSize = 12.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepRow(title: String, state: StepState, note: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+        when (state) {
+            StepState.Waiting -> Icon(Icons.Filled.RadioButtonUnchecked, null, tint = Ui.Muted, modifier = Modifier.size(22.dp))
+            StepState.Running -> CircularProgressIndicator(Modifier.size(20.dp).padding(1.dp), strokeWidth = 2.dp)
+            StepState.Done -> Icon(Icons.Filled.CheckCircle, null, tint = Ui.Good, modifier = Modifier.size(22.dp))
+            StepState.Warning -> Icon(Icons.Filled.Warning, null, tint = Ui.Warn, modifier = Modifier.size(22.dp))
+            StepState.Failed -> Icon(Icons.Filled.Error, null, tint = Ui.Bad, modifier = Modifier.size(22.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ui.Text)
+            if (note.isNotBlank() && state != StepState.Failed) {
+                Text(note, fontSize = 12.sp, color = if (state == StepState.Warning) Ui.Warn else Ui.Muted)
+            }
+        }
+    }
+}

@@ -71,7 +71,10 @@ sealed interface Screen {
     data object AddRouter : Screen
     data object Routers : Screen
     data class RouterScript(val id: Int) : Screen
-    data object RemoteAccess : Screen
+    /** "Inside or outside the network?" — shown when the app opens and from the settings. */
+    data object Start : Screen
+    /** First-time router setup done by the app itself. */
+    data object SetupWizard : Screen
     data object ServerBackups : Screen
 }
 
@@ -83,7 +86,13 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
     val fontSetting by vm.fontSize.collectAsStateWithLifecycle()
     val lockEnabled by vm.lockEnabled.collectAsStateWithLifecycle()
     var screen by remember {
-        mutableStateOf<Screen>(if (connections.isEmpty()) Screen.RouterSettings else Screen.Home)
+        mutableStateOf<Screen>(
+            when {
+                connections.isEmpty() -> Screen.SetupWizard
+                vm.started.value -> Screen.Home
+                else -> Screen.Start
+            }
+        )
     }
     var bbTab by remember { mutableStateOf(0) }
     var netTab by remember { mutableStateOf(0) }
@@ -140,6 +149,8 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
     val message by vm.message.collectAsStateWithLifecycle()
     val sectors by vm.sectors.collectAsStateWithLifecycle()
     val dishes by vm.dishes.collectAsStateWithLifecycle()
+    val started by vm.started.collectAsStateWithLifecycle()
+    val noRouter = vm.connections.collectAsStateWithLifecycle().value.isEmpty()
 
     // The snackbar runs in its own scope: clearing the message must not cancel the one being shown.
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -162,7 +173,8 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
         screen is Screen.Addons || screen is Screen.Alerts || screen is Screen.Settings
     val incidents = sectors.count { it.isDown } + dishes.count { it.isDown }
 
-    BackHandler(enabled = screen !is Screen.Home) {
+    // On the first start question there is nowhere to go back to: let the system leave the app.
+    BackHandler(enabled = screen !is Screen.Home && !(screen is Screen.Start && !started) && !(screen is Screen.SetupWizard && noRouter)) {
         go(
             when (val s = screen) {
                 is Screen.Form -> if (s.id != null) Screen.Detail(s.id) else Screen.List
@@ -171,7 +183,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 Screen.DishTools -> Screen.List
                 is Screen.Detail -> Screen.List
                 is Screen.RouterScript -> Screen.Routers
-                Screen.RouterSettings, Screen.Activity, Screen.ApiGuide, Screen.AddRouter, Screen.Routers, Screen.RemoteAccess, Screen.ServerBackups -> Screen.Settings
+                Screen.RouterSettings, Screen.Activity, Screen.ApiGuide, Screen.AddRouter, Screen.Routers, Screen.Start, Screen.SetupWizard, Screen.ServerBackups -> Screen.Settings
                 else -> Screen.Home
             }
         )
@@ -247,11 +259,12 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 Screen.Settings -> SettingsScreen(
                     vm,
                     onRouter = { go(Screen.RouterSettings) },
+                    onSetupWizard = { go(Screen.SetupWizard) },
                     onActivity = { go(Screen.Activity) },
                     onApiGuide = { go(Screen.ApiGuide) },
                     onAddRouter = { go(Screen.AddRouter) },
                     onRouters = { go(Screen.Routers) },
-                    onRemoteAccess = { go(Screen.RemoteAccess) },
+                    onChooseLocation = { go(Screen.Start) },
                     onServerBackups = { go(Screen.ServerBackups) }
                 )
                 is Screen.Detail -> DetailScreen(
@@ -279,12 +292,17 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 Screen.RouterSettings -> RouterScreen(
                     vm,
                     onConnected = { go(Screen.Home) },
-                    onBack = { go(Screen.Settings) }
+                    onBack = { go(if (noRouter) Screen.SetupWizard else Screen.Settings) }
+                )
+                Screen.SetupWizard -> SetupWizardScreen(
+                    vm,
+                    onDone = { go(Screen.Home) },
+                    onManual = { go(Screen.RouterSettings) }
                 )
                 Screen.Activity -> ActivityScreen(vm, onBack = { go(Screen.Settings) })
                 Screen.ApiGuide -> ApiGuideScreen(onBack = { go(Screen.Settings) })
                 Screen.AddRouter -> AddRouterScreen(onDone = { go(Screen.Routers) })
-                Screen.RemoteAccess -> RemoteAccessScreen(onBack = { go(Screen.Settings) })
+                Screen.Start -> StartScreen(vm, auto = !started, onReady = { go(Screen.Home) })
                 Screen.ServerBackups -> ServerBackupsScreen(onBack = { go(Screen.Settings) })
                 Screen.Routers -> RoutersScreen(
                     onBack = { go(Screen.Settings) },

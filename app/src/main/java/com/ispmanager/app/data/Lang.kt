@@ -58,6 +58,16 @@ class AppPrefs(context: android.content.Context) {
         get() = prefs.getBoolean("lock", false)
         set(v) = prefs.edit().putBoolean("lock", v).apply()
 
+    /** Show the "inside or outside the network" question every time the app opens. */
+    var askAtStart: Boolean
+        get() = prefs.getBoolean("ask_at_start", true)
+        set(v) = prefs.edit().putBoolean("ask_at_start", v).apply()
+
+    /** The last answer to that question. The background monitor reads it too, to know which address to use. */
+    var outsideNetwork: Boolean
+        get() = prefs.getBoolean("outside_network", false)
+        set(v) = prefs.edit().putBoolean("outside_network", v).apply()
+
     var autoBackup: Boolean
         get() = prefs.getBoolean("auto_backup", false)
         set(v) = prefs.edit().putBoolean("auto_backup", v).apply()

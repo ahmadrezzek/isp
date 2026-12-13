@@ -31,7 +31,8 @@ class ConnectionStore(context: Context) {
                     username = o.optString("username"),
                     password = o.optString("password"),
                     useHttps = o.optBoolean("https", true),
-                    certFingerprint = o.optString("fp").ifBlank { null }
+                    certFingerprint = o.optString("fp").ifBlank { null },
+                    tunnelHost = o.optString("th").ifBlank { null }
                 )
             }
         } catch (e: Exception) {
@@ -52,6 +53,7 @@ class ConnectionStore(context: Context) {
                     .put("password", it.password)
                     .put("https", it.useHttps)
                     .put("fp", it.certFingerprint ?: "")
+                    .put("th", it.tunnelHost ?: "")
             )
         }
         prefs.edit().putString("routers", arr.toString()).apply()
