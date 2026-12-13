@@ -1,6 +1,6 @@
 # ملف العميل، حذف الحساب، والنسخ اليومية
 
-هذا ما أضيف إلى الخادم ولوحة المالك. واجهة التطبيق (إرسال الإجراءات وشاشة النسخ) تأتي في مرحلة لاحقة وتستعمل العقد المكتوب في آخر الملف.
+هذا ما أضيف إلى الخادم ولوحة المالك. التطبيق صار يرسل إجراءاته ويسترجعها (انظر العقد في آخر الملف)، وفيه شاشة «النسخ الاحتياطية على الخادم» تحت الإعدادات ← النسخ الاحتياطي.
 
 ## في لوحة المالك
 
@@ -41,7 +41,7 @@ cd ~/isp && git pull --ff-only && git log --oneline -1 && sudo rsync -a --exclud
 
 التحديث يضيف جدولاً وعموداً إلى قاعدة البيانات تلقائياً عند التشغيل، ولا يمسّ البيانات الموجودة.
 
-## عقد التطبيق (للمرحلة القادمة)
+## عقد التطبيق
 
 الإرسال: `POST /account/actions` بتوكن الجهاز، حتى 100 حدث في الطلب:
 
@@ -62,3 +62,11 @@ cd ~/isp && git pull --ff-only && git log --oneline -1 && sudo rsync -a --exclud
 الاسترجاع بعد إعادة التنصيب: `GET /account/actions?limit=200&before=<id>` يعيد الأحدث أولاً، ومعه `next_before` للصفحة التالية (`null` في النهاية).
 
 ملاحظة: `GET /account/activity` شيء آخر: سجل التدقيق الذي يكتبه الخادم نفسه.
+
+### ما يرسله التطبيق (رموز الإجراءات)
+
+- `router: true` (يدخل في ملاحظة النسخة): `hotspot.package_save`, `hotspot.package_remove`, `hotspot.card_script`, `hotspot.validity`, `hotspot.monitor`, `hotspot.bypass_save`, `hotspot.bypass_remove`, `hotspot.dhcp_guard_add`, `hotspot.dhcp_guard_remove`, `hotspot.pages_push`, `hotspot.pages_restore`, `speed.profile_save`, `speed.profile_remove`, `free.save`, `free.remove`, `dish.sync`.
+- `router: false`: إجراءات المشتركين (`sub.*`) والبطاقات (`hotspot.cards_create`, `hotspot.cards_remove`) والصحون (`dish.password`, `dish.wireless`) و`undo`.
+- نص الإجراء (`label`) يحوي اسم المشترك أو الباقة، ولا يحوي كلمات مرور.
+- الإرسال في الخلفية بعد كل إجراء وعند فتح التطبيق، وما لم يصل يُعاد إرساله لاحقاً. عند الفتح يسحب التطبيق آخر 400 إجراء. زر «مسح» في سجل التطبيق يخفي السجل محلياً فقط، ويبقى ما عند الخادم.
+- أول فتح بعد التحديث يرفع كل ما في السجل المحلي القديم (حتى 300 سطر) دفعة واحدة.
