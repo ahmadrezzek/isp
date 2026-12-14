@@ -77,4 +77,6 @@ dependencies {
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     implementation("com.wireguard.android:tunnel:1.0.20230706")
     testImplementation("junit:junit:4.13.2")
+    // Android's org.json is only a stub on the JVM, so unit tests that build JSON need the real library.
+    testImplementation("org.json:json:20231013")
 }
