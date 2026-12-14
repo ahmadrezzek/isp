@@ -357,6 +357,36 @@ class RouterApi(
         return if (found) total else null
     }
 
+    // ---- Default gateway (for the connection checks on the main screen) ---------------------
+
+    private fun isIpv4(s: String) = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(s)
+
+    /**
+     * The address of the next hop on the router's active default route, or null if it cannot be found.
+     * A PPP connection has the interface name as its gateway, so then the address at the other end of the link is used.
+     */
+    suspend fun defaultGateway(): String? {
+        val routes = objects(call("GET", "/ip/route?dst-address=" + enc("0.0.0.0/0") + "&.proplist=gateway,immediate-gw,distance,active,disabled"))
+            .filter { it.optString("active") == "true" && it.optString("disabled") != "true" }
+            .sortedBy { it.optString("distance").toIntOrNull() ?: 255 }
+        for (r in routes) {
+            for (field in listOf("immediate-gw", "gateway")) {
+                val g = r.optString(field).substringBefore('%').trim()
+                if (isIpv4(g)) return g
+                if (g.isNotBlank()) peerAddress(g)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /** The address at the far end of a point-to-point interface (PPPoE, L2TP ...), taken from its address entry. */
+    private suspend fun peerAddress(iface: String): String? =
+        objects(call("GET", "/ip/address?interface=" + enc(iface) + "&.proplist=address,network"))
+            .firstNotNullOfOrNull { o ->
+                val own = o.optString("address").substringBefore('/')
+                o.optString("network").takeIf { isIpv4(it) && it != own }
+            }
+
     // ---- System --------------------------------------------------------------
 
     suspend fun resources(): ResourceInfo {
@@ -790,6 +820,184 @@ class RouterApi(
                 .filter { it.optString("comment").startsWith(TempOpen.PREFIX + token) }
                 .forEach { call("DELETE", "$path/" + it.optString(".id")) }
         }
+    }
+
+    // ---- add-ons ---------------------------------------------------------------------------
+    // What each add-on puts on the router is described in Addons.kt. Here is how it is read, switched on and removed.
+
+    /** Adds a rule or queue at the top of its list. If the router will not take place-before, adds it and moves it up. */
+    private suspend fun addFirst(path: String, body: JSONObject) {
+        try {
+            call("POST", "$path/add", JSONObject(body.toString()).put("place-before", "0"))
+        } catch (e: RouterUnreachable) {
+            throw e
+        } catch (e: RouterException) {
+            // An empty list has nothing to go before: add it normally, then try to move it first.
+            val created = JSONObject(call("PUT", path, body))
+            val mine = created.optString(".id")
+            val first = objects(call("GET", "$path?.proplist=.id")).firstOrNull()?.optString(".id")
+            if (first != null && mine.isNotBlank() && first != mine) {
+                try {
+                    call("POST", "$path/move", JSONObject().put("numbers", mine).put("destination", first))
+                } catch (e2: RouterUnreachable) {
+                    throw e2
+                } catch (e2: RouterException) {
+                    // It stays where it is; the owner can drag it up in WinBox.
+                }
+            }
+        }
+    }
+
+    private fun ruleBody(rule: AddonRule): JSONObject {
+        val o = JSONObject()
+        rule.fields.forEach { (k, v) -> o.put(k, v) }
+        return o.put("comment", rule.comment)
+    }
+
+    /** Reads what the router has for all the add-ons in a few requests. */
+    suspend fun addonSnapshot(): AddonSnapshot {
+        val dns = HashMap<String, MutableSet<String>>()
+        for (o in objects(call("GET", "/ip/dns/static?.proplist=name,address-list"))) {
+            val list = o.optString("address-list")
+            if (list.isNotBlank()) dns.getOrPut(list) { HashSet() }.add(o.optString("name").lowercase())
+        }
+        val mangle = objects(call("GET", "/ip/firewall/mangle?.proplist=chain,action,new-ttl,out-interface,comment"))
+        val ttl = mangle.filter {
+            it.optString("chain") == "postrouting" && it.optString("action") == "change-ttl" &&
+                it.optString("new-ttl") == "set:1" && it.optString("out-interface").isNotBlank()
+        }.map { it.optString("out-interface") }
+        val filter = objects(call("GET", "/ip/firewall/filter?.proplist=comment")).map { it.optString("comment") }
+        val nat = objects(call("GET", "/ip/firewall/nat?.proplist=comment")).map { it.optString("comment") }
+        val queues = objects(call("GET", "/queue/simple?.proplist=name,packet-marks"))
+            .associate { it.optString("name") to it.optString("packet-marks") }
+        return AddonSnapshot(
+            dns = dns,
+            mangleComments = mangle.map { it.optString("comment") }.filter { it.isNotBlank() }.toSet(),
+            filterComments = filter.filter { it.isNotBlank() }.toSet(),
+            queues = queues,
+            natComments = nat.filter { it.isNotBlank() }.toSet(),
+            ttlInterfaces = ttl.distinct()
+        )
+    }
+
+    /** How the redirect rules leave out the traffic that comes from the internet: the WAN interface list, or else the chosen WAN port. */
+    private suspend fun wanMatcher(wanPort: String): Pair<String, String> {
+        val members = objects(call("GET", "/interface/list/member?list=WAN&.proplist=interface"))
+        if (members.isNotEmpty()) return "in-interface-list" to "!WAN"
+        if (wanPort.isNotBlank()) return "in-interface" to "!$wanPort"
+        throw RouterException(tr("The router has no interface list called WAN. Choose the WAN port in Settings first, then try again."))
+    }
+
+    /** The router answers the customers' DNS itself (needed so the address lists fill), and DNS from customers is sent to it. */
+    private suspend fun ensureDnsPrereqs(snap: AddonSnapshot, wanPort: String) {
+        val missing = listOf(Addons.DNS_TCP to "tcp", Addons.DNS_UDP to "udp").filter { it.first !in snap.natComments }
+        // Read-only check first, so nothing is changed when the WAN side cannot be found.
+        val wan = if (missing.isEmpty()) null else wanMatcher(wanPort)
+        val cur = JSONObject(call("GET", "/ip/dns"))
+        val body = JSONObject()
+        Addons.dnsSettings.forEach { (k, v) -> body.put(k, v) }
+        // Never make the router's DNS smaller than it is, and keep the servers it already has.
+        val cache = cur.optString("cache-size").filter { it.isDigit() }.toLongOrNull() ?: 0L
+        body.put("cache-size", maxOf(cache, Addons.CACHE_SIZE_KIB).toString() + "KiB")
+        val queries = cur.optString("max-concurrent-queries").toLongOrNull() ?: 0L
+        body.put("max-concurrent-queries", maxOf(queries, Addons.MAX_QUERIES).toString())
+        if (cur.optString("servers").isBlank()) body.put("servers", Addons.FALLBACK_DNS_SERVERS)
+        call("PATCH", "/ip/dns", body)
+        for ((comment, protocol) in missing) {
+            val rule = JSONObject().put("comment", comment)
+            Addons.forceDnsRule(protocol, wan!!).forEach { (k, v) -> rule.put(k, v) }
+            addFirst("/ip/firewall/nat", rule)
+        }
+    }
+
+    private suspend fun removeByComment(path: String, comments: Set<String>) {
+        if (comments.isEmpty()) return
+        objects(call("GET", "$path?.proplist=.id,comment"))
+            .filter { it.optString("comment") in comments }
+            .forEach { call("DELETE", "$path/" + it.optString(".id")) }
+    }
+
+    /** Removes what the add-on made. A DNS list that another add-on still needs stays. */
+    private suspend fun removeAddonParts(spec: AddonSpec, keepLists: Set<String>) {
+        removeByComment("/ip/firewall/mangle", spec.mangle.map { it.comment }.toSet())
+        removeByComment("/ip/firewall/filter", spec.filter.map { it.comment }.toSet())
+        spec.queue?.let { q ->
+            objects(call("GET", "/queue/simple?.proplist=.id,name,packet-marks"))
+                .filter { it.optString("name") == q.name && it.optString("packet-marks").split(',').contains(q.mark) }
+                .forEach { call("DELETE", "/queue/simple/" + it.optString(".id")) }
+        }
+        spec.dns?.let { d ->
+            if (d.list !in keepLists) runTemporaryScript(Addons.SCRIPT_NAME, Addons.dnsRemoveScript(d.list), Addons.SCRIPT_POLICY)
+        }
+    }
+
+    /**
+     * Turns one add-on on. Every step first looks at what is already there, so it can be repeated to finish a half-made one.
+     * [wanPort] is the WAN port chosen in the app, used only if the router has no WAN interface list.
+     */
+    suspend fun enableAddon(id: String, wanPort: String) {
+        val spec = Addons.specs[id] ?: throw RouterException(tr("Unknown add-on."))
+        val snap = addonSnapshot()
+        if (spec.needsDns) ensureDnsPrereqs(snap, wanPort)
+        spec.conflict?.let { other ->
+            removeAddonParts(Addons.specs.getValue(other), setOfNotNull(spec.dns?.list))
+        }
+        spec.dns?.let { d ->
+            val have = snap.dns[d.list].orEmpty()
+            if (d.domains.any { it !in have }) {
+                runTemporaryScript(Addons.SCRIPT_NAME, Addons.dnsAddScript(d), Addons.SCRIPT_POLICY)
+                val now = addonSnapshot().dns[d.list].orEmpty()
+                val added = d.domains.count { it in now }
+                if (added < d.domains.size) {
+                    throw RouterException(tr("The router added only %s of %s DNS names.", added, d.domains.size))
+                }
+            }
+        }
+        spec.queue?.let { q ->
+            if (snap.queues[q.name]?.split(',')?.contains(q.mark) != true) {
+                addFirst(
+                    "/queue/simple",
+                    JSONObject().put("name", q.name).put("packet-marks", q.mark).put("max-limit", "1G/1G")
+                        .put("target", "").put("comment", "FREE: " + q.name)
+                )
+            }
+        }
+        spec.mangle.filter { it.comment !in snap.mangleComments }.forEach { addFirst("/ip/firewall/mangle", ruleBody(it)) }
+        spec.filter.filter { it.comment !in snap.filterComments }.forEach { addFirst("/ip/firewall/filter", ruleBody(it)) }
+        if (Addons.state(spec, addonSnapshot()) != AddonState.ON) {
+            throw RouterException(tr("The router did not finish setting this up. Open it again to finish."))
+        }
+    }
+
+    /** Turns one add-on off: removes only what it made. */
+    suspend fun disableAddon(id: String, keepLists: Set<String>) {
+        val spec = Addons.specs[id] ?: throw RouterException(tr("Unknown add-on."))
+        removeAddonParts(spec, keepLists)
+        val snap = addonSnapshot()
+        val left = spec.mangle.count { it.comment in snap.mangleComments } +
+            spec.filter.count { it.comment in snap.filterComments } +
+            (if (spec.queue != null && snap.queues[spec.queue.name]?.split(',')?.contains(spec.queue.mark) == true) 1 else 0)
+        if (left > 0) throw RouterException(tr("The router did not remove everything. Try again."))
+    }
+
+    /** Stops a phone from sharing the hotspot connection: packets that leave through [iface] get a time-to-live of 1. */
+    suspend fun addTtlBlock(iface: String) {
+        if (iface.isBlank()) throw RouterException(tr("Choose the port first."))
+        if (iface in addonSnapshot().ttlInterfaces) return
+        call(
+            "PUT", "/ip/firewall/mangle",
+            JSONObject().put("chain", "postrouting").put("action", "change-ttl").put("new-ttl", "set:1")
+                .put("out-interface", iface).put("comment", Addons.TTL_COMMENT)
+        )
+    }
+
+    suspend fun removeTtlBlock(iface: String) {
+        objects(call("GET", "/ip/firewall/mangle?.proplist=.id,chain,action,new-ttl,out-interface"))
+            .filter {
+                it.optString("chain") == "postrouting" && it.optString("action") == "change-ttl" &&
+                    it.optString("new-ttl") == "set:1" && it.optString("out-interface") == iface
+            }
+            .forEach { call("DELETE", "/ip/firewall/mangle/" + it.optString(".id")) }
     }
 
     // ---- cards ---------------------------------------------------------------------------

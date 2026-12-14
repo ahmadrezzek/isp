@@ -229,6 +229,9 @@ fun DashboardScreen(
                 }
             }
 
+            // Four lights: Google, the server, the router's gateway and one the owner picks.
+            ConnectionMonitorCard(vm)
+
             // Live WAN graph.
             SectionCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {

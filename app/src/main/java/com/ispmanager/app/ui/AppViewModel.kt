@@ -3,6 +3,10 @@ package com.ispmanager.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.awaitAll
+import com.ispmanager.app.data.AddonSnapshot
+import com.ispmanager.app.data.AddonState
+import com.ispmanager.app.data.Addons
 import com.ispmanager.app.data.AlertEvent
 import com.ispmanager.app.data.AppPrefs
 import com.ispmanager.app.data.CommentCodec
@@ -649,6 +653,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadSecurity() = exec { a -> security.value = a.securityInfo() }
+
+    // ---- add-ons ---------------------------------------------------------------
+
+    /** What the router has for the add-ons now; null until the first read. */
+    val addons = MutableStateFlow<AddonSnapshot?>(null)
+
+    fun loadAddons() = exec { a -> addons.value = a.addonSnapshot() }
+
+    fun addonStates(): Map<String, AddonState> = addons.value?.let { Addons.states(it) }.orEmpty()
+
+    /** Turns an add-on on or off. The state is read again afterwards, also when the router refused part of it. */
+    fun setAddon(id: String, on: Boolean, title: String) {
+        val states = addonStates()
+        exec(if (on) tr("Turned on: %s", title) else tr("Turned off: %s", title)) { a ->
+            try {
+                if (on) a.enableAddon(id, appPrefs.wanPort) else a.disableAddon(id, Addons.keepLists(id, states))
+                logAct(
+                    if (on) tr("Turned on add-on: %s", title) else tr("Turned off add-on: %s", title),
+                    "addon.$id." + if (on) "on" else "off", true
+                )
+            } finally {
+                try { addons.value = a.addonSnapshot() } catch (e: Exception) { /* keep the old state on screen */ }
+            }
+        }
+    }
+
+    /** The hotspot-sharing block on one port of the router. */
+    fun setTtlBlock(iface: String, on: Boolean) {
+        exec(if (on) tr("Hotspot sharing blocked on %s", iface) else tr("Hotspot sharing allowed again on %s", iface)) { a ->
+            try {
+                if (on) a.addTtlBlock(iface) else a.removeTtlBlock(iface)
+                logAct(
+                    if (on) tr("Blocked hotspot sharing on %s", iface) else tr("Allowed hotspot sharing again on %s", iface),
+                    "addon.hotspot-ttl." + if (on) "on" else "off", true
+                )
+            } finally {
+                try { addons.value = a.addonSnapshot() } catch (e: Exception) { /* keep the old state on screen */ }
+            }
+        }
+    }
 
     // ---- plumbing --------------------------------------------------------------
 
@@ -1302,6 +1346,65 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 onResult(null, e.message ?: tr("Ping failed"))
             }
         }
+    }
+
+    // ---- connection checks on the main screen ---------------------------------
+
+    /** One check: average time and packet loss, or why it could not be read. */
+    class MonitorReading(val avgMs: Double?, val lossPercent: Int?, val error: String? = null)
+
+    val monitor = MutableStateFlow<Map<String, MonitorReading>>(emptyMap())
+
+    /** The address of the router's default gateway, found on the router. Null while unknown. */
+    val monitorGateway = MutableStateFlow<String?>(null)
+
+    /** The fourth check: the name and the address the owner chose. Both empty when none is set. */
+    val monitorCustom = MutableStateFlow(appPrefs.monitorLabel to appPrefs.monitorAddress)
+    private var gatewayAt = 0L
+
+    /** The server's address without the scheme, so the router can ping it. */
+    fun serverHost(): String = try {
+        java.net.URI(com.ispmanager.app.BuildConfig.SERVER_URL).host.orEmpty()
+    } catch (e: Exception) {
+        ""
+    }
+
+    fun setMonitorCustom(label: String, address: String) {
+        appPrefs.monitorLabel = label.trim()
+        appPrefs.monitorAddress = address.trim()
+        monitorCustom.value = appPrefs.monitorLabel to appPrefs.monitorAddress
+        monitor.value = monitor.value - "custom"
+    }
+
+    /** Pings the checks from the router, all at once. Called every few seconds while the main screen is open. */
+    suspend fun tickMonitor() {
+        val a = api() ?: return
+        val now = System.currentTimeMillis()
+        if (now - gatewayAt > 60_000 || (monitorGateway.value == null && now - gatewayAt > 15_000)) {
+            gatewayAt = now
+            try { monitorGateway.value = a.defaultGateway() } catch (e: Exception) { /* keep the last one */ }
+        }
+        val targets = mapOf(
+            "google" to "8.8.8.8",
+            "server" to serverHost(),
+            "gateway" to monitorGateway.value.orEmpty(),
+            "custom" to monitorCustom.value.second
+        ).filterValues { it.isNotBlank() }
+        val readings = kotlinx.coroutines.coroutineScope {
+            targets.map { (key, address) ->
+                async {
+                    key to try {
+                        val r = a.ping(address, 4)
+                        MonitorReading(r.avgMs, r.lossPercent)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        MonitorReading(null, null, e.message ?: tr("Ping failed"))
+                    }
+                }
+            }.awaitAll()
+        }
+        monitor.value = readings.toMap()
     }
 
     // ---- profiles ----------------------------------------------------------

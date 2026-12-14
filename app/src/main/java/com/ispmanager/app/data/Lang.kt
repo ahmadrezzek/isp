@@ -68,6 +68,15 @@ class AppPrefs(context: android.content.Context) {
         get() = prefs.getBoolean("outside_network", false)
         set(v) = prefs.edit().putBoolean("outside_network", v).apply()
 
+    /** The fourth check on the main screen: a name and an address (IP or domain) the owner chooses to help find faults. */
+    var monitorLabel: String
+        get() = prefs.getString("monitor_label", "") ?: ""
+        set(v) = prefs.edit().putString("monitor_label", v).apply()
+
+    var monitorAddress: String
+        get() = prefs.getString("monitor_address", "") ?: ""
+        set(v) = prefs.edit().putString("monitor_address", v).apply()
+
     var autoBackup: Boolean
         get() = prefs.getBoolean("auto_backup", false)
         set(v) = prefs.edit().putBoolean("auto_backup", v).apply()
