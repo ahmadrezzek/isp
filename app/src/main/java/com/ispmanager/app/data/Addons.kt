@@ -44,7 +44,9 @@ class AddonSnapshot(
     val queues: Map<String, String>,
     val natComments: Set<String>,
     /** The interfaces the hotspot-sharing rule covers. */
-    val ttlInterfaces: List<String>
+    val ttlInterfaces: List<String>,
+    /** Package profiles with a speed limit whose customers' queues are put at the top of the queue list (above the exemption queues). */
+    val profilesFirst: List<String> = emptyList()
 )
 
 object Addons {
@@ -187,30 +189,4 @@ object Addons {
         return ids.filter { it != id && states[it] != AddonState.OFF && specs.getValue(it).dns?.list == mine }
             .map { mine }.toSet()
     }
-
-    // ---- scripts: the domain lists are the only bulk part, so they go to the router as one small script ---------------
-
-    private fun esc(s: String) = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")
-
-    /** Adds the names that are missing. Names already there are left alone, and one failure does not stop the rest. */
-    fun dnsAddScript(dns: AddonDns): String {
-        val names = dns.domains.joinToString(";") { "\"" + esc(it) + "\"" }
-        val l = esc(dns.list)
-        return ":foreach d in={$names} do={\n" +
-            "  :do {\n" +
-            "    :if ([:len [/ip dns static find where name=\$d and address-list=\"$l\"]] = 0) do={\n" +
-            "      /ip dns static add name=\$d type=FWD match-subdomain=yes address-list=\"$l\" comment=\"$l\"\n" +
-            "    }\n" +
-            "  } on-error={}\n" +
-            "}\n"
-    }
-
-    /** Removes every name that carries the list's comment. */
-    fun dnsRemoveScript(list: String): String {
-        val l = esc(list)
-        return ":do { /ip dns static remove [/ip dns static find where comment=\"$l\"] } on-error={}\n"
-    }
-
-    const val SCRIPT_NAME = "aramtek-addon"
-    const val SCRIPT_POLICY = "read,write,policy,test"
 }

@@ -1,6 +1,9 @@
 package com.ispmanager.app.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
@@ -365,16 +368,29 @@ class RouterApi(
      * The address of the next hop on the router's active default route, or null if it cannot be found.
      * A PPP connection has the interface name as its gateway, so then the address at the other end of the link is used.
      */
-    suspend fun defaultGateway(): String? {
-        val routes = objects(call("GET", "/ip/route?dst-address=" + enc("0.0.0.0/0") + "&.proplist=gateway,immediate-gw,distance,active,disabled"))
+    private suspend fun activeDefaultRoutes(): List<JSONObject> =
+        objects(call("GET", "/ip/route?dst-address=" + enc("0.0.0.0/0") + "&.proplist=gateway,immediate-gw,distance,active,disabled"))
             .filter { it.optString("active") == "true" && it.optString("disabled") != "true" }
             .sortedBy { it.optString("distance").toIntOrNull() ?: 255 }
-        for (r in routes) {
+
+    suspend fun defaultGateway(): String? {
+        for (r in activeDefaultRoutes()) {
             for (field in listOf("immediate-gw", "gateway")) {
                 val g = r.optString(field).substringBefore('%').trim()
                 if (isIpv4(g)) return g
                 if (g.isNotBlank()) peerAddress(g)?.let { return it }
             }
+        }
+        return null
+    }
+
+    /** The interface the active default route leaves through: the WAN port, or the connection's own name for PPPoE. */
+    suspend fun defaultRouteInterface(): String? {
+        for (r in activeDefaultRoutes()) {
+            r.optString("immediate-gw").substringAfter('%', "").trim().takeIf { it.isNotBlank() }?.let { return it }
+            r.optString("gateway").substringAfter('%', "").trim().takeIf { it.isNotBlank() }?.let { return it }
+            val g = r.optString("gateway").trim()
+            if (g.isNotBlank() && !isIpv4(g)) return g
         }
         return null
     }
@@ -845,6 +861,16 @@ class RouterApi(
     // ---- add-ons ---------------------------------------------------------------------------
     // What each add-on puts on the router is described in Addons.kt. Here is how it is read, switched on and removed.
 
+    /** Runs one router step. An answer with an error gets [what] in front, so the person can tell which step the router refused. */
+    private suspend fun <T> labelled(what: String, block: suspend () -> T): T =
+        try {
+            block()
+        } catch (e: RouterUnreachable) {
+            throw e
+        } catch (e: RouterException) {
+            throw RouterException(what + ": " + (e.message ?: ""), e.code)
+        }
+
     /** Adds a rule or queue at the top of its list. If the router will not take place-before, adds it and moves it up. */
     private suspend fun addFirst(path: String, body: JSONObject) {
         try {
@@ -890,22 +916,35 @@ class RouterApi(
         val nat = objects(call("GET", "/ip/firewall/nat?.proplist=comment")).map { it.optString("comment") }
         val queues = objects(call("GET", "/queue/simple?.proplist=name,packet-marks"))
             .associate { it.optString("name") to it.optString("packet-marks") }
+        // Package profiles whose customers' queues go to the top of the list, above the exemption queues. Not needed for the rest.
+        val profilesFirst = try {
+            objects(call("GET", "/ppp/profile?.proplist=name,rate-limit,insert-queue-before"))
+                .filter { it.optString("rate-limit").isNotBlank() && it.optString("insert-queue-before") != "bottom" }
+                .map { it.optString("name") }
+        } catch (e: RouterUnreachable) {
+            throw e
+        } catch (e: RouterException) {
+            emptyList()
+        }
         return AddonSnapshot(
             dns = dns,
             mangleComments = mangle.map { it.optString("comment") }.filter { it.isNotBlank() }.toSet(),
             filterComments = filter.filter { it.isNotBlank() }.toSet(),
             queues = queues,
             natComments = nat.filter { it.isNotBlank() }.toSet(),
-            ttlInterfaces = ttl.distinct()
+            ttlInterfaces = ttl.distinct(),
+            profilesFirst = profilesFirst
         )
     }
 
-    /** How the redirect rules leave out the traffic that comes from the internet: the WAN interface list, or else the chosen WAN port. */
+    /** How the redirect rules leave out the traffic that comes from the internet: the WAN interface list, or else the WAN port. */
     private suspend fun wanMatcher(wanPort: String): Pair<String, String> {
         val members = objects(call("GET", "/interface/list/member?list=WAN&.proplist=interface"))
         if (members.isNotEmpty()) return "in-interface-list" to "!WAN"
-        if (wanPort.isNotBlank()) return "in-interface" to "!$wanPort"
-        throw RouterException(tr("The router has no interface list called WAN. Choose the WAN port in Settings first, then try again."))
+        // No WAN list: the port chosen in the app, or else the one the default route leaves through.
+        val wan = wanPort.ifBlank { defaultRouteInterface().orEmpty() }
+        if (wan.isNotBlank()) return "in-interface" to "!$wan"
+        throw RouterException(tr("The router has no interface list called WAN and no default route. Choose the WAN port in Settings first, then try again."))
     }
 
     /** The router answers the customers' DNS itself (needed so the address lists fill), and DNS from customers is sent to it. */
@@ -922,11 +961,119 @@ class RouterApi(
         val queries = cur.optString("max-concurrent-queries").toLongOrNull() ?: 0L
         body.put("max-concurrent-queries", maxOf(queries, Addons.MAX_QUERIES).toString())
         if (cur.optString("servers").isBlank()) body.put("servers", Addons.FALLBACK_DNS_SERVERS)
-        call("PATCH", "/ip/dns", body)
+        labelled(tr("Could not set the router's DNS")) { call("PATCH", "/ip/dns", body) }
         for ((comment, protocol) in missing) {
             val rule = JSONObject().put("comment", comment)
             Addons.forceDnsRule(protocol, wan!!).forEach { (k, v) -> rule.put(k, v) }
-            addFirst("/ip/firewall/nat", rule)
+            labelled(tr("Could not add the DNS redirect rule")) { addFirst("/ip/firewall/nat", rule) }
+        }
+    }
+
+    /** The first DNS server the router uses, for routers that want a forwarder on every forwarding name. */
+    private suspend fun routerDnsServer(): String {
+        val cur = JSONObject(call("GET", "/ip/dns"))
+        return cur.optString("servers").ifBlank { cur.optString("dynamic-servers") }
+            .split(',').map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: Addons.FALLBACK_DNS_SERVERS.substringBefore(',')
+    }
+
+    /**
+     * Adds the names that are missing, one request each (four at a time), so the router's own words come back if it refuses one.
+     * The first name is added alone: if this router wants a forwarder (forward-to) on every forwarding name, it is found out there.
+     */
+    private suspend fun addDnsNames(dns: AddonDns, have: Set<String>) {
+        val missing = dns.domains.filter { it !in have }
+        if (missing.isEmpty()) return
+        fun body(name: String, forwardTo: String?): JSONObject {
+            val o = JSONObject().put("name", name).put("type", "FWD").put("match-subdomain", "yes")
+                .put("address-list", dns.list).put("comment", dns.list)
+            if (forwardTo != null) o.put("forward-to", forwardTo)
+            return o
+        }
+        var forwardTo: String? = null
+        val first = missing.first()
+        try {
+            call("PUT", "/ip/dns/static", body(first, null))
+        } catch (e: RouterUnreachable) {
+            throw e
+        } catch (e: RouterException) {
+            if (!e.message.orEmpty().contains("forward", ignoreCase = true)) {
+                throw RouterException(tr("Could not add the DNS name %s", first) + ": " + e.message, e.code)
+            }
+            forwardTo = routerDnsServer()
+            labelled(tr("Could not add the DNS name %s", first)) { call("PUT", "/ip/dns/static", body(first, forwardTo)) }
+        }
+        for (chunk in missing.drop(1).chunked(4)) {
+            coroutineScope {
+                chunk.map { n ->
+                    async { labelled(tr("Could not add the DNS name %s", n)) { call("PUT", "/ip/dns/static", body(n, forwardTo)) } }
+                }.awaitAll()
+            }
+        }
+    }
+
+    /** Removes every name that carries the list's comment. */
+    private suspend fun removeDnsNames(list: String) {
+        val ids = objects(call("GET", "/ip/dns/static?.proplist=.id,comment"))
+            .filter { it.optString("comment") == list }.map { it.optString(".id") }
+        for (chunk in ids.chunked(4)) {
+            coroutineScope { chunk.map { id -> async { call("DELETE", "/ip/dns/static/$id") } }.awaitAll() }
+        }
+    }
+
+    /**
+     * The exemption queue: a simple queue that only matches a packet mark, with a 1G limit. The owner's own routers have it with
+     * target="" ; if this router does not take that through the web service, an omitted target and then 0.0.0.0/0 are tried
+     * (the same thing, since the packet mark is what the queue matches).
+     */
+    private suspend fun addExemptQueue(q: AddonQueue) {
+        var firstError: RouterException? = null
+        for (target in listOf("", null, "0.0.0.0/0")) {
+            val body = JSONObject().put("name", q.name).put("packet-marks", q.mark).put("max-limit", "1G/1G")
+                .put("comment", "FREE: " + q.name)
+            if (target != null) body.put("target", target)
+            try {
+                addFirst("/queue/simple", body)
+                return
+            } catch (e: RouterUnreachable) {
+                throw e
+            } catch (e: RouterException) {
+                if (firstError == null) firstError = e
+            }
+        }
+        throw firstError ?: RouterException(tr("Request failed"))
+    }
+
+    /**
+     * A customer's package queue is made by the PPP profile. By default it goes to the top of the queue list, above the
+     * exemption queues, and the router uses the first queue that matches a packet, so the exemption would never be reached.
+     * Makes the profiles that have a speed limit put those queues last.
+     */
+    private suspend fun placeCustomerQueuesLast() {
+        val profiles = labelled(tr("Could not read the package profiles")) {
+            objects(call("GET", "/ppp/profile?.proplist=.id,name,rate-limit,insert-queue-before"))
+        }.filter { it.optString("rate-limit").isNotBlank() && it.optString("insert-queue-before") != "bottom" }
+        for (p in profiles) {
+            labelled(tr("Could not change the package profile %s", p.optString("name"))) {
+                call("PATCH", "/ppp/profile/" + p.optString(".id"), JSONObject().put("insert-queue-before", "bottom"))
+            }
+        }
+    }
+
+    /** Removes what the add-on made. A DNS list that another add-on still needs stays. */
+    private suspend fun removeAddonParts(spec: AddonSpec, keepLists: Set<String>) {
+        labelled(tr("Could not remove the firewall rules")) {
+            removeByComment("/ip/firewall/mangle", spec.mangle.map { it.comment }.toSet())
+            removeByComment("/ip/firewall/filter", spec.filter.map { it.comment }.toSet())
+        }
+        spec.queue?.let { q ->
+            labelled(tr("Could not remove the queue %s", q.name)) {
+                objects(call("GET", "/queue/simple?.proplist=.id,name,packet-marks"))
+                    .filter { it.optString("name") == q.name && it.optString("packet-marks").split(',').contains(q.mark) }
+                    .forEach { call("DELETE", "/queue/simple/" + it.optString(".id")) }
+            }
+        }
+        spec.dns?.let { d ->
+            if (d.list !in keepLists) labelled(tr("Could not remove the DNS names")) { removeDnsNames(d.list) }
         }
     }
 
@@ -935,20 +1082,6 @@ class RouterApi(
         objects(call("GET", "$path?.proplist=.id,comment"))
             .filter { it.optString("comment") in comments }
             .forEach { call("DELETE", "$path/" + it.optString(".id")) }
-    }
-
-    /** Removes what the add-on made. A DNS list that another add-on still needs stays. */
-    private suspend fun removeAddonParts(spec: AddonSpec, keepLists: Set<String>) {
-        removeByComment("/ip/firewall/mangle", spec.mangle.map { it.comment }.toSet())
-        removeByComment("/ip/firewall/filter", spec.filter.map { it.comment }.toSet())
-        spec.queue?.let { q ->
-            objects(call("GET", "/queue/simple?.proplist=.id,name,packet-marks"))
-                .filter { it.optString("name") == q.name && it.optString("packet-marks").split(',').contains(q.mark) }
-                .forEach { call("DELETE", "/queue/simple/" + it.optString(".id")) }
-        }
-        spec.dns?.let { d ->
-            if (d.list !in keepLists) runTemporaryScript(Addons.SCRIPT_NAME, Addons.dnsRemoveScript(d.list), Addons.SCRIPT_POLICY)
-        }
     }
 
     /**
@@ -962,10 +1095,11 @@ class RouterApi(
         spec.conflict?.let { other ->
             removeAddonParts(Addons.specs.getValue(other), setOfNotNull(spec.dns?.list))
         }
+        if (spec.queue != null) placeCustomerQueuesLast()
         spec.dns?.let { d ->
             val have = snap.dns[d.list].orEmpty()
             if (d.domains.any { it !in have }) {
-                runTemporaryScript(Addons.SCRIPT_NAME, Addons.dnsAddScript(d), Addons.SCRIPT_POLICY)
+                addDnsNames(d, have)
                 val now = addonSnapshot().dns[d.list].orEmpty()
                 val added = d.domains.count { it in now }
                 if (added < d.domains.size) {
@@ -975,15 +1109,15 @@ class RouterApi(
         }
         spec.queue?.let { q ->
             if (snap.queues[q.name]?.split(',')?.contains(q.mark) != true) {
-                addFirst(
-                    "/queue/simple",
-                    JSONObject().put("name", q.name).put("packet-marks", q.mark).put("max-limit", "1G/1G")
-                        .put("target", "").put("comment", "FREE: " + q.name)
-                )
+                labelled(tr("Could not add the queue %s", q.name)) { addExemptQueue(q) }
             }
         }
-        spec.mangle.filter { it.comment !in snap.mangleComments }.forEach { addFirst("/ip/firewall/mangle", ruleBody(it)) }
-        spec.filter.filter { it.comment !in snap.filterComments }.forEach { addFirst("/ip/firewall/filter", ruleBody(it)) }
+        for (r in spec.mangle.filter { it.comment !in snap.mangleComments }) {
+            labelled(tr("Could not add the rule \"%s\"", r.comment)) { addFirst("/ip/firewall/mangle", ruleBody(r)) }
+        }
+        for (r in spec.filter.filter { it.comment !in snap.filterComments }) {
+            labelled(tr("Could not add the rule \"%s\"", r.comment)) { addFirst("/ip/firewall/filter", ruleBody(r)) }
+        }
         if (Addons.state(spec, addonSnapshot()) != AddonState.ON) {
             throw RouterException(tr("The router did not finish setting this up. Open it again to finish."))
         }
@@ -1004,11 +1138,13 @@ class RouterApi(
     suspend fun addTtlBlock(iface: String) {
         if (iface.isBlank()) throw RouterException(tr("Choose the port first."))
         if (iface in addonSnapshot().ttlInterfaces) return
-        call(
-            "PUT", "/ip/firewall/mangle",
-            JSONObject().put("chain", "postrouting").put("action", "change-ttl").put("new-ttl", "set:1")
-                .put("out-interface", iface).put("comment", Addons.TTL_COMMENT)
-        )
+        labelled(tr("Could not add the rule \"%s\"", Addons.TTL_COMMENT)) {
+            call(
+                "PUT", "/ip/firewall/mangle",
+                JSONObject().put("chain", "postrouting").put("action", "change-ttl").put("new-ttl", "set:1")
+                    .put("out-interface", iface).put("comment", Addons.TTL_COMMENT)
+            )
+        }
     }
 
     suspend fun removeTtlBlock(iface: String) {

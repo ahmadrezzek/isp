@@ -1338,6 +1338,18 @@ object ArabicStrings {
         "%s ms · loss %s%%" to "%s ms · فقد %s%%",
         "The router has no tunnel interface called %s. Run the setup again to link it." to "ليس في الراوتر واجهة نفق باسم %s. شغّل الإعداد مجدداً لربطه.",
         "The tunnel interface is missing. Linking again." to "واجهة النفق غير موجودة. يعاد الربط.",
-        "Could not read the router's interfaces" to "تعذّرت قراءة واجهات الراوتر"
+        "Could not read the router's interfaces" to "تعذّرت قراءة واجهات الراوتر",
+        "The router has no interface list called WAN and no default route. Choose the WAN port in Settings first, then try again." to "ليس في الراوتر قائمة واجهات باسم WAN ولا مسار افتراضي. اختر منفذ WAN من الإعدادات أولاً ثم حاول مجدداً.",
+        "Could not set the router's DNS" to "تعذّر ضبط DNS الراوتر",
+        "Could not add the DNS redirect rule" to "تعذّرت إضافة قاعدة إعادة توجيه DNS",
+        "Could not add the DNS name %s" to "تعذّرت إضافة اسم DNS ‏%s",
+        "Could not add the queue %s" to "تعذّرت إضافة الطابور %s",
+        "Could not add the rule \"%s\"" to "تعذّرت إضافة القاعدة \"%s\"",
+        "Could not read the package profiles" to "تعذّرت قراءة بروفايلات الباقات",
+        "Could not change the package profile %s" to "تعذّر تعديل بروفايل الباقة %s",
+        "Could not remove the firewall rules" to "تعذّرت إزالة قواعد الجدار الناري",
+        "Could not remove the queue %s" to "تعذّرت إزالة الطابور %s",
+        "Could not remove the DNS names" to "تعذّرت إزالة أسماء DNS",
+        "It also sets %s package profiles to put the customer's queue after the exemption queues, because the router uses the first queue that matches. Customers already connected are not affected by this change." to "ويضبط أيضاً %s بروفايل باقات ليضع طابور الزبون بعد طوابير الاستثناء، لأن الراوتر يستعمل أول طابور يطابق الحزمة. الزبائن المتصلون الآن لا يتأثرون بهذا التغيير."
     )
 }

@@ -659,7 +659,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** What the router has for the add-ons now; null until the first read. */
     val addons = MutableStateFlow<AddonSnapshot?>(null)
 
-    fun loadAddons() = exec { a -> addons.value = a.addonSnapshot() }
+    /** Why the last add-on request failed, shown on the screen until the next one works. */
+    val addonError = MutableStateFlow<String?>(null)
+
+    fun loadAddons() = exec { a ->
+        try {
+            addons.value = a.addonSnapshot()
+            addonError.value = null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            addonError.value = e.message ?: tr("Request failed")
+            throw e
+        }
+    }
 
     fun addonStates(): Map<String, AddonState> = addons.value?.let { Addons.states(it) }.orEmpty()
 
@@ -669,10 +682,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         exec(if (on) tr("Turned on: %s", title) else tr("Turned off: %s", title)) { a ->
             try {
                 if (on) a.enableAddon(id, appPrefs.wanPort) else a.disableAddon(id, Addons.keepLists(id, states))
+                addonError.value = null
                 logAct(
                     if (on) tr("Turned on add-on: %s", title) else tr("Turned off add-on: %s", title),
                     "addon.$id." + if (on) "on" else "off", true
                 )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                addonError.value = e.message ?: tr("Request failed")
+                throw e
             } finally {
                 try { addons.value = a.addonSnapshot() } catch (e: Exception) { /* keep the old state on screen */ }
             }
@@ -684,10 +703,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         exec(if (on) tr("Hotspot sharing blocked on %s", iface) else tr("Hotspot sharing allowed again on %s", iface)) { a ->
             try {
                 if (on) a.addTtlBlock(iface) else a.removeTtlBlock(iface)
+                addonError.value = null
                 logAct(
                     if (on) tr("Blocked hotspot sharing on %s", iface) else tr("Allowed hotspot sharing again on %s", iface),
                     "addon.hotspot-ttl." + if (on) "on" else "off", true
                 )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                addonError.value = e.message ?: tr("Request failed")
+                throw e
             } finally {
                 try { addons.value = a.addonSnapshot() } catch (e: Exception) { /* keep the old state on screen */ }
             }

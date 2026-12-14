@@ -7,8 +7,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -75,6 +77,7 @@ fun AddonsScreen(vm: AppViewModel) {
     val snap by vm.addons.collectAsStateWithLifecycle()
     val ports by vm.ports.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
+    val error by vm.addonError.collectAsStateWithLifecycle()
     val states = remember(snap) { snap?.let { Addons.states(it) } }
     var pending by remember { mutableStateOf<Pending?>(null) }
     var pickPort by remember { mutableStateOf(false) }
@@ -92,6 +95,15 @@ fun AddonsScreen(vm: AppViewModel) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             FreeAllCard(vm)
+
+            error?.let { msg ->
+                Surface(color = Ui.BadBg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(msg, color = Ui.Bad, fontSize = 13.sp)
+                        TextButton(onClick = { vm.loadAddons() }, enabled = !loading) { Text("Try again") }
+                    }
+                }
+            }
 
             addonInfos.forEach { info ->
                 val spec = Addons.specs.getValue(info.id)
@@ -115,8 +127,14 @@ fun AddonsScreen(vm: AppViewModel) {
                             enabled = state != null && !loading,
                             onCheckedChange = { on ->
                                 val other = spec.conflict?.takeIf { (states?.get(it) ?: AddonState.OFF) != AddonState.OFF }
+                                val order = snap?.profilesFirst.orEmpty()
                                 val text = if (on) {
-                                    changeText(spec) + if (other != null) " " + tr("This turns off the other speed-test add-on first.") else ""
+                                    changeText(spec) +
+                                        (if (spec.queue != null && order.isNotEmpty()) " " + tr(
+                                            "It also sets %s package profiles to put the customer's queue after the exemption queues, because the router uses the first queue that matches. Customers already connected are not affected by this change.",
+                                            order.size
+                                        ) else "") +
+                                        (if (other != null) " " + tr("This turns off the other speed-test add-on first.") else "")
                                 } else {
                                     tr("Removes the rules this add-on made. The router's DNS settings stay as they are.")
                                 }
