@@ -8,7 +8,7 @@ import { loadConfig } from '../src/config.js';
 import { openDb } from '../src/db.js';
 import { NoneAdapter } from '../src/wg.js';
 import { createApp } from '../src/app.js';
-import { buildEnrollScript, rsEscape } from '../src/routeros-script.js';
+import { buildEnrollScript, rsEscape, schedulerSpecs } from '../src/routeros-script.js';
 import { hashPassword, nowIso } from '../src/util.js';
 
 const SERVER_KEY = 'aP3syXaeKgXOJnduePREpXCVG3eRKLxoETXgYctSOiA=';
@@ -101,6 +101,33 @@ describe('script generation', () => {
     assert.match(fetch, / check-certificate=yes/);
     assert.doesNotMatch(fetch, /output=user/);
     assert.equal(lines.length, 3);
+  });
+
+  test('no upload fetch carries output=none: RouterOS 7 refuses it with upload=yes, so the backup never left the router', () => {
+    const s = buildEnrollScript(ARGS);
+    for (const name of ['evb', 'evbb']) {
+      const fetches = storedScript(s, name).split('\n').filter((l) => l.startsWith('/tool fetch'));
+      assert.equal(fetches.length, 1, `${name}: exactly one fetch`);
+      assert.match(fetches[0], / upload=yes /);
+      assert.doesNotMatch(fetches[0], /\boutput=/, `${name}: an upload fetch must not set output`);
+    }
+    // The heartbeat reads the server's answer (a download-type fetch), where output=none is allowed and kept.
+    assert.match(storedScript(s, 'ev'), / output=none /);
+  });
+
+  test('the scheduler specs the app repairs from are exactly what the enrollment script stores', () => {
+    const s = buildEnrollScript(ARGS);
+    const specs = schedulerSpecs('https://aramtek.tech', 7);
+    assert.deepEqual(specs.map((x) => x.name), ['aramtek-heartbeat', 'aramtek-backup', 'aramtek-backup-bin']);
+    const expr = { 'aramtek-heartbeat': 'ev', 'aramtek-backup': 'evb', 'aramtek-backup-bin': 'evbb' };
+    for (const x of specs) {
+      assert.equal((x.onEvent.match(/\$RTOKEN/g) ?? []).length, 1, `${x.name}: one token placeholder`);
+      assert.equal(storedScript(s, expr[x.name]), x.onEvent.replace('$RTOKEN', TOKEN), `${x.name}: same text as the enrollment script`);
+      assert.match(s, new RegExp(`^add name="${x.name}" interval=${x.interval} on-event=\\$${expr[x.name]}$`, 'm'), `${x.name}: same interval`);
+      // The app's limited user can only create schedulers whose policy it holds itself.
+      for (const p of x.policy.split(',')) assert.ok(['read', 'write', 'test', 'sensitive', 'ftp'].includes(p), `${x.name}: policy ${p} is one the app's user has`);
+      if (x.onEvent.includes('upload=yes')) assert.doesNotMatch(x.onEvent, /\boutput=/, `${x.name}: no output with upload`);
+    }
   });
 
   test('the three schedulers are created under their own names and intervals', () => {
@@ -201,6 +228,29 @@ describe('enrollment and heartbeat over HTTP', () => {
   test('the script is refused without a session', async () => {
     const r = await call('GET', `/routers/${routerId}/script`);
     assert.equal(r.status, 401);
+  });
+
+  test('the scheduler texts are refused without a session, and for a router that is not the account\'s', async () => {
+    const none = await call('GET', `/routers/${routerId}/schedulers`);
+    assert.equal(none.status, 401);
+    const other = await call('GET', `/routers/${routerId + 999}/schedulers`, undefined, { Authorization: `Bearer ${clientToken}` });
+    assert.equal(other.status, 404);
+  });
+
+  test('the client gets the scheduler texts with a token placeholder and no secret in them', async () => {
+    const r = await call('GET', `/routers/${routerId}/schedulers`, undefined, { Authorization: `Bearer ${clientToken}` });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.body.token_placeholder, '$RTOKEN');
+    assert.deepEqual(r.body.schedulers.map((x) => x.name), ['aramtek-heartbeat', 'aramtek-backup', 'aramtek-backup-bin']);
+    for (const x of r.body.schedulers) {
+      assert.equal((x.on_event.match(/\$RTOKEN/g) ?? []).length, 1, `${x.name}: placeholder once`);
+      assert.ok(x.interval && x.policy, `${x.name}: interval and policy given`);
+      assert.ok(x.on_event.includes(`/routers/${routerId}/`), `${x.name}: points at this router`);
+    }
+    const bak = r.body.schedulers.filter((x) => x.on_event.includes('upload=yes'));
+    assert.equal(bak.length, 2);
+    for (const x of bak) assert.doesNotMatch(x.on_event, /output=/);
+    assert.ok(!r.text.includes('PRIVATE') && !r.text.includes('enroll'), 'nothing secret in the answer');
   });
 
   test('the router enrolls with its public key and receives a long-term token', async () => {

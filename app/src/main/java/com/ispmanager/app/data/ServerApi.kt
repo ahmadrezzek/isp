@@ -80,6 +80,18 @@ object ServerApi {
     fun addRouter(token: String, serial: String, name: String): Int =
         call("POST", "/routers", JSONObject().put("serial", serial).put("name", name), token = token).getInt("id")
 
+    /**
+     * The code of the router's three ARAM-TEK schedulers (heartbeat and two backups) as the server wants them,
+     * with [SetupHealth.PLACEHOLDER] where the router's token goes. The app checks the router against it.
+     */
+    fun schedulerSpecs(token: String, routerId: Int): List<SchedulerSpec> {
+        val arr = call("GET", "/routers/$routerId/schedulers", token = token).getJSONArray("schedulers")
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            SchedulerSpec(o.getString("name"), o.getString("interval"), o.getString("policy"), o.getString("on_event"))
+        }
+    }
+
     /** Enrollment script for one router. Paste it into the router's terminal. Valid for a limited time. */
     fun routerScript(token: String, routerId: Int): String {
         val req = Request.Builder().url(BuildConfig.SERVER_URL + "/routers/$routerId/script")

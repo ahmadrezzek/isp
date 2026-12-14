@@ -44,9 +44,13 @@ import com.ispmanager.app.data.disconnectHint
 import com.ispmanager.app.data.mbps
 import com.ispmanager.app.data.payStatus
 import com.ispmanager.app.service.StatusWidget
+import com.ispmanager.app.data.ServerApi
+import com.ispmanager.app.data.SetupHealth
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -204,7 +208,64 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         outside.value = outsideNetwork
         apiCache = null
         started.value = true
-        if (activeConn() != null) refresh()
+        if (activeConn() != null) {
+            refresh()
+            checkSetup()
+        }
+    }
+
+    // ---- the router's ARAM-TEK setup, checked every time the app connects ------------------------
+
+    private var setupChecking = false
+
+    /**
+     * Looks at what the router should have for ARAM-TEK (the tunnel, the heartbeat, the two backup schedulers) and
+     * puts right what the app's user is allowed to. Only ARAM-TEK's own schedulers are touched, never the customers'
+     * data. A router the server does not know, an unreachable server or router: nothing happens, the next connection tries again.
+     */
+    private fun checkSetup() {
+        val a = api() ?: return
+        if (setupChecking) return
+        setupChecking = true
+        viewModelScope.launch {
+            try {
+                val token = session.token ?: return@launch
+                val rows = withContext(Dispatchers.IO) { ServerApi.routers(token) }
+                if (rows.length() == 0) return@launch
+                val row = rows.getJSONObject(0)
+                val routerId = row.optInt("id")
+                if (routerId == 0) return@launch
+                // The account has one router. If this connection is another one (another serial), leave it alone.
+                val serial = a.identity().serial
+                val linkedSerial = if (row.isNull("serial")) "" else row.optString("serial")
+                if (serial != null && linkedSerial.isNotBlank() && !serial.equals(linkedSerial, ignoreCase = true)) return@launch
+                val specs = withContext(Dispatchers.IO) { ServerApi.schedulerSpecs(token, routerId) }
+                val report = a.inspectSetup(specs)
+                if (!report.tunnelThere) {
+                    message.value = tr("The router's tunnel is missing, so the app cannot reach it from outside. Run the router setup again.")
+                }
+                if (report.problems.isEmpty()) return@launch
+                val names = report.problems.joinToString(" · ") { SetupHealth.label(it.spec.name) }
+                if (report.token == null) {
+                    message.value = tr("The router's backup schedules are missing and cannot be restored from here: %s. Run the router setup again.", names)
+                    return@launch
+                }
+                val fixed = a.repairSchedulers(report.problems, report.token)
+                val text = fixed.joinToString(" · ") { SetupHealth.label(it) }
+                message.value = tr("The router's setup was corrected: %s", text)
+                logAct(tr("Corrected the router's setup: %s", text), "router.setup.repair", true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: com.ispmanager.app.data.RouterUnreachable) {
+                // The router is not reachable right now; the next connection checks again.
+            } catch (e: com.ispmanager.app.data.ServerException) {
+                // The server is not reachable, or does not have this yet; the next connection checks again.
+            } catch (e: Exception) {
+                message.value = tr("Could not check the router's setup: %s", e.message ?: tr("Request failed"))
+            } finally {
+                setupChecking = false
+            }
+        }
     }
 
     /** Remembers the router's tunnel address without reloading anything. */

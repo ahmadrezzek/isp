@@ -39,7 +39,7 @@ import { createVpnAccess } from './vpn.js';
 import { createReleases } from './releases.js';
 import { createRouterBackups } from './router-backups.js';
 import { createClientActions, ActionError } from './client-actions.js';
-import { buildEnrollScript } from './routeros-script.js';
+import { buildEnrollScript, schedulerSpecs } from './routeros-script.js';
 
 // ---- tiny helpers -------------------------------------------------------------------
 
@@ -557,6 +557,24 @@ export function createApp(db, cfg, wgAdapter) {
           res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(script) });
           res.end(script);
           return;
+        }
+
+        // GET /routers/:id/schedulers — the text of the three ARAM-TEK schedulers (heartbeat and two backups), with
+        // $RTOKEN where the router's long-term token goes. The app checks the router against it every time it
+        // connects and repairs what is wrong. The token itself is not here: the app reads it from the router.
+        if (method === 'GET' && parts.length === 3 && parts[2] === 'schedulers') {
+          if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
+          const router = db.prepare('SELECT id FROM routers WHERE id = ? AND account_id = ?').get(routerId, req.account.id);
+          if (!router) return err(res, 404, 'not found');
+          if (!cfg.publicUrl.startsWith('https://') || cfg.publicUrl.includes('example.com')) {
+            return err(res, 503, 'server is not configured for enrollment (PUBLIC_URL must be set)');
+          }
+          return ok(res, {
+            token_placeholder: '$RTOKEN',
+            schedulers: schedulerSpecs(cfg.publicUrl, routerId).map((x) => ({
+              name: x.name, interval: x.interval, policy: x.policy, on_event: x.onEvent,
+            })),
+          });
         }
 
         // POST /routers/:id/ping — enrollment. The one-time enroll token authenticates the router.

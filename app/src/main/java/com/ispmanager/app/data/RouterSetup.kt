@@ -198,10 +198,28 @@ object RouterSetup {
             } catch (e: Exception) { false }
             // The router reports to the server over the internet, so it can be online without its tunnel interface.
             val tunnelThere = online && within(tr("Could not read the router's interfaces")) { adminApi.hasInterface(TUNNEL_IF) }
+            // The heartbeat can run while the backup schedulers are missing (a router set up by an older script) or hold
+            // code the router refuses. The server says what they should be. An old server that does not say: skip this check.
+            var schedulerProblems = emptyList<SchedulerProblem>()
+            var corrected: String? = null
             if (online && tunnelThere) {
-                report(step, StepState.Done, tr("Already linked and online"))
+                val specs = try { io { ServerApi.schedulerSpecs(token, routerId) } } catch (e: ServerException) { null }
+                if (specs != null) {
+                    val found = within(tr("Could not read the router's schedulers")) { adminApi.inspectSetup(specs) }
+                    schedulerProblems = found.problems
+                    if (schedulerProblems.isNotEmpty() && found.token != null) {
+                        // The router's own token is in the heartbeat: put the schedulers right with it. No new tunnel key.
+                        val fixed = within(tr("Could not correct the router's schedulers")) { adminApi.repairSchedulers(schedulerProblems, found.token) }
+                        corrected = fixed.joinToString(" · ") { SetupHealth.label(it) }
+                        schedulerProblems = emptyList()
+                    }
+                }
+            }
+            if (online && tunnelThere && schedulerProblems.isEmpty()) {
+                report(step, StepState.Done, if (corrected == null) tr("Already linked and online") else tr("Already linked and online. Corrected: %s", corrected))
             } else {
-                if (online) report(step, StepState.Running, tr("The tunnel interface is missing. Linking again."))
+                if (online && tunnelThere) report(step, StepState.Running, tr("The router has no usable backup schedules. Linking again."))
+                else if (online) report(step, StepState.Running, tr("The tunnel interface is missing. Linking again."))
                 if (!versionAtLeast(ident.version, 7, 13)) {
                     throw SetupFailure(tr("Linking needs RouterOS 7.13 or newer. This router has %s. Update it first.", ident.version))
                 }
@@ -228,7 +246,17 @@ object RouterSetup {
                 if (!linked) {
                     throw SetupFailure(tr("The router did not report to the server. Check that it has internet and the right date and time, then try again."))
                 }
-                report(step, StepState.Done, tr("Linked to your account"))
+                // The new schedulers must be what the server wants. If not, the server is older than this app.
+                val after = try { io { ServerApi.schedulerSpecs(token, routerId) } } catch (e: ServerException) { null }
+                val left = if (after == null) emptyList<SchedulerProblem>() else within(tr("Could not read the router's schedulers")) { adminApi.inspectSetup(after).problems }
+                if (left.isEmpty()) {
+                    report(step, StepState.Done, tr("Linked to your account"))
+                } else {
+                    report(
+                        step, StepState.Warning,
+                        tr("Linked, but these are not as the server wants them: %s. Ask the owner to update the server, then run the setup again.", left.joinToString(" · ") { SetupHealth.label(it.spec.name) })
+                    )
+                }
             }
             val tunnelIp = row?.let { text(it, "tunnel_ip") }.orEmpty().ifBlank { null }
 

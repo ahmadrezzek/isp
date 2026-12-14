@@ -64,12 +64,16 @@ function heartbeatSource(baseUrl, routerId) {
  * The backup code that runs on a schedule. Same technique as the heartbeat: the token is spliced in at run
  * time inside its own quotes. The export is written first, then uploaded as the raw body of a PUT.
  * The file keeps the same name every time, so the router holds one copy, not a growing pile.
+ *
+ * No "output=none" here: RouterOS 7 (seen on 7.24) refuses it together with upload=yes ("'output' option can
+ * only be used for download"), and then the backup never leaves the router. The heartbeat is a download-type
+ * fetch (it reads the server's answer), so it keeps output=none.
  */
 function backupSource(baseUrl, routerId) {
   return [
     '/export show-sensitive file="aramtek-auto"',
     ':delay 3s',
-    `/tool fetch url="${baseUrl}/routers/${routerId}/backups?kind=rsc&trigger=auto" http-method=put upload=yes src-path="aramtek-auto.rsc" http-header-field=("Authorization: Bearer " . "$RTOKEN" . ",Content-Type: text/plain") output=none check-certificate=yes`,
+    `/tool fetch url="${baseUrl}/routers/${routerId}/backups?kind=rsc&trigger=auto" http-method=put upload=yes src-path="aramtek-auto.rsc" http-header-field=("Authorization: Bearer " . "$RTOKEN" . ",Content-Type: text/plain") check-certificate=yes`,
   ].join('\n');
 }
 
@@ -83,7 +87,7 @@ function backupBinarySource(baseUrl, routerId) {
   return [
     '/system backup save name="aramtek-auto" dont-encrypt=yes',
     ':delay 5s',
-    `/tool fetch url="${baseUrl}/routers/${routerId}/backups?kind=backup&trigger=auto" http-method=put upload=yes src-path="aramtek-auto.backup" http-header-field=("Authorization: Bearer " . "$RTOKEN" . ",Content-Type: application/octet-stream") output=none check-certificate=yes`,
+    `/tool fetch url="${baseUrl}/routers/${routerId}/backups?kind=backup&trigger=auto" http-method=put upload=yes src-path="aramtek-auto.backup" http-header-field=("Authorization: Bearer " . "$RTOKEN" . ",Content-Type: application/octet-stream") check-certificate=yes`,
   ].join('\n');
 }
 
@@ -101,6 +105,22 @@ function spliceToken(src) {
   const parts = src.split('$RTOKEN');
   if (parts.length !== 2) throw new Error('scheduler source needs exactly one token placeholder');
   return `("${rsEscape(parts[0])}" . $rtoken . "${rsEscape(parts[1])}")`;
+}
+
+/**
+ * The three ARAM-TEK schedulers, with a $RTOKEN placeholder in each on-event. The enrollment script builds them
+ * from these, and the app repairs a router's schedulers from the same text (GET /routers/:id/schedulers), so
+ * there is one place to change them. `policy` is what the scheduler needs and nothing more: the app's limited
+ * user can only create schedulers whose policy it holds itself.
+ */
+export function schedulerSpecs(baseUrl, routerId) {
+  const base = safeUrl(baseUrl);
+  const rid = safeNumber(routerId);
+  return [
+    { name: 'aramtek-heartbeat', interval: '1m', policy: 'read,write,test', onEvent: heartbeatSource(base, rid) },
+    { name: 'aramtek-backup', interval: BACKUP_POLL, policy: 'ftp,read,write,test,sensitive', onEvent: backupSource(base, rid) },
+    { name: 'aramtek-backup-bin', interval: BACKUP_BINARY_POLL, policy: 'ftp,read,write,test,sensitive', onEvent: backupBinarySource(base, rid) },
+  ];
 }
 
 // Whole tunnel network. The router accepts packets from the hub and from phones that reach it through the hub.

@@ -1350,6 +1350,20 @@ object ArabicStrings {
         "Could not remove the firewall rules" to "تعذّرت إزالة قواعد الجدار الناري",
         "Could not remove the queue %s" to "تعذّرت إزالة الطابور %s",
         "Could not remove the DNS names" to "تعذّرت إزالة أسماء DNS",
-        "It also sets %s package profiles to put the customer's queue after the exemption queues, because the router uses the first queue that matches. Customers already connected are not affected by this change." to "ويضبط أيضاً %s بروفايل باقات ليضع طابور الزبون بعد طوابير الاستثناء، لأن الراوتر يستعمل أول طابور يطابق الحزمة. الزبائن المتصلون الآن لا يتأثرون بهذا التغيير."
+        "It also sets %s package profiles to put the customer's queue after the exemption queues, because the router uses the first queue that matches. Customers already connected are not affected by this change." to "ويضبط أيضاً %s بروفايل باقات ليضع طابور الزبون بعد طوابير الاستثناء، لأن الراوتر يستعمل أول طابور يطابق الحزمة. الزبائن المتصلون الآن لا يتأثرون بهذا التغيير.",
+        "heartbeat" to "نبض الاتصال",
+        "configuration backup" to "نسخة الإعدادات",
+        "daily full backup" to "النسخة الكاملة اليومية",
+        "Could not correct the %s" to "تعذّر تصحيح %s",
+        "Could not read the router's schedulers" to "تعذّرت قراءة الجداول الزمنية في الراوتر",
+        "Could not correct the router's schedulers" to "تعذّر تصحيح الجداول الزمنية في الراوتر",
+        "Already linked and online. Corrected: %s" to "مرتبط ويعمل بالفعل. تم تصحيح: %s",
+        "The router has no usable backup schedules. Linking again." to "لا توجد في الراوتر جداول نسخ احتياطي صالحة. جارٍ الربط من جديد.",
+        "Linked, but these are not as the server wants them: %s. Ask the owner to update the server, then run the setup again." to "تم الربط، لكن هذه ليست كما يريدها الخادم: %s. اطلب من المالك تحديث الخادم ثم أعد تشغيل الإعداد.",
+        "The router's tunnel is missing, so the app cannot reach it from outside. Run the router setup again." to "نفق الراوتر غير موجود، لذلك لا يستطيع التطبيق الوصول إليه من الخارج. أعد تشغيل إعداد الراوتر.",
+        "The router's backup schedules are missing and cannot be restored from here: %s. Run the router setup again." to "جداول النسخ الاحتياطي ناقصة في الراوتر ولا يمكن استعادتها من هنا: %s. أعد تشغيل إعداد الراوتر.",
+        "The router's setup was corrected: %s" to "تم تصحيح إعداد الراوتر: %s",
+        "Corrected the router's setup: %s" to "تم تصحيح إعداد الراوتر: %s",
+        "Could not check the router's setup: %s" to "تعذّر فحص إعداد الراوتر: %s"
     )
 }

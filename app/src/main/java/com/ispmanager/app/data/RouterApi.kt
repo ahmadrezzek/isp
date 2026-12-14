@@ -743,6 +743,83 @@ class RouterApi(
     suspend fun hasInterface(name: String): Boolean =
         objects(call("GET", "/interface?name=" + enc(name) + "&.proplist=name")).isNotEmpty()
 
+    // ---- ARAM-TEK setup check (every time the app connects) ------------------------------------
+
+    /** The ARAM-TEK schedulers the router has now, with their code. The heartbeat comes first. */
+    private suspend fun aramtekSchedulers(): List<JSONObject> =
+        objects(call("GET", "/system/scheduler?.proplist=.id,name,interval,on-event,disabled"))
+            .filter { it.optString("name").startsWith("aramtek-") }
+            .sortedBy { it.optString("name") != "aramtek-heartbeat" }
+
+    /** Looks at the tunnel interface and the three schedulers against [specs] from the server. Changes nothing. */
+    suspend fun inspectSetup(specs: List<SchedulerSpec>): SetupReport {
+        val tunnel = hasInterface(RouterSetup.TUNNEL_IF)
+        val rows = aramtekSchedulers()
+        val token = SetupHealth.tokenFrom(rows.map { it.optString("on-event") })
+        return SetupReport(tunnel, token, SetupHealth.problems(specs, rows, token))
+    }
+
+    /** Puts the schedulers in [problems] right with the router's own [token]. Returns the scheduler names it fixed. */
+    suspend fun repairSchedulers(problems: List<SchedulerProblem>, token: String): List<String> {
+        val start = soonOnRouterClock()
+        val fixed = mutableListOf<String>()
+        for (p in problems) {
+            labelled(tr("Could not correct the %s", SetupHealth.label(p.spec.name))) { putScheduler(p, token, start) }
+            fixed += p.spec.name
+        }
+        return fixed
+    }
+
+    /** A time about a minute from now on the router's clock, so a corrected scheduler runs soon, not after a full interval. */
+    private suspend fun soonOnRouterClock(): String? =
+        try {
+            val parts = JSONObject(call("GET", "/system/clock")).optString("time").split(':').map { it.trim().toInt() }
+            if (parts.size != 3) null
+            else {
+                val s = (parts[0] * 3600 + parts[1] * 60 + parts[2] + 60) % 86400
+                String.format(java.util.Locale.US, "%02d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60)
+            }
+        } catch (e: RouterUnreachable) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+
+    private fun schedulerBody(spec: SchedulerSpec, token: String, start: String?): JSONObject =
+        JSONObject().put("interval", spec.interval).put("on-event", spec.onEvent.replace(SetupHealth.PLACEHOLDER, token))
+            .put("disabled", "false").also { b -> if (start != null) b.put("start-time", start) }
+
+    private suspend fun putScheduler(p: SchedulerProblem, token: String, start: String?) {
+        val spec = p.spec
+        if (p.id == null) {
+            call("PUT", "/system/scheduler", schedulerBody(spec, token, start).put("name", spec.name).put("policy", spec.policy))
+            return
+        }
+        try {
+            call("PATCH", "/system/scheduler/${p.id}", schedulerBody(spec, token, start))
+        } catch (e: RouterUnreachable) {
+            throw e
+        } catch (e: RouterException) {
+            // A scheduler with more rights than the app's user holds can refuse a change. Build the new one under a
+            // temporary name first, so the old one is never gone before its replacement exists.
+            val temp = spec.name + "-new"
+            findId("/system/scheduler", temp)?.let { call("DELETE", "/system/scheduler/$it") }
+            val created = JSONObject(
+                call("PUT", "/system/scheduler", schedulerBody(spec, token, start).put("name", temp).put("policy", spec.policy))
+            ).optString(".id")
+            try {
+                call("DELETE", "/system/scheduler/${p.id}")
+                call("PATCH", "/system/scheduler/$created", JSONObject().put("name", spec.name))
+            } catch (inner: RouterException) {
+                // Do not leave a second scheduler behind.
+                if (inner !is RouterUnreachable) {
+                    try { call("DELETE", "/system/scheduler/$created") } catch (_: Exception) { /* leave it */ }
+                }
+                throw inner
+            }
+        }
+    }
+
     /** Lets phones that come through the tunnel reach the router's secure web service. The rule goes first in the input chain. */
     suspend fun ensureTunnelRule(port: Int, tunnelNet: String, tunnelInterface: String) {
         if (!hasInterface(tunnelInterface)) {
@@ -961,7 +1038,8 @@ class RouterApi(
         val queries = cur.optString("max-concurrent-queries").toLongOrNull() ?: 0L
         body.put("max-concurrent-queries", maxOf(queries, Addons.MAX_QUERIES).toString())
         if (cur.optString("servers").isBlank()) body.put("servers", Addons.FALLBACK_DNS_SERVERS)
-        labelled(tr("Could not set the router's DNS")) { call("PATCH", "/ip/dns", body) }
+        // /ip/dns is a single settings page, not a list: it has no id to PATCH. RouterOS 7 sets it with POST .../set.
+        labelled(tr("Could not set the router's DNS")) { call("POST", "/ip/dns/set", body) }
         for ((comment, protocol) in missing) {
             val rule = JSONObject().put("comment", comment)
             Addons.forceDnsRule(protocol, wan!!).forEach { (k, v) -> rule.put(k, v) }
