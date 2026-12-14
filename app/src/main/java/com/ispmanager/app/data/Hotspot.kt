@@ -166,10 +166,15 @@ $END"""
 } on-error={}
 }"""
 
-    /** Test that runs on the router and writes its answers to the log, so the app can read what the router supports. */
-    fun selfTest(token: String): String = """:do { :local t [:timestamp]; :local s [:tostr ${'$'}t]; :local b [:totime ${'$'}s]; :log info ("isp-test:$token:ts=" . ${'$'}s . " diff=" . (${'$'}t - ${'$'}b)) } on-error={ :log info "isp-test:$token:ts-fail" }
-:do { :if ([:totime "1d"] > [:totime "12h"]) do={ :log info "isp-test:$token:cmp-ok" } else={ :log info "isp-test:$token:cmp-fail" } } on-error={ :log info "isp-test:$token:cmp-fail" }
-:do { :local c "card v=1d first=1w1d11:28:19 at=x"; :log info ("isp-test:$token:find=" . [:find ${'$'}c " first="]) } on-error={ :log info "isp-test:$token:find-fail" }"""
+    /**
+     * Test that runs on the router. Its answers go to the log and also to the comment of the test script itself,
+     * so they can still be read when the router does not keep script messages in its log.
+     */
+    fun selfTest(token: String, scriptName: String = "isp-selftest"): String = """:local out ""
+:do { :local t [:timestamp]; :local s [:tostr ${'$'}t]; :local b [:totime ${'$'}s]; :local a ("ts=" . ${'$'}s . " diff=" . (${'$'}t - ${'$'}b)); :set out (${'$'}out . ${'$'}a . "|"); :log info ("isp-test:$token:" . ${'$'}a) } on-error={ :set out (${'$'}out . "ts-fail|"); :log info "isp-test:$token:ts-fail" }
+:do { :if ([:totime "1d"] > [:totime "12h"]) do={ :set out (${'$'}out . "cmp-ok|"); :log info "isp-test:$token:cmp-ok" } else={ :set out (${'$'}out . "cmp-fail|"); :log info "isp-test:$token:cmp-fail" } } on-error={ :set out (${'$'}out . "cmp-fail|"); :log info "isp-test:$token:cmp-fail" }
+:do { :local c "card v=1d first=1w1d11:28:19 at=x"; :local a ("find=" . [:find ${'$'}c " first="]); :set out (${'$'}out . ${'$'}a . "|"); :log info ("isp-test:$token:" . ${'$'}a) } on-error={ :set out (${'$'}out . "find-fail|"); :log info "isp-test:$token:find-fail" }
+:do { /system script set [find where name="$scriptName"] comment=("isp-test:$token:" . ${'$'}out) } on-error={}"""
 
     /** The login script without the part that belongs to this app. */
     fun strip(onLogin: String): String =

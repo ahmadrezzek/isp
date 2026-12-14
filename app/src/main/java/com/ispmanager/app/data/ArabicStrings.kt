@@ -1335,6 +1335,9 @@ object ArabicStrings {
         "Measured from your router, not from this phone. If the server light is red but everything works, the server may be blocking ping." to "القياس من الراوتر وليس من هذا الهاتف. إن كان ضوء الخادم أحمر والعمل سليماً فقد يكون الخادم يمنع أمر ping.",
         "Choose a device or site to watch, for example the main tower or a camera. The router pings it." to "اختر جهازاً أو موقعاً لمراقبته، مثل البرج الرئيسي أو كاميرا. يرسل الراوتر ping إليه.",
         "IP address or domain" to "عنوان IP أو نطاق",
-        "%s ms · loss %s%%" to "%s ms · فقد %s%%"
+        "%s ms · loss %s%%" to "%s ms · فقد %s%%",
+        "The router has no tunnel interface called %s. Run the setup again to link it." to "ليس في الراوتر واجهة نفق باسم %s. شغّل الإعداد مجدداً لربطه.",
+        "The tunnel interface is missing. Linking again." to "واجهة النفق غير موجودة. يعاد الربط.",
+        "Could not read the router's interfaces" to "تعذّرت قراءة واجهات الراوتر"
     )
 }

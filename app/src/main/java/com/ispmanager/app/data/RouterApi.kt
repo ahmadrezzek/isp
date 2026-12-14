@@ -628,20 +628,33 @@ class RouterApi(
     }
 
     /**
-     * Runs a small script on the router and reads what it wrote to the log. Returns the answers
-     * (for example "ts=...", "cmp-ok", "find=0") without the token that tells them apart from other log lines.
+     * Runs a small script on the router and returns its answers (for example "ts=...", "cmp-ok", "find=0").
+     * They are read from the test script's own comment, which works whatever the router's log settings are;
+     * the log lines are only a second place to look.
      */
     suspend fun runSelfTest(): List<String> {
         val token = java.lang.Long.toString(System.currentTimeMillis() % 1_000_000L, 36)
         val name = "isp-selftest"
         findId("/system/script", name)?.let { call("DELETE", "/system/script/$it") }
         val created = JSONObject(call("PUT", "/system/script", JSONObject().put("name", name)
-            .put("source", HotspotScripts.selfTest(token)).put("policy", "read,write,policy,test")))
-        val id = created.optString(".id")
+            .put("source", HotspotScripts.selfTest(token, name)).put("policy", "read,write,policy,test")))
+        val id = created.optString(".id").ifBlank { findId("/system/script", name).orEmpty() }
         try {
             call("POST", "/system/script/run", JSONObject().put("number", id.ifBlank { name }))
-            kotlinx.coroutines.delay(1200)
             val prefix = "isp-test:$token:"
+            repeat(6) {
+                val comment = try {
+                    JSONObject(call("GET", "/system/script/${id.ifBlank { name }}")).optString("comment")
+                } catch (e: RouterUnreachable) {
+                    throw e
+                } catch (e: RouterException) {
+                    ""
+                }
+                if (comment.startsWith(prefix)) {
+                    return comment.removePrefix(prefix).split('|').map { it.trim() }.filter { it.isNotEmpty() }
+                }
+                kotlinx.coroutines.delay(500)
+            }
             return objects(call("GET", "/log?.proplist=message")).map { it.optString("message") }
                 .filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
         } finally {
@@ -710,8 +723,15 @@ class RouterApi(
         return cert?.optString("fingerprint")?.lowercase()?.replace(":", "")?.ifBlank { null }
     }
 
+    /** Whether the router has an interface with this name (any type). */
+    suspend fun hasInterface(name: String): Boolean =
+        objects(call("GET", "/interface?name=" + enc(name) + "&.proplist=name")).isNotEmpty()
+
     /** Lets phones that come through the tunnel reach the router's secure web service. The rule goes first in the input chain. */
     suspend fun ensureTunnelRule(port: Int, tunnelNet: String, tunnelInterface: String) {
+        if (!hasInterface(tunnelInterface)) {
+            throw RouterException(tr("The router has no tunnel interface called %s. Run the setup again to link it.", tunnelInterface))
+        }
         val comment = "aramtek-rest"
         val rule = JSONObject().put("chain", "input").put("action", "accept").put("protocol", "tcp")
             .put("dst-port", port.toString()).put("src-address", tunnelNet).put("in-interface", tunnelInterface)

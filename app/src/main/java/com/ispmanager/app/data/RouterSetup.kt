@@ -196,9 +196,12 @@ object RouterSetup {
             val online = seenAt.isNotBlank() && try {
                 Instant.now().epochSecond - Instant.parse(seenAt).epochSecond < 300
             } catch (e: Exception) { false }
-            if (online) {
+            // The router reports to the server over the internet, so it can be online without its tunnel interface.
+            val tunnelThere = online && within(tr("Could not read the router's interfaces")) { adminApi.hasInterface(TUNNEL_IF) }
+            if (online && tunnelThere) {
                 report(step, StepState.Done, tr("Already linked and online"))
             } else {
+                if (online) report(step, StepState.Running, tr("The tunnel interface is missing. Linking again."))
                 if (!versionAtLeast(ident.version, 7, 13)) {
                     throw SetupFailure(tr("Linking needs RouterOS 7.13 or newer. This router has %s. Update it first.", ident.version))
                 }
