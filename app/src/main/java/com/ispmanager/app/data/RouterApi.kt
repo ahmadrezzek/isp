@@ -385,7 +385,7 @@ class RouterApi(
     }
 
     /** The interface the active default route leaves through: the WAN port, or the connection's own name for PPPoE. */
-    suspend fun defaultRouteInterface(): String? {
+    private suspend fun defaultWanName(): String? {
         for (r in activeDefaultRoutes()) {
             r.optString("immediate-gw").substringAfter('%', "").trim().takeIf { it.isNotBlank() }?.let { return it }
             r.optString("gateway").substringAfter('%', "").trim().takeIf { it.isNotBlank() }?.let { return it }
@@ -942,7 +942,7 @@ class RouterApi(
         val members = objects(call("GET", "/interface/list/member?list=WAN&.proplist=interface"))
         if (members.isNotEmpty()) return "in-interface-list" to "!WAN"
         // No WAN list: the port chosen in the app, or else the one the default route leaves through.
-        val wan = wanPort.ifBlank { defaultRouteInterface().orEmpty() }
+        val wan = wanPort.ifBlank { defaultWanName().orEmpty() }
         if (wan.isNotBlank()) return "in-interface" to "!$wan"
         throw RouterException(tr("The router has no interface list called WAN and no default route. Choose the WAN port in Settings first, then try again."))
     }
