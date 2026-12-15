@@ -131,6 +131,20 @@ describe('script generation', () => {
     }
   });
 
+  test('a refused piece is named in the router log, and a finished upload says so', () => {
+    const s = buildEnrollScript(ARGS);
+    for (const name of ['evb', 'evbb']) {
+      const stored = storedScript(s, name);
+      const lines = stored.split('\n');
+      const at = lines.findIndex((l) => l.startsWith('/tool fetch'));
+      assert.equal(lines[at - 1], ':do {', `${name}: the fetch sits alone inside a :do block`);
+      assert.match(lines[at + 1], /^\} on-error=\{:log error \("aramtek backup: the server refused piece " \. \$seq /, `${name}: names the piece`);
+      assert.match(lines[at + 1], /:error \("aramtek backup stopped at piece " \. \$seq\)\}$/, `${name}: and stops, so the scheduler shows a failure`);
+      assert.match(stored, /:log info \("aramtek backup: " \. \$f \. " sent, " \. \$size \. " bytes in " \. \$seq \. " pieces"\)$/, `${name}: success is logged after the loop`);
+      assertWellFormed(stored, name);
+    }
+  });
+
   test('the scheduler specs the app repairs from are exactly what the enrollment script stores', () => {
     const s = buildEnrollScript(ARGS);
     const specs = schedulerSpecs('https://aramtek.tech', 7);

@@ -14,7 +14,7 @@
  *   POST /routers/:id/backups/part?kind=rsc|backup&trigger=auto&up=<id>&seq=0,1,2...&last=0|1&total=<bytes>[&enc=base64]
  *            Authorization: Bearer <router token>      body = this piece (base64 text when enc=base64: the binary backup)
  *
- * Pieces are kept in memory (one upload per router and kind, dropped after 15 minutes) and put together on the last one.
+ * Pieces are kept in memory (a few unfinished uploads per router, each dropped after 15 minutes) and put together on the last one.
  * The assembled file must be exactly total bytes, so a piece lost or changed on the way is refused (422), not stored.
  * From then on it is handled exactly like the single-request upload above.
  *
@@ -50,6 +50,8 @@ const KINDS = new Set(['rsc', 'backup']);
 /** One piece of a chunked upload: the router sends about 4 KB (base64 of the binary backup is a little more). */
 const PART_MAX_BYTES = 64 * 1024;
 const UPLOAD_TTL_MS = 15 * 60_000;
+/** Unfinished uploads one router may have open at the same time. */
+const MAX_OPEN_UPLOADS = 3;
 
 class BackupError extends Error {
   constructor(message, status = 400, headers = {}) { super(message); this.status = status; this.headers = headers; }
@@ -83,7 +85,25 @@ const cleanNote = (v) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim()
 const safeName = (s) => String(s).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'router';
 
 export function createRouterBackups(db, cfg, { clientActions } = {}) {
-  const busy = new Set();
+  /**
+   * One file is judged and stored at a time per router. A second upload that finishes while the first is still being
+   * stored waits its turn (and then finds the same file already there), instead of being refused.
+   */
+  const queues = new Map();
+  const oneAtATime = async (routerId, fn) => {
+    const before = queues.get(routerId) ?? Promise.resolve();
+    let done;
+    const mine = new Promise((resolve) => { done = resolve; });
+    const tail = before.then(() => mine);
+    queues.set(routerId, tail);
+    await before;
+    try {
+      return await fn();
+    } finally {
+      done();
+      if (queues.get(routerId) === tail) queues.delete(routerId);
+    }
+  };
   const dirOf = (routerId) => join(cfg.routerBackupDir, String(routerId));
   const fileOf = (row) => join(dirOf(row.router_id), `${row.id}.enc`);
 
@@ -187,14 +207,8 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
     if (Number.isFinite(declared) && declared > max) {
       throw new BackupError(`the file is larger than the ${Math.round(max / 1048576)} MB limit`, 413, { Connection: 'close' });
     }
-    if (busy.has(router.id)) throw new BackupError('another upload for this router is still being processed', 409);
-    busy.add(router.id);
-    try {
-      const body = await readRaw(req, max);
-      return await acceptFile(router, body, kind, trigger, note, res);
-    } finally {
-      busy.delete(router.id);
-    }
+    const body = await readRaw(req, max);
+    return oneAtATime(router.id, () => acceptFile(router, body, kind, trigger, note, res));
   }
 
   /** What the server does with a complete file, however it arrived: keep it or not, and answer. */
@@ -232,11 +246,21 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
 
   // ---- receiving a file in pieces ---------------------------------------------------
 
-  /** One unfinished upload per router and kind: { up, parts, bytes, total, at }. */
+  /**
+   * Unfinished uploads, keyed router:kind:up. Several can be open for one router at once: the scheduler and a run
+   * started by hand (or a slow run overlapping the next one) must not throw each other away. A router keeps at most
+   * MAX_OPEN_UPLOADS; starting one more drops the least recently used.
+   * { up, parts, bytes, total, at, lastSeq, lastSig }
+   */
   const uploads = new Map();
   const sweepUploads = () => {
     const now = Date.now();
     for (const [key, u] of uploads) if (now - u.at > UPLOAD_TTL_MS) uploads.delete(key);
+  };
+  const makeRoom = (routerId) => {
+    const mine = [...uploads].filter(([key]) => key.startsWith(`${routerId}:`));
+    mine.sort((a, b) => a[1].at - b[1].at);
+    while (mine.length >= MAX_OPEN_UPLOADS) uploads.delete(mine.shift()[0]);
   };
 
   async function receivePart(router, req, res, query) {
@@ -257,13 +281,21 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
 
     const body = await readRaw(req, PART_MAX_BYTES);
     sweepUploads();
-    const key = `${router.id}:${kind}`;
+    const key = `${router.id}:${kind}:${up}`;
+    const sig = createHash('sha256').update(body).digest('hex');
     let u = uploads.get(key);
     if (seq === 0) {
-      u = { up, parts: [], bytes: 0, total, at: Date.now() };
+      if (!u) makeRoom(router.id);
+      u = { up, parts: [], bytes: 0, total, at: Date.now(), lastSeq: -1, lastSig: '' };
       uploads.set(key, u);
-    } else if (!u || u.up !== up) {
-      throw new BackupError('this upload was not started, or it expired: send it again from the first piece', 409);
+    } else if (!u) {
+      // 410, not 409: the router log shows only the status text, and this one means "the server has no such upload".
+      throw new BackupError('this upload was not started, expired, or was dropped: send it again from the first piece', 410);
+    }
+    // The same piece again (a retry whose answer was lost) is taken once.
+    if (seq > 0 && seq === u.lastSeq && sig === u.lastSig && total === u.total) {
+      u.at = Date.now();
+      return send(res, 202, { received: u.bytes, of: total });
     }
     if (seq !== u.parts.length || total !== u.total) {
       uploads.delete(key);
@@ -285,19 +317,15 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
       throw new BackupError(`more data arrived than the ${total} bytes announced`, 422);
     }
     u.parts.push(piece);
+    u.lastSeq = seq;
+    u.lastSig = sig;
     u.at = Date.now();
 
     if (query.get('last') !== '1') return send(res, 202, { received: u.bytes, of: total });
 
     uploads.delete(key);
     if (u.bytes !== total) throw new BackupError(`the file arrived incomplete: ${u.bytes} of ${total} bytes`, 422);
-    if (busy.has(router.id)) throw new BackupError('another upload for this router is still being processed', 409);
-    busy.add(router.id);
-    try {
-      return await acceptFile(router, Buffer.concat(u.parts), kind, trigger, cleanNote(query.get('note')), res);
-    } finally {
-      busy.delete(router.id);
-    }
+    return oneAtATime(router.id, () => acceptFile(router, Buffer.concat(u.parts), kind, trigger, cleanNote(query.get('note')), res));
   }
 
   // ---- reading ----------------------------------------------------------------------
