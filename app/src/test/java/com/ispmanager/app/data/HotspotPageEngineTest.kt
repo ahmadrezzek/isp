@@ -79,10 +79,13 @@ class HotspotPageEngineTest {
         assertTrue(html.contains("\$(username)"))
         // ...while every placeholder-shaped or markup-shaped character the owner typed is neutralized.
         assertFalse(html.contains("\$(100)"))
-        assertFalse(html.contains("<b>"))
+        // The status template itself uses bold tags. Check the submitted note specifically.
+        assertFalse(html.contains("<b>اليوم</b>"))
+        assertTrue(html.contains("&lt;b&gt;اليوم&lt;/b&gt;"))
+        assertFalse(html.contains("\$(1)"))
+        assertTrue(html.contains("&lt;صيانة&gt;"))
         assertFalse(html.contains("<صيانة>"))
         assertTrue(html.contains("100"))
-        assertTrue(html.contains("&lt;b&gt;"))
     }
 
     /**
@@ -94,7 +97,9 @@ class HotspotPageEngineTest {
      * caught here instead of silently breaking subscriber logins in the field.
      */
     @Test fun `the embedded MD5 JavaScript is still exactly the externally-verified text`() {
-        val digest = MessageDigest.getInstance("SHA-256").digest(MD5_JS.toByteArray(Charsets.UTF_8))
+        // The verified text excludes the two newlines surrounding the Kotlin raw string.
+        val script = MD5_JS.removePrefix("\n").removeSuffix("\n")
+        val digest = MessageDigest.getInstance("SHA-256").digest(script.toByteArray(Charsets.UTF_8))
         val hex = digest.joinToString("") { "%02x".format(it) }
         assertEquals("5f29ea55b35e67cee29327775f6e596adc196ac9e819491a8264b7843fa36d5e", hex)
     }
