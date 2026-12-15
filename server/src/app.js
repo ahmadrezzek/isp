@@ -24,6 +24,7 @@
  * POST /admin/licences/:id/extend       – extend one licence after payment [admin key]
  * GET  /health                          – liveness probe (no auth)
  * PUT  /routers/:id/backups             – the router uploads an export (router token); see router-backups.js
+ * POST /routers/:id/backups/part        – the same, in pieces (what the router's scheduler does: fetch cannot upload files)
  * GET  /routers/:id/backups[/diff|/:id] – list, compare and download exports (own router only)
  * GET  /download/app.apk                – the live app release (Range supported); see releases.js
  * GET  /download/latest.json            – version, size and SHA-256 of the live release

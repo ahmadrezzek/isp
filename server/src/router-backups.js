@@ -7,6 +7,17 @@
  *   PUT|POST /routers/:id/backups?kind=rsc|backup&trigger=auto|manual&note=...
  *            Authorization: Bearer <router token>      body = the file, as it is
  *
+ * RouterOS "/tool fetch" cannot upload a file over HTTP ("only [s]ftp modes support upload", seen on 7.24) and a fetch
+ * can send at most about 4 KB in http-data. So the router's scheduler reads the file in small pieces
+ * (/file read) and posts them one by one:
+ *
+ *   POST /routers/:id/backups/part?kind=rsc|backup&trigger=auto&up=<id>&seq=0,1,2...&last=0|1&total=<bytes>[&enc=base64]
+ *            Authorization: Bearer <router token>      body = this piece (base64 text when enc=base64: the binary backup)
+ *
+ * Pieces are kept in memory (one upload per router and kind, dropped after 15 minutes) and put together on the last one.
+ * The assembled file must be exactly total bytes, so a piece lost or changed on the way is refused (422), not stored.
+ * From then on it is handled exactly like the single-request upload above.
+ *
  * The server decides whether to keep it (trigger=auto):
  *   - first export of this router                               -> stored ("first")
  *   - the configuration changed (subscribers do not count)      -> stored ("config_change")
@@ -36,6 +47,9 @@ import { diffRsc, diffToCsv, filterDiff, fingerprints, limitDiff, looksLikeRsc, 
 
 const MAX_DIFF_ITEMS = 5000;
 const KINDS = new Set(['rsc', 'backup']);
+/** One piece of a chunked upload: the router sends about 4 KB (base64 of the binary backup is a little more). */
+const PART_MAX_BYTES = 64 * 1024;
+const UPLOAD_TTL_MS = 15 * 60_000;
 
 class BackupError extends Error {
   constructor(message, status = 400, headers = {}) { super(message); this.status = status; this.headers = headers; }
@@ -177,35 +191,110 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
     busy.add(router.id);
     try {
       const body = await readRaw(req, max);
-      if (body.length === 0) throw new BackupError('the upload was empty');
-      const last = lastOf(router.id, kind);
+      return await acceptFile(router, body, kind, trigger, note, res);
+    } finally {
+      busy.delete(router.id);
+    }
+  }
 
-      if (kind === 'backup') {
-        markChecked(router);
-        const fullHash = createHash('sha256').update(body).digest('hex');
-        if (last && last.full_hash === fullHash) return send(res, 200, { stored: false, id: last.id, why: 'unchanged' });
-        if (trigger === 'auto' && last && subscribersOnlyWait(last)) return send(res, 200, { stored: false, id: last.id, why: 'waiting' });
-        const row = await store(router, { kind, reason: last ? (trigger === 'manual' ? 'manual' : 'scheduled') : 'first', note: noteFor(router, last, note), summary: null, fullHash, plain: body });
-        return send(res, 201, { stored: true, id: row.id, reason: row.reason });
-      }
+  /** What the server does with a complete file, however it arrived: keep it or not, and answer. */
+  async function acceptFile(router, body, kind, trigger, note, res) {
+    if (body.length === 0) throw new BackupError('the upload was empty');
+    const last = lastOf(router.id, kind);
 
-      const text = body.toString('utf8');
-      if (!looksLikeRsc(text)) throw new BackupError('this does not look like a RouterOS export (.rsc)');
-      const fp = fingerprints(parseRsc(text));
+    if (kind === 'backup') {
       markChecked(router);
+      const fullHash = createHash('sha256').update(body).digest('hex');
+      if (last && last.full_hash === fullHash) return send(res, 200, { stored: false, id: last.id, why: 'unchanged' });
+      if (trigger === 'auto' && last && subscribersOnlyWait(last)) return send(res, 200, { stored: false, id: last.id, why: 'waiting' });
+      const row = await store(router, { kind, reason: last ? (trigger === 'manual' ? 'manual' : 'scheduled') : 'first', note: noteFor(router, last, note), summary: null, fullHash, plain: body });
+      return send(res, 201, { stored: true, id: row.id, reason: row.reason });
+    }
 
-      let reason;
-      if (!last) reason = 'first';
-      else if (last.full_hash === fp.full) return send(res, 200, { stored: false, id: last.id, why: 'unchanged' });
-      else if (trigger === 'manual') reason = 'manual';
-      else if (last.config_hash !== fp.config) reason = 'config_change';
-      else if (!subscribersOnlyWait(last)) reason = 'scheduled';
-      else return send(res, 200, { stored: false, id: last.id, why: 'subscribers_only' });
+    const text = body.toString('utf8');
+    if (!looksLikeRsc(text)) throw new BackupError('this does not look like a RouterOS export (.rsc)');
+    const fp = fingerprints(parseRsc(text));
+    markChecked(router);
 
-      let summary = null;
-      if (last) summary = lightSummary(diffRsc((await readPlain(last)).toString('utf8'), text));
-      const row = await store(router, { kind, reason, note: noteFor(router, last, note), summary, fullHash: fp.full, configHash: fp.config, plain: body });
-      return send(res, 201, { stored: true, id: row.id, reason });
+    let reason;
+    if (!last) reason = 'first';
+    else if (last.full_hash === fp.full) return send(res, 200, { stored: false, id: last.id, why: 'unchanged' });
+    else if (trigger === 'manual') reason = 'manual';
+    else if (last.config_hash !== fp.config) reason = 'config_change';
+    else if (!subscribersOnlyWait(last)) reason = 'scheduled';
+    else return send(res, 200, { stored: false, id: last.id, why: 'subscribers_only' });
+
+    let summary = null;
+    if (last) summary = lightSummary(diffRsc((await readPlain(last)).toString('utf8'), text));
+    const row = await store(router, { kind, reason, note: noteFor(router, last, note), summary, fullHash: fp.full, configHash: fp.config, plain: body });
+    return send(res, 201, { stored: true, id: row.id, reason });
+  }
+
+  // ---- receiving a file in pieces ---------------------------------------------------
+
+  /** One unfinished upload per router and kind: { up, parts, bytes, total, at }. */
+  const uploads = new Map();
+  const sweepUploads = () => {
+    const now = Date.now();
+    for (const [key, u] of uploads) if (now - u.at > UPLOAD_TTL_MS) uploads.delete(key);
+  };
+
+  async function receivePart(router, req, res, query) {
+    const kind = query.get('kind') || 'rsc';
+    const trigger = query.get('trigger') || 'auto';
+    if (!KINDS.has(kind)) throw new BackupError('kind must be rsc or backup');
+    if (trigger !== 'auto' && trigger !== 'manual') throw new BackupError('trigger must be auto or manual');
+    const up = String(query.get('up') ?? '');
+    if (!/^[A-Za-z0-9]{1,40}$/.test(up)) throw new BackupError('up must be 1 to 40 letters or digits');
+    const seq = Number(query.get('seq'));
+    const total = Number(query.get('total'));
+    if (!Number.isInteger(seq) || seq < 0 || seq > 200_000) throw new BackupError('seq must be a whole number from 0');
+    if (!Number.isInteger(total) || total < 1) throw new BackupError('total must be the file size in bytes');
+    const enc = query.get('enc') || 'raw';
+    if (enc !== 'raw' && enc !== 'base64') throw new BackupError('enc must be raw or base64');
+    const max = kind === 'rsc' ? cfg.rscMaxBytes : cfg.binBackupMaxBytes;
+    if (total > max) throw new BackupError(`the file is larger than the ${Math.round(max / 1048576)} MB limit`, 413);
+
+    const body = await readRaw(req, PART_MAX_BYTES);
+    sweepUploads();
+    const key = `${router.id}:${kind}`;
+    let u = uploads.get(key);
+    if (seq === 0) {
+      u = { up, parts: [], bytes: 0, total, at: Date.now() };
+      uploads.set(key, u);
+    } else if (!u || u.up !== up) {
+      throw new BackupError('this upload was not started, or it expired: send it again from the first piece', 409);
+    }
+    if (seq !== u.parts.length || total !== u.total) {
+      uploads.delete(key);
+      throw new BackupError('the pieces arrived out of order: send the file again from the first piece', 409);
+    }
+
+    let piece = body;
+    if (enc === 'base64') {
+      const text = body.toString('latin1').replace(/\s+/g, '');
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text)) {
+        uploads.delete(key);
+        throw new BackupError('a piece is not valid base64');
+      }
+      piece = Buffer.from(text, 'base64');
+    }
+    u.bytes += piece.length;
+    if (u.bytes > total || u.bytes > max) {
+      uploads.delete(key);
+      throw new BackupError(`more data arrived than the ${total} bytes announced`, 422);
+    }
+    u.parts.push(piece);
+    u.at = Date.now();
+
+    if (query.get('last') !== '1') return send(res, 202, { received: u.bytes, of: total });
+
+    uploads.delete(key);
+    if (u.bytes !== total) throw new BackupError(`the file arrived incomplete: ${u.bytes} of ${total} bytes`, 422);
+    if (busy.has(router.id)) throw new BackupError('another upload for this router is still being processed', 409);
+    busy.add(router.id);
+    try {
+      return await acceptFile(router, Buffer.concat(u.parts), kind, trigger, cleanNote(query.get('note')), res);
     } finally {
       busy.delete(router.id);
     }
@@ -312,14 +401,16 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
     const routerId = Number(parts[1]);
     return guard(res, async () => {
       if (method === 'PUT' || method === 'POST') {
-        if (parts.length !== 3) throw new BackupError('not found', 404);
+        const piecewise = parts.length === 4 && parts[3] === 'part';
+        if (parts.length !== 3 && !piecewise) throw new BackupError('not found', 404);
         const auth = req.headers.authorization ?? '';
         const router = auth.startsWith('Bearer ')
           ? db.prepare('SELECT * FROM routers WHERE id = ? AND router_token_hash = ?').get(routerId, sha256(auth.slice(7).trim()))
           : null;
         // The WWW-Authenticate header lets RouterOS "/tool fetch" report a clean 401 instead of a parse error.
         if (!router) throw new BackupError('invalid router token', 401, { 'WWW-Authenticate': 'Bearer realm="aramtek"' });
-        return ingest(router, req, res, new URL(req.url, 'http://x').searchParams);
+        const query = new URL(req.url, 'http://x').searchParams;
+        return piecewise ? receivePart(router, req, res, query) : ingest(router, req, res, query);
       }
       if (!authenticate()) throw new BackupError('unauthorised', 401);
       const router = db.prepare('SELECT * FROM routers WHERE id = ? AND account_id = ?').get(routerId, req.account.id);

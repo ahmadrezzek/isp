@@ -85,7 +85,7 @@ describe('script generation', () => {
     assertWellFormed(stored, 'heartbeat');
   });
 
-  test('the backup scheduler exports with passwords, then uploads the file with the same quoted token', () => {
+  test('the backup scheduler exports with passwords, then uploads the file piece by piece with the same quoted token', () => {
     const stored = storedScript(buildEnrollScript(ARGS), 'evb');
     assert.match(stored, new RegExp(`"${TOKEN}"`));
     assert.doesNotMatch(stored, new RegExp(`[^"]${TOKEN}[^"]`));
@@ -93,26 +93,42 @@ describe('script generation', () => {
     const lines = stored.split('\n');
     assert.equal(lines[0], '/export show-sensitive file="aramtek-auto"');
     assert.match(lines[1], /^:delay \d+s$/, 'time for the file to be written before it is read');
-    const fetch = lines[2];
-    assert.match(fetch, /^\/tool fetch url="https:\/\/aramtek\.tech\/routers\/7\/backups\?kind=rsc&trigger=auto" /);
-    assert.match(fetch, / http-method=put /);
-    assert.match(fetch, / upload=yes /);
-    assert.match(fetch, / src-path="aramtek-auto\.rsc" /, 'uploads the file the export just wrote');
-    assert.match(fetch, / check-certificate=yes/);
-    assert.doesNotMatch(fetch, /output=user/);
-    assert.equal(lines.length, 3);
+    assert.ok(stored.includes(':local f "aramtek-auto.rsc"'), 'reads the file the export just wrote');
+    assert.match(stored, /:local size \[\/file get \[\/file find name=\$f\] size\]/);
+    assert.match(stored, /:while \(\$off < \$size\) do=\{/);
+    assert.match(stored, /:local d \[\/file read file=\$f offset=\$off chunk-size=4000 as-value\]/);
+    const fetches = lines.filter((l) => l.startsWith('/tool fetch'));
+    assert.equal(fetches.length, 1, 'one fetch, inside the loop');
+    assert.match(fetches[0], /^\/tool fetch url=\("https:\/\/aramtek\.tech\/routers\/7\/backups\/part\?kind=rsc&trigger=auto&total=" \. \$size \. "&up=" \. \$up \. "&seq=" \. \$seq \. "&last=" \. \$last\) /);
+    assert.match(fetches[0], / http-method=post /);
+    assert.match(fetches[0], / http-data=\(\$d->"data"\) /, 'the piece is sent as the request body');
+    assert.match(fetches[0], / check-certificate=yes/);
   });
 
-  test('no upload fetch carries output=none: RouterOS 7 refuses it with upload=yes, so the backup never left the router', () => {
+  test('no scheduler uploads with fetch upload=yes: RouterOS refuses it over HTTP, so the backup never left the router', () => {
     const s = buildEnrollScript(ARGS);
-    for (const name of ['evb', 'evbb']) {
-      const fetches = storedScript(s, name).split('\n').filter((l) => l.startsWith('/tool fetch'));
-      assert.equal(fetches.length, 1, `${name}: exactly one fetch`);
-      assert.match(fetches[0], / upload=yes /);
-      assert.doesNotMatch(fetches[0], /\boutput=/, `${name}: an upload fetch must not set output`);
+    for (const name of ['ev', 'evb', 'evbb']) {
+      const stored = storedScript(s, name);
+      assert.doesNotMatch(stored, /upload=|src-path=/, `${name}: only [s]ftp fetches can upload`);
+      for (const f of stored.split('\n').filter((l) => l.startsWith('/tool fetch'))) {
+        assert.match(f, / http-method=post /, `${name}: the data goes in the body of a POST`);
+        assert.match(f, / output=none /, `${name}: a download-type fetch, where output=none is allowed`);
+      }
     }
-    // The heartbeat reads the server's answer (a download-type fetch), where output=none is allowed and kept.
-    assert.match(storedScript(s, 'ev'), / output=none /);
+  });
+
+  test('every piece stays under the 4096 bytes a fetch can send, and the binary pieces decode on their own', () => {
+    const s = buildEnrollScript(ARGS);
+    const rsc = Number(storedScript(s, 'evb').match(/chunk-size=(\d+)/)[1]);
+    const bin = Number(storedScript(s, 'evbb').match(/chunk-size=(\d+)/)[1]);
+    assert.ok(rsc > 0 && rsc < 4096, `export piece ${rsc}`);
+    assert.equal(bin % 3, 0, 'a multiple of 3, so no piece ends in base64 padding');
+    assert.ok(Math.ceil(bin / 3) * 4 < 4096, 'base64 of a binary piece fits too');
+    for (const [name, size] of [['evb', rsc], ['evbb', bin]]) {
+      const stored = storedScript(s, name);
+      assert.ok(stored.includes(`:if (($off + ${size}) >= $size) do={:set last 1}`), `${name}: the last piece is flagged with the same size`);
+      assert.ok(stored.includes(`:set off ($off + ${size})`), `${name}: the offset advances by the same size`);
+    }
   });
 
   test('the scheduler specs the app repairs from are exactly what the enrollment script stores', () => {
@@ -126,7 +142,7 @@ describe('script generation', () => {
       assert.match(s, new RegExp(`^add name="${x.name}" interval=${x.interval} on-event=\\$${expr[x.name]}$`, 'm'), `${x.name}: same interval`);
       // The app's limited user can only create schedulers whose policy it holds itself.
       for (const p of x.policy.split(',')) assert.ok(['read', 'write', 'test', 'sensitive', 'ftp'].includes(p), `${x.name}: policy ${p} is one the app's user has`);
-      if (x.onEvent.includes('upload=yes')) assert.doesNotMatch(x.onEvent, /\boutput=/, `${x.name}: no output with upload`);
+      assert.doesNotMatch(x.onEvent, /upload=|src-path=/, `${x.name}: no fetch upload`);
     }
   });
 
@@ -166,14 +182,15 @@ describe('script generation', () => {
     assert.equal((s.match(/\. \$rtoken \. /g) ?? []).length, 3);
   });
 
-  test('the daily binary backup saves unencrypted, then uploads the .backup file with the router token', () => {
+  test('the daily binary backup saves unencrypted, then sends the .backup file in base64 pieces with the router token', () => {
     const s = buildEnrollScript(ARGS);
     // The expression spans several lines: from ":local evbb" to the scheduler that uses it.
     const block = s.slice(s.indexOf(':local evbb '), s.indexOf('add name="aramtek-backup-bin"'));
     assert.ok(block.length > 50, 'the expression that builds the scheduler script is there');
     assert.ok(block.includes('/system backup save name=\\"aramtek-auto\\" dont-encrypt=yes'));
-    assert.ok(block.includes('backups?kind=backup&trigger=auto'));
-    assert.ok(block.includes('src-path=\\"aramtek-auto.backup\\"'));
+    assert.ok(block.includes('backups/part?kind=backup&trigger=auto&enc=base64'));
+    assert.ok(block.includes(':local f \\"aramtek-auto.backup\\"'));
+    assert.ok(block.includes('[:convert (\\$d->\\"data\\") from=raw to=base64]'), 'each piece is base64 before it is sent');
     assert.equal((block.match(/\. \$rtoken \. /g) ?? []).length, 1, 'the token is spliced in once, as its own literal');
     assert.ok(!block.includes('.rsc') && !block.includes('/export'), 'nothing of the text export in the binary one');
   });
@@ -274,9 +291,9 @@ describe('enrollment and heartbeat over HTTP', () => {
       assert.ok(x.interval && x.policy, `${x.name}: interval and policy given`);
       assert.ok(x.on_event.includes(`/routers/${routerId}/`), `${x.name}: points at this router`);
     }
-    const bak = r.body.schedulers.filter((x) => x.on_event.includes('upload=yes'));
-    assert.equal(bak.length, 2);
-    for (const x of bak) assert.doesNotMatch(x.on_event, /output=/);
+    const bak = r.body.schedulers.filter((x) => x.on_event.includes('/backups/part?'));
+    assert.equal(bak.length, 2, 'both backups upload in pieces');
+    for (const x of r.body.schedulers) assert.doesNotMatch(x.on_event, /upload=|src-path=/);
     assert.ok(!r.text.includes('PRIVATE') && !r.text.includes('enroll'), 'nothing secret in the answer');
   });
 
@@ -311,28 +328,72 @@ describe('enrollment and heartbeat over HTTP', () => {
     assert.equal(r.status, 401);
   });
 
-  test('the upload exactly as the stored backup script would send it is accepted by the server', async () => {
+  /**
+   * Plays the stored backup script's upload loop in JavaScript: the same pieces, the same query values, the same
+   * headers, read out of the script text itself. Only the RouterOS commands are replaced by their meaning.
+   */
+  function pieces(stored, file, { base64 }) {
+    const chunk = Number(stored.match(/chunk-size=(\d+)/)[1]);
+    const urlBase = stored.match(/url=\("([^"]+)&total=" \. \$size \. "&up=" \. \$up \. "&seq=" \. \$seq \. "&last=" \. \$last\)/)[1];
+    const header = stored.match(/http-header-field=\("([^"]*)" \. "([^"]*)" \. "([^"]*)"\)/).slice(1).join('');
+    const headers = Object.fromEntries(header.split(',').map((h) => { const k = h.indexOf(':'); return [h.slice(0, k).trim(), h.slice(k + 1).trim()]; }));
+    const method = stored.match(/http-method=(\w+)/)[1].toUpperCase();
+    const out = [];
+    let off = 0;
+    let seq = 0;
+    while (off < file.length) {
+      const piece = file.subarray(off, off + chunk);
+      const last = off + chunk >= file.length ? 1 : 0;
+      const u = new URL(`${urlBase}&total=${file.length}&up=987654321&seq=${seq}&last=${last}`);
+      out.push({ method, headers, path: u.pathname + u.search, body: base64 ? Buffer.from(piece.toString('base64')) : piece });
+      off += chunk;
+      seq += 1;
+    }
+    return out;
+  }
+
+  function storedFor(name) {
     const script = buildEnrollScript({
       routerId, enrollToken: 'unused-enroll-token', serverPublicKey: SERVER_KEY, endpoint: '149.50.231.168',
       endpointPort: 51820, serverTunnelIp: '10.99.0.1', tunnelIp: '10.99.0.9', baseUrl: 'https://aramtek.tech',
     });
-    const m = script.match(/:local evb \("([\s\S]*?)" \. \$rtoken \. "([\s\S]*?)"\)\n/);
+    const m = script.match(new RegExp(`:local ${name} \\("([\\s\\S]*?)" \\. \\$rtoken \\. "([\\s\\S]*?)"\\)\\n`));
+    assert.ok(m, `the expression that builds ${name} is present`);
     const unescape = (t) => t.replace(/\\(.)/g, '$1');
-    const stored = unescape(m[1]) + globalThis.routerToken + unescape(m[2]);
-    const fetchLine = stored.split('\n')[2];
+    return unescape(m[1]) + globalThis.routerToken + unescape(m[2]);
+  }
 
-    // Read the url and the header field the way RouterOS would evaluate them.
-    const url = fetchLine.match(/url="([^"]+)"/)[1];
-    const header = fetchLine.match(/http-header-field=\("([^"]*)" \. "([^"]*)" \. "([^"]*)"\)/).slice(1).join('');
-    const headers = Object.fromEntries(header.split(',').map((h) => { const k = h.indexOf(':'); return [h.slice(0, k).trim(), h.slice(k + 1).trim()]; }));
-    const method = fetchLine.match(/http-method=(\w+)/)[1].toUpperCase();
+  test('the export, sent in pieces exactly as the stored backup script sends them, is put together and stored', async () => {
+    // Arabic text in comments, so that a piece boundary falls inside a multi-byte character.
+    let text = '# 2026-12-10 10:00:00 by RouterOS 7.16.1\n/interface bridge\nadd name=bridge1 comment="جسر الشبكة الرئيسي"\n/ip firewall filter\n';
+    for (let i = 0; i < 400; i += 1) text += `add action=accept chain=input protocol=icmp comment="قاعدة رقم ${i} للاختبار"\n`;
+    const file = Buffer.from(text, 'utf8');
+    assert.ok(file.length > 20_000, 'big enough for many pieces');
+    const reqs = pieces(storedFor('evb'), file, { base64: false });
+    assert.ok(reqs.length > 5);
+    for (let i = 0; i < reqs.length; i += 1) {
+      const r = await fetch(base + reqs[i].path, { method: reqs[i].method, headers: reqs[i].headers, body: reqs[i].body });
+      const last = i === reqs.length - 1;
+      assert.equal(r.status, last ? 201 : 202, `${i}: ${await r.text()}`);
+    }
+    const row = db.prepare("SELECT id, kind, reason, size FROM router_backups WHERE router_id = ? AND kind = 'rsc'").get(routerId);
+    assert.deepEqual({ kind: row.kind, reason: row.reason, size: row.size }, { kind: 'rsc', reason: 'first', size: file.length });
+    const dl = await fetch(`${base}/routers/${routerId}/backups/${row.id}`, { headers: { Authorization: `Bearer ${clientToken}` } });
+    assert.ok(Buffer.from(await dl.arrayBuffer()).equals(file), 'the download is the original, byte for byte');
+  });
 
-    const path = new URL(url).pathname + new URL(url).search;
-    const body = '# 2026-12-10 10:00:00 by RouterOS 7.16.1\n/interface bridge\nadd name=bridge1\n/ip firewall filter\nadd action=accept chain=input protocol=icmp\n';
-    const r = await fetch(base + path, { method, headers, body });
-    assert.equal(r.status, 201, await r.text());
-    const row = db.prepare('SELECT kind, reason FROM router_backups WHERE router_id = ?').get(routerId);
-    assert.deepEqual({ ...row }, { kind: 'rsc', reason: 'first' });
+  test('the binary backup, sent in base64 pieces exactly as its stored script sends them, is stored byte for byte', async () => {
+    const file = Buffer.alloc(10_000);
+    for (let i = 0; i < file.length; i += 1) file[i] = (i * 31 + (i >> 3)) % 256; // every byte value, NUL included
+    const reqs = pieces(storedFor('evbb'), file, { base64: true });
+    assert.ok(reqs.length > 3);
+    for (let i = 0; i < reqs.length; i += 1) {
+      const r = await fetch(base + reqs[i].path, { method: reqs[i].method, headers: reqs[i].headers, body: reqs[i].body });
+      assert.equal(r.status, i === reqs.length - 1 ? 201 : 202, `${i}: ${await r.text()}`);
+    }
+    const row = db.prepare("SELECT id FROM router_backups WHERE router_id = ? AND kind = 'backup'").get(routerId);
+    const dl = await fetch(`${base}/routers/${routerId}/backups/${row.id}`, { headers: { Authorization: `Bearer ${clientToken}` } });
+    assert.ok(Buffer.from(await dl.arrayBuffer()).equals(file));
   });
 
   test('a heartbeat with out-of-range values is clamped, not trusted', async () => {

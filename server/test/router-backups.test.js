@@ -350,6 +350,151 @@ describe('binary backups', () => {
   });
 });
 
+describe('uploading in pieces (what the router schedulers really do)', () => {
+  let r;
+  let other;
+  before(() => {
+    r = makeClient('pieces@example.com', '963933900099', 'SERIALPCS9', 'router-token-P', 'client-token-P');
+    other = makeClient('pieces2@example.com', '963933900098', 'SERIALPCS8', 'router-token-Q', 'client-token-Q');
+  });
+  const part = (q, body, who = r, extra = {}) => call('POST', `/routers/${who.id}/backups/part?${q}`, { body, headers: { ...routerAuth(who), 'Content-Type': 'text/plain', ...extra } });
+  const count = (who = r) => db.prepare('SELECT COUNT(*) AS n FROM router_backups WHERE router_id = ?').get(who.id).n;
+  const rules = (tag) => Array.from({ length: 60 }, (_, i) => `add action=accept chain=forward comment="${tag} rule ${i}"`);
+  const fileOf = (tag) => Buffer.from(exportText({ rules: rules(tag) }));
+  /** Cut a file the way the scheduler does: pieces of `size` bytes, the last one flagged. */
+  const cut = (file, size) => {
+    const out = [];
+    for (let off = 0, seq = 0; off < file.length; off += size, seq += 1) {
+      out.push({ seq, last: off + size >= file.length ? 1 : 0, body: file.subarray(off, off + size) });
+    }
+    return out;
+  };
+  const q = (up, p, total, kind = 'rsc', more = '') => `kind=${kind}&trigger=auto&total=${total}&up=${up}&seq=${p.seq}&last=${p.last}${more}`;
+
+  test('pieces are put together and stored; the same file again is recognised as unchanged', async () => {
+    const file = fileOf('A');
+    const ps = cut(file, 1000);
+    assert.ok(ps.length > 3);
+    let res;
+    for (const p of ps) {
+      res = await part(q('111', p, file.length), p.body);
+      assert.equal(res.status, p.last ? 201 : 202, res.text);
+    }
+    assert.equal(res.body.reason, 'first');
+    assert.equal(count(), 1);
+    const row = db.prepare('SELECT id, size FROM router_backups WHERE router_id = ?').get(r.id);
+    assert.equal(row.size, file.length);
+    const dl = await call('GET', `/routers/${r.id}/backups/${row.id}`, { headers: clientAuth(r), raw: true });
+    assert.ok(Buffer.from(await dl.arrayBuffer()).equals(file));
+
+    let again;
+    for (const p of ps) again = await part(q('222', p, file.length), p.body);
+    assert.deepEqual([again.status, again.body.stored, again.body.why], [200, false, 'unchanged']);
+    assert.equal(count(), 1);
+  });
+
+  test('a piece that never arrived is refused, and nothing is stored', async () => {
+    const file = fileOf('B');
+    const ps = cut(file, 1000);
+    assert.equal((await part(q('333', ps[0], file.length), ps[0].body)).status, 202);
+    const skipped = await part(q('333', ps[2], file.length), ps[2].body);
+    assert.equal(skipped.status, 409, skipped.text);
+    assert.match(skipped.body.error, /order|start again/);
+    assert.equal(count(), 1, 'still only the first file');
+    // After the refusal the half upload is gone: the next piece of it is refused too.
+    assert.equal((await part(q('333', ps[1], file.length), ps[1].body)).status, 409);
+  });
+
+  test('a file that ends short of the announced size is refused, not stored', async () => {
+    const file = fileOf('C');
+    const ps = cut(file, 1000);
+    assert.equal((await part(q('444', ps[0], file.length), ps[0].body)).status, 202);
+    const early = await part(q('444', { seq: 1, last: 1 }, file.length), ps[1].body);
+    assert.equal(early.status, 422, early.text);
+    assert.match(early.body.error, /incomplete/);
+    assert.equal(count(), 1);
+  });
+
+  test('more data than was announced is refused', async () => {
+    const file = fileOf('D');
+    const ps = cut(file, 1000);
+    const res = await part(q('555', ps[0], 500), ps[0].body);
+    assert.equal(res.status, 422, res.text);
+    assert.equal(count(), 1);
+  });
+
+  test('a new upload that starts over throws away the unfinished one', async () => {
+    const file = fileOf('E');
+    const ps = cut(file, 1000);
+    assert.equal((await part(q('666', ps[0], file.length), ps[0].body)).status, 202);
+    assert.equal((await part(q('777', ps[0], file.length), ps[0].body)).status, 202, 'starts a new upload');
+    assert.equal((await part(q('666', ps[1], file.length), ps[1].body)).status, 409, 'the old one is gone');
+    let res;
+    for (const p of ps.slice(1)) res = await part(q('777', p, file.length), p.body);
+    assert.equal(res.status, 201, res.text);
+    assert.equal(count(), 2);
+  });
+
+  test('two routers uploading at the same time never mix their pieces', async () => {
+    const fa = fileOf('F1');
+    const fb = Buffer.from(exportText({ rules: rules('F2') }));
+    const pa = cut(fa, 900);
+    const pb = cut(fb, 900);
+    assert.equal(pa.length, pb.length);
+    const results = [];
+    for (let i = 0; i < pa.length; i += 1) {
+      results.push(await part(q('888', pa[i], fa.length), pa[i].body, r));
+      results.push(await part(q('888', pb[i], fb.length), pb[i].body, other));
+    }
+    assert.deepEqual(results.slice(-2).map((x) => x.status), [201, 201]);
+    for (const [who, file] of [[r, fa], [other, fb]]) {
+      const row = db.prepare('SELECT id FROM router_backups WHERE router_id = ? ORDER BY id DESC LIMIT 1').get(who.id);
+      const dl = await call('GET', `/routers/${who.id}/backups/${row.id}`, { headers: clientAuth(who), raw: true });
+      assert.ok(Buffer.from(await dl.arrayBuffer()).equals(file), `router ${who.id} got its own file`);
+    }
+  });
+
+  test('base64 pieces of a binary backup are decoded, and a damaged piece is refused', async () => {
+    const bin = Buffer.alloc(9000);
+    for (let i = 0; i < bin.length; i += 1) bin[i] = (i * 7 + 3) % 256;
+    const ps = cut(bin, 2997);
+    let res;
+    for (const p of ps) res = await part(q('999', p, bin.length, 'backup', '&enc=base64'), p.body.toString('base64'));
+    assert.equal(res.status, 201, res.text);
+    const row = db.prepare("SELECT id FROM router_backups WHERE router_id = ? AND kind = 'backup'").get(r.id);
+    const dl = await call('GET', `/routers/${r.id}/backups/${row.id}`, { headers: clientAuth(r), raw: true });
+    assert.ok(Buffer.from(await dl.arrayBuffer()).equals(bin), 'byte for byte, NUL bytes included');
+
+    const bad = await part(q('1000', ps[0], bin.length, 'backup', '&enc=base64'), 'not base64 !!');
+    assert.equal(bad.status, 400, bad.text);
+    const lost = await part(q('1001', ps[0], bin.length + 5, 'backup', '&enc=base64'), ps[0].body.toString('base64'));
+    assert.equal(lost.status, 202);
+  });
+
+  test('bad requests are refused', async () => {
+    const p = { seq: 0, last: 0 };
+    const body = Buffer.from('x');
+    assert.equal((await part(q('abc', p, 10), body, r, { Authorization: 'Bearer nope' })).status, 401);
+    assert.equal((await part(q('abc', p, 10), body, r, clientAuth(r))).status, 401, 'a client token is not a router token');
+    assert.equal((await call('POST', `/routers/${r.id}/backups/part?${q('abc', p, 10)}`, { body })).status, 401);
+    assert.equal((await part(q('abc', p, 10) + '&enc=rot13', body)).status, 400);
+    assert.equal((await part(q('a b!', p, 10), body)).status, 400, 'the upload id is letters and digits only');
+    assert.equal((await part(q('abc', { seq: -1, last: 0 }, 10), body)).status, 400);
+    assert.equal((await part(q('abc', p, 0), body)).status, 400, 'the size must be given');
+    assert.equal((await part(q('abc', p, 10, 'zip'), body)).status, 400);
+    assert.equal((await part(q('abc', { seq: 3, last: 0 }, 10), body)).status, 409, 'a middle piece with no start');
+    assert.equal((await part(q('abc', p, 999 * 1024 * 1024), body)).status, 413, 'announced larger than the limit');
+    assert.equal((await call('PUT', `/routers/${r.id}/backups/other`, { body, headers: routerAuth(r) })).status, 404);
+  });
+
+  test('what arrives is still checked like any export', async () => {
+    const junk = Buffer.from('this is not an export at all, just words in a file');
+    const res = await part(q('1200', { seq: 0, last: 1 }, junk.length), junk);
+    assert.equal(res.status, 400, res.text);
+    assert.match(res.body.error, /export/);
+  });
+});
+
 describe('keeping the newest only', () => {
   test('binary backups keep fewer copies than exports (they are much larger)', async () => {
     const r = makeClient('bin-keep@example.com', '963933900077', 'SERIALBIN77', 'router-token-bin77', 'client-token-bin77');

@@ -10,12 +10,13 @@
  * Heartbeat reports CPU and memory, and it authenticates with the long-term token only.
  *
  * A second scheduler, "aramtek-backup", exports the configuration (with passwords, because a backup that cannot
- * restore logins is not a backup) and uploads the file to the server with the same long-term token. It runs
+ * restore logins is not a backup) and uploads the file to the server with the same long-term token, in pieces of
+ * 4000 bytes (RouterOS "/tool fetch" cannot upload a file over HTTP; see uploadLoop). It runs
  * often, but the SERVER decides whether a copy is worth keeping (see router-backups.js): it stores the copy only
  * when the configuration changed, or when the last copy is older than a few hours. Subscribers added to the
  * hotspot or to PPP alone do not count as a change. The export file stays on the router as well.
  *
- * A third scheduler, "aramtek-backup-bin", saves a binary backup once a day and uploads it the same way.
+ * A third scheduler, "aramtek-backup-bin", saves a binary backup once a day and uploads it the same way (base64 pieces).
  */
 
 /** Escape text for use inside a RouterOS double-quoted string literal. */
@@ -61,19 +62,51 @@ function heartbeatSource(baseUrl, routerId) {
 }
 
 /**
- * The backup code that runs on a schedule. Same technique as the heartbeat: the token is spliced in at run
- * time inside its own quotes. The export is written first, then uploaded as the raw body of a PUT.
- * The file keeps the same name every time, so the router holds one copy, not a growing pile.
+ * The upload loop of both backup schedulers. RouterOS "/tool fetch" cannot upload a file over HTTP ("only [s]ftp
+ * modes support upload", seen on 7.24; and with upload=yes it also refuses output=none), and http-data holds about
+ * 4 KB at most. So the file is read in small pieces with /file read and every piece is posted on its own:
  *
- * No "output=none" here: RouterOS 7 (seen on 7.24) refuses it together with upload=yes ("'output' option can
- * only be used for download"), and then the backup never leaves the router. The heartbeat is a download-type
- * fetch (it reads the server's answer), so it keeps output=none.
+ *   POST .../backups/part?kind=..&trigger=auto&total=<file size>&up=<random id>&seq=<0,1,2..>&last=<0|1>
+ *
+ * The server puts the pieces together and refuses the file if its size is not exactly `total` (see router-backups.js).
+ * `chunk` is in bytes of the FILE. For the binary backup each piece is turned into base64 first (a string cannot be
+ * trusted to carry arbitrary bytes), so `chunk` is a multiple of 3 and every piece decodes on its own.
+ */
+function uploadLoop(baseUrl, routerId, { kind, file, chunk, base64, comment }) {
+  const url = `${baseUrl}/routers/${routerId}/backups/part?kind=${kind}&trigger=auto${base64 ? '&enc=base64' : ''}`;
+  const data = base64 ? '[:convert ($d->"data") from=raw to=base64]' : '($d->"data")';
+  return [
+    `:local f "${file}"`,
+    ':local size [/file get [/file find name=$f] size]',
+    ':local up [:tostr [:rndnum from=1 to=2000000000]]',
+    ':local off 0',
+    ':local seq 0',
+    ':while ($off < $size) do={',
+    `:local d [/file read file=$f offset=$off chunk-size=${chunk} as-value]`,
+    ':local last 0',
+    `:if (($off + ${chunk}) >= $size) do={:set last 1}`,
+    `/tool fetch url=("${url}&total=" . $size . "&up=" . $up . "&seq=" . $seq . "&last=" . $last) http-method=post http-header-field=("Authorization: Bearer " . "$RTOKEN" . ",Content-Type: text/plain") http-data=${data} output=none check-certificate=yes`,
+    `:set off ($off + ${chunk})`,
+    ':set seq ($seq + 1)',
+    '}',
+  ];
+}
+
+/** Bytes of the export per request: under the 4096 bytes http-data holds. */
+const RSC_CHUNK = 4000;
+/** Bytes of the binary backup per request (a multiple of 3): its base64 is 3996 characters. */
+const BIN_CHUNK = 2997;
+
+/**
+ * The backup code that runs on a schedule. Same technique as the heartbeat: the token is spliced in at run
+ * time inside its own quotes. The export is written first, then uploaded piece by piece.
+ * The file keeps the same name every time, so the router holds one copy, not a growing pile.
  */
 function backupSource(baseUrl, routerId) {
   return [
     '/export show-sensitive file="aramtek-auto"',
     ':delay 3s',
-    `/tool fetch url="${baseUrl}/routers/${routerId}/backups?kind=rsc&trigger=auto" http-method=put upload=yes src-path="aramtek-auto.rsc" http-header-field=("Authorization: Bearer " . "$RTOKEN" . ",Content-Type: text/plain") check-certificate=yes`,
+    ...uploadLoop(baseUrl, routerId, { kind: 'rsc', file: 'aramtek-auto.rsc', chunk: RSC_CHUNK, base64: false }),
   ].join('\n');
 }
 
@@ -87,7 +120,7 @@ function backupBinarySource(baseUrl, routerId) {
   return [
     '/system backup save name="aramtek-auto" dont-encrypt=yes',
     ':delay 5s',
-    `/tool fetch url="${baseUrl}/routers/${routerId}/backups?kind=backup&trigger=auto" http-method=put upload=yes src-path="aramtek-auto.backup" http-header-field=("Authorization: Bearer " . "$RTOKEN" . ",Content-Type: application/octet-stream") check-certificate=yes`,
+    ...uploadLoop(baseUrl, routerId, { kind: 'backup', file: 'aramtek-auto.backup', chunk: BIN_CHUNK, base64: true }),
   ].join('\n');
 }
 
