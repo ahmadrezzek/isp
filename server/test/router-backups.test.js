@@ -402,7 +402,7 @@ describe('uploading in pieces (what the router schedulers really do)', () => {
     assert.match(skipped.body.error, /order|start again/);
     assert.equal(count(), 1, 'still only the first file');
     // After the refusal the half upload is gone: the next piece of it is refused too.
-    assert.equal((await part(q('333', ps[1], file.length), ps[1].body)).status, 409);
+    assert.equal((await part(q('333', ps[1], file.length), ps[1].body)).status, 410);
   });
 
   test('a file that ends short of the announced size is refused, not stored', async () => {
@@ -423,16 +423,79 @@ describe('uploading in pieces (what the router schedulers really do)', () => {
     assert.equal(count(), 1);
   });
 
-  test('a new upload that starts over throws away the unfinished one', async () => {
+  test('two uploads of the same router at the same time do not disturb each other', async () => {
+    // The scheduler and a manual run of the same script, pieces interleaved: both must get through.
     const file = fileOf('E');
     const ps = cut(file, 1000);
-    assert.equal((await part(q('666', ps[0], file.length), ps[0].body)).status, 202);
-    assert.equal((await part(q('777', ps[0], file.length), ps[0].body)).status, 202, 'starts a new upload');
-    assert.equal((await part(q('666', ps[1], file.length), ps[1].body)).status, 409, 'the old one is gone');
-    let res;
-    for (const p of ps.slice(1)) res = await part(q('777', p, file.length), p.body);
-    assert.equal(res.status, 201, res.text);
+    const results = [];
+    for (const p of ps) {
+      results.push(await part(q('666', p, file.length), p.body));
+      results.push(await part(q('777', p, file.length), p.body));
+    }
+    assert.ok(results.slice(0, -2).every((x) => x.status === 202), results.map((x) => x.status).join());
+    assert.deepEqual(results.slice(-2).map((x) => x.status), [201, 200], 'the first is stored, the second is the same file');
+    assert.equal(results[results.length - 1].body.why, 'unchanged');
     assert.equal(count(), 2);
+  });
+
+  test('starting the same upload again from piece 0 begins it over', async () => {
+    const file = fileOf('E2');
+    const ps = cut(file, 1000);
+    assert.equal((await part(q('800', ps[0], file.length), ps[0].body)).status, 202);
+    assert.equal((await part(q('800', ps[1], file.length), ps[1].body)).status, 202);
+    assert.equal((await part(q('800', ps[0], file.length), ps[0].body)).status, 202, 'restarted');
+    let res;
+    for (const p of ps.slice(1)) res = await part(q('800', p, file.length), p.body);
+    assert.equal(res.status, 201, res.text);
+    const row = db.prepare('SELECT id, size FROM router_backups WHERE router_id = ? ORDER BY id DESC LIMIT 1').get(r.id);
+    assert.equal(row.size, file.length, 'no piece counted twice');
+  });
+
+  test('a piece the router sends twice (a retry) is taken once; a different piece with the same number is refused', async () => {
+    const file = fileOf('G');
+    const ps = cut(file, 1000);
+    assert.equal((await part(q('900', ps[0], file.length), ps[0].body)).status, 202);
+    assert.equal((await part(q('900', ps[1], file.length), ps[1].body)).status, 202);
+    const again = await part(q('900', ps[1], file.length), ps[1].body);
+    assert.equal(again.status, 202, again.text);
+    assert.equal(again.body.received, 2000, 'still two pieces counted');
+    let res;
+    for (const p of ps.slice(2)) res = await part(q('900', p, file.length), p.body);
+    assert.equal(res.status, 201, res.text);
+    const row = db.prepare('SELECT id FROM router_backups WHERE router_id = ? ORDER BY id DESC LIMIT 1').get(r.id);
+    const dl = await call('GET', `/routers/${r.id}/backups/${row.id}`, { headers: clientAuth(r), raw: true });
+    assert.ok(Buffer.from(await dl.arrayBuffer()).equals(file), 'the file is exactly as sent, no repeated piece');
+
+    const f2 = fileOf('G2');
+    const p2 = cut(f2, 1000);
+    assert.equal((await part(q('901', p2[0], f2.length), p2[0].body)).status, 202);
+    assert.equal((await part(q('901', p2[1], f2.length), p2[1].body)).status, 202);
+    assert.equal((await part(q('901', p2[1], f2.length), Buffer.from('something else'))).status, 409);
+  });
+
+  test('two uploads that finish at the same moment are both answered (one stored, one unchanged), never a 409', async () => {
+    const file = fileOf('K');
+    const ps = cut(file, 1000);
+    for (const up of ['k1', 'k2']) for (const p of ps.slice(0, -1)) assert.equal((await part(q(up, p, file.length), p.body)).status, 202);
+    const lastPiece = ps[ps.length - 1];
+    const n0 = count();
+    const both = await Promise.all(['k1', 'k2'].map((up) => part(q(up, lastPiece, file.length), lastPiece.body)));
+    assert.deepEqual(both.map((x) => x.status).sort(), [200, 201], both.map((x) => x.text).join(' | '));
+    assert.equal(count(), n0 + 1, 'stored once');
+  });
+
+  test('a router keeps at most three unfinished uploads: the oldest is dropped, and says so with 410', async () => {
+    const busyRouter = makeClient('pieces3@example.com', '963933900097', 'SERIALPCS7', 'router-token-R', 'client-token-R');
+    const file = fileOf('H');
+    const ps = cut(file, 1000);
+    for (const up of ['u1', 'u2', 'u3', 'u4']) {
+      assert.equal((await part(q(up, ps[0], file.length), ps[0].body, busyRouter)).status, 202);
+    }
+    const dropped = await part(q('u1', ps[1], file.length), ps[1].body, busyRouter);
+    assert.equal(dropped.status, 410, dropped.text);
+    assert.match(dropped.body.error, /expired|not started|first piece/);
+    assert.equal((await part(q('u4', ps[1], file.length), ps[1].body, busyRouter)).status, 202);
+    assert.equal((await part(q('u2', ps[1], file.length), ps[1].body, busyRouter)).status, 202);
   });
 
   test('two routers uploading at the same time never mix their pieces', async () => {
@@ -482,7 +545,7 @@ describe('uploading in pieces (what the router schedulers really do)', () => {
     assert.equal((await part(q('abc', { seq: -1, last: 0 }, 10), body)).status, 400);
     assert.equal((await part(q('abc', p, 0), body)).status, 400, 'the size must be given');
     assert.equal((await part(q('abc', p, 10, 'zip'), body)).status, 400);
-    assert.equal((await part(q('abc', { seq: 3, last: 0 }, 10), body)).status, 409, 'a middle piece with no start');
+    assert.equal((await part(q('abc', { seq: 3, last: 0 }, 10), body)).status, 410, 'a middle piece with no start');
     assert.equal((await part(q('abc', p, 999 * 1024 * 1024), body)).status, 413, 'announced larger than the limit');
     assert.equal((await call('PUT', `/routers/${r.id}/backups/other`, { body, headers: routerAuth(r) })).status, 404);
   });
