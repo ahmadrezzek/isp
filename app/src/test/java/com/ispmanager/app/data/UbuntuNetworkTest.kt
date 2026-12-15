@@ -1,7 +1,10 @@
 package com.ispmanager.app.data
 
-import com.sun.net.httpserver.HttpServer
-import java.net.InetSocketAddress
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import java.net.InetAddress
 import java.util.Collections
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -38,25 +41,26 @@ class UbuntuNetworkTest {
 
     private fun exercise(acceptChange: Boolean) {
         val calls = Collections.synchronizedList(mutableListOf<String>())
-        val http = HttpServer.create(InetSocketAddress("127.0.0.1",0),0)
-        http.createContext("/") { x ->
-            val path = x.requestURI.path.removePrefix("/rest")
-            val method = x.requestMethod
-            val body = x.requestBody.bufferedReader().use { it.readText() }
-            calls.add("$method $path $body")
-            val enabled = !acceptChange || calls.none { it.startsWith("PATCH /ip/hotspot/profile/") }
-            val response = when {
-                method != "GET" -> "{}"
-                path == "/ip/hotspot/profile" -> """[{".id":"*9","name":"custom","install-hotspot-queue":"$enabled"}]"""
-                path == "/ip/hotspot/user/profile" -> """[{".id":"*1","rate-limit":"2M/4M"},{".id":"*2","rate-limit":""}]"""
-                else -> "[]"
-            }.toByteArray()
-            x.sendResponseHeaders(200,response.size.toLong())
-            x.responseBody.use { it.write(response) }
+        val http = MockWebServer()
+        http.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty().substringBefore('?').removePrefix("/rest")
+                val method = request.method.orEmpty()
+                val body = request.body.readUtf8()
+                calls.add("$method $path $body")
+                val enabled = !acceptChange || calls.none { it.startsWith("PATCH /ip/hotspot/profile/") }
+                val response = when {
+                    method != "GET" -> "{}"
+                    path == "/ip/hotspot/profile" -> """[{".id":"*9","name":"custom","install-hotspot-queue":"$enabled"}]"""
+                    path == "/ip/hotspot/user/profile" -> """[{".id":"*1","rate-limit":"2M/4M"},{".id":"*2","rate-limit":""}]"""
+                    else -> "[]"
+                }
+                return MockResponse().setResponseCode(200).setBody(response)
+            }
         }
-        http.start()
+        http.start(InetAddress.getByName("127.0.0.1"), 0)
         try {
-            val api=RouterApi(RouterConn("test","test","127.0.0.1",http.address.port,"u","p",false,null))
+            val api=RouterApi(RouterConn("test","test","127.0.0.1",http.port,"u","p",false,null))
             val result=runCatching { runBlocking { api.placeCardQueuesLast() } }
             assertEquals(acceptChange,result.isSuccess)
             assertTrue(calls.none { it.contains("/ppp/") })
@@ -67,7 +71,7 @@ class UbuntuNetworkTest {
                 assertTrue(updates.last().startsWith("PATCH /ip/hotspot/user/profile/*1 "))
                 assertEquals("bottom",JSONObject(updates.last().substringAfter("*1 ")).getString("insert-queue-before"))
             }
-        } finally { http.stop(0) }
+        } finally { http.shutdown() }
     }
     @Test fun queueDisabledBeforeCardChange() = exercise(true)
     @Test fun noChangeWhenServerQueueRemainsEnabled() = exercise(false)
