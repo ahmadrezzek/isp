@@ -167,10 +167,16 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
     `add interface="wg-isp" public-key="${serverKey}" endpoint-address=${ep} endpoint-port=${port} allowed-address=${TUNNEL_NET} persistent-keepalive=25s comment="aramtek-server"`,
     '/ip address',
     `add address=${ownTunnel}/32 interface="wg-isp" comment="aramtek"`,
-    ':local res [/tool fetch url=($base . "/routers/" . $rid . "/ping") http-method=post http-header-field=("Authorization: Bearer " . $enrollToken . ",Content-Type: application/json") http-data=("{\\"public_key\\":\\"" . $pub . "\\"}") output=user as-value check-certificate=yes]',
-    // The token is read from the server's answer by plain text search first. :deserialize reports "invalid json" for
-    // every kind of failure (seen on 7.24 when the wizard runs this script over REST), and it hides what the server said.
-    ':local raw [:tostr ($res->"data")]',
+    // The server's answer is saved to a file and read back. "output=user as-value" returns an EMPTY data field when
+    // the script is run over REST (the setup wizard does that; seen on 7.24: "It said: []"), and a file works the same
+    // in a terminal, a scheduler and REST. The file holds the router token for a moment, so it is removed at once.
+    ':local file "aramtek-enroll.txt"',
+    ':do {/file remove [/file find name=$file]} on-error={}',
+    '/tool fetch url=($base . "/routers/" . $rid . "/ping") http-method=post http-header-field=("Authorization: Bearer " . $enrollToken . ",Content-Type: application/json") http-data=("{\\"public_key\\":\\"" . $pub . "\\"}") dst-path=$file check-certificate=yes',
+    ':local raw ""',
+    ':local tries 0',
+    ':while ([:len $raw] = 0 && $tries < 8) do={:set tries ($tries + 1); :delay 1s; :do {:set raw [/file get [/file find name=$file] contents]} on-error={}}',
+    ':do {/file remove [/file find name=$file]} on-error={}',
     ':local rtoken ""',
     ':local tag "\\"router_token\\":\\""',
     ':local at [:find $raw $tag]',

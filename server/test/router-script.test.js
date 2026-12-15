@@ -141,6 +141,22 @@ describe('script generation', () => {
     assert.ok(!/:deserialize from=json value=\(\$res/.test(s), ':deserialize is no longer the only way, and no longer reads $res directly');
   });
 
+  test('the enrollment ping saves the server\'s answer to a file and reads it back, because output=user returns nothing over REST', () => {
+    const s = buildEnrollScript(ARGS);
+    const ping = s.split('\n').find((l) => l.startsWith('/tool fetch') && l.includes('/ping'));
+    assert.ok(ping, 'the ping fetch is its own command');
+    assert.match(ping, / dst-path=\$file /);
+    assert.doesNotMatch(ping, /output=user|as-value/, 'the answer must not depend on console output');
+    assert.match(s, /:local file "aramtek-enroll\.txt"/);
+    const read = s.indexOf(':set raw [/file get [/file find name=$file] contents]');
+    const clean = s.lastIndexOf(':do {/file remove [/file find name=$file]} on-error={}');
+    const parse = s.indexOf(':local at [:find $raw $tag]');
+    assert.ok(s.indexOf(ping) < read && read < clean && clean < parse, 'fetch, read, delete the file (it holds the token), then parse');
+    assert.ok(s.indexOf(':do {/file remove [/file find name=$file]} on-error={}') < s.indexOf(ping), 'a leftover file from an earlier run is removed first');
+    assert.match(s, /:while \(\[:len \$raw\] = 0 && \$tries < 8\) do=\{[^\n]*:delay 1s/, 'waits for the file instead of failing on the first look');
+    assert.ok(!s.includes('$res'), 'no variable is left over from the old way');
+  });
+
   test('the three schedulers are created under their own names and intervals', () => {
     const s = buildEnrollScript(ARGS);
     assert.match(s, /^add name="aramtek-heartbeat" interval=1m on-event=\$ev$/m);
