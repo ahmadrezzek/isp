@@ -48,13 +48,15 @@ class CardTemplate(private val context: Context) {
 
     /** The design the owner chose, kept on the phone so it is set once, before the cards are made. */
     fun spec(): SheetSpec = SheetSpec(
+        marginMm = prefs.getFloat("margin",5f), gapMm = prefs.getFloat("gap",2f), centered = prefs.getBoolean("centered",true),
         widthMm = prefs.getFloat("w", 85f), heightMm = prefs.getFloat("h", 50f), design = prefs.getInt("design", 10),
         showPrice = prefs.getBoolean("price", true), showValidity = prefs.getBoolean("valid", true), showProfile = prefs.getBoolean("profile", false),
         template = bitmap(), fields = fields()
     )
 
     fun saveSpec(s: SheetSpec) {
-        prefs.edit().putFloat("w", s.widthMm).putFloat("h", s.heightMm).putInt("design", s.design)
+        prefs.edit().putFloat("margin",s.marginMm).putFloat("gap",s.gapMm).putBoolean("centered",s.centered)
+            .putFloat("w", s.widthMm).putFloat("h", s.heightMm).putInt("design", s.design)
             .putBoolean("price", s.showPrice).putBoolean("valid", s.showValidity).putBoolean("profile", s.showProfile).apply()
     }
 

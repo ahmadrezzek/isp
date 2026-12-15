@@ -8,7 +8,7 @@ import com.ispmanager.app.data.MonitorPrefs
 /** Restarts the background alerts after the phone reboots, if they were switched on. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED && MonitorPrefs(context).enabled) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED && MonitorPrefs(context).let { it.enabled || it.liveWan }) {
             try {
                 MonitorService.start(context)
             } catch (e: Exception) {

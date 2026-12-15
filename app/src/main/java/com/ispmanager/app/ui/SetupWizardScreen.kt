@@ -144,6 +144,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                 "Connect the phone to the router's Wi-Fi or cable, then type the router's admin login once. The app creates its own limited user, turns on the secure access and links the router to your account. The admin password is used only for this setup and is never saved.",
                 color = Ui.Muted, fontSize = 13.sp
             )
+            Text("The policy permission includes user management. Keep this group exclusive to ispapp.", color = Ui.Warn, fontSize = 13.sp)
             SectionCard {
                 OutlinedTextField(
                     host, { host = normalizeDigits(it).trim() }, label = { Text("Router address") },

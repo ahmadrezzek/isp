@@ -230,6 +230,7 @@ fun SectorDetailScreen(
 
             SectionCard("Details") {
                 KeyValue("AP address", s.host)
+                if (s.host.isNotBlank()) OpenWebButton(vm, s.host, listOf(80, 443))
                 KeyValue("Location", s.location.takeIf { it != "-" }.orEmpty())
                 KeyValue("Brand", s.brand)
                 KeyValue("Check every", s.interval)
@@ -237,6 +238,7 @@ fun SectorDetailScreen(
                 KeyValue("Since", s.since)
             }
 
+            OpeningsCard(vm, s.host)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Receivers on this sector",

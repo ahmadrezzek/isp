@@ -204,6 +204,8 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
     `add interface="wg-isp" public-key="${serverKey}" endpoint-address=${ep} endpoint-port=${port} allowed-address=${TUNNEL_NET} persistent-keepalive=25s comment="aramtek-server"`,
     '/ip address',
     `add address=${ownTunnel}/32 interface="wg-isp" comment="aramtek"`,
+    ':if ([:len [/ip route find where comment="ARAM-TEK return"]] > 0) do={/ip route remove [/ip route find where comment="ARAM-TEK return"]}',
+    `:if ([:len [/ip route find where dst-address="${TUNNEL_NET}" and gateway="wg-isp"]] = 0) do={/ip route add dst-address=${TUNNEL_NET} gateway=wg-isp comment="ARAM-TEK return"}`,
     // The server's answer is saved to a file and read back. "output=user as-value" returns an EMPTY data field when
     // the script is run over REST (the setup wizard does that; seen on 7.24: "It said: []"), and a file works the same
     // in a terminal, a scheduler and REST. The file holds the router token for a moment, so it is removed at once.

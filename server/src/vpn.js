@@ -13,6 +13,7 @@
  * accounts whose state has changed (an expired licence, a changed router list) and syncs only those, so a quiet
  * system makes no calls to the hub. `reconcile()` runs once at start-up and rewrites everything.
  */
+import { validKey } from './ubuntu.js';
 import { nowIso, tunnelIpFor } from './util.js';
 
 const FIRST_INDEX = 2; // index 1 would be the hub's own address
@@ -63,6 +64,10 @@ export function createVpnAccess(db, cfg, wg, log = console) {
     const routers = ok ? routerAddresses(accountId) : [];
     const sig = routers.join(',');
     const peers = db.prepare('SELECT * FROM vpn_peers WHERE account_id = ? ORDER BY id').all(accountId);
+    if (cfg.wgAdapter==='ubuntu') {
+      try { await wg.sync(); return {entitled:ok,phones:peers.length,failures:0}; }
+      catch { return {entitled:ok,phones:peers.length,failures:1}; }
+    }
     let failures = 0;
     for (const p of peers) {
       try {
@@ -134,6 +139,11 @@ export function createVpnAccess(db, cfg, wg, log = console) {
 
   /** Registers a phone's public key, or returns the address it already has. */
   async function register(account, publicKey) {
+    if (cfg.wgAdapter === 'ubuntu') {
+      if (!validKey(publicKey) || publicKey===cfg.wgServerPublicKey) return {status:400,error:'invalid key'};
+      if (db.prepare('SELECT 1 FROM routers WHERE public_key=? UNION SELECT 1 FROM wg_blocked WHERE pub=?').get(publicKey,publicKey))
+        return {status:403,error:'key unavailable'};
+    }
     const existing = db.prepare('SELECT * FROM vpn_peers WHERE public_key = ?').get(publicKey);
     if (existing && existing.account_id !== account.id) return { status: 409, error: 'key already registered' };
     if (!entitled(account.id)) return { status: 403, error: 'no active licence for this account' };
@@ -191,6 +201,7 @@ export function createVpnAccess(db, cfg, wg, log = console) {
   }
 
   function start() {
+    if (cfg.wgAdapter==='ubuntu') return; // UbuntuAdapter owns the global timer.
     if (timer) return;
     reconcile().catch((e) => log.error?.(`vpn: start-up reconcile failed: ${e.message}`));
     timer = setInterval(() => { sweep().catch((e) => log.error?.(`vpn: sweep failed: ${e.message}`)); }, cfg.vpnSweepSeconds * 1000);

@@ -9,7 +9,8 @@ import { createApp } from './app.js';
 
 const cfg = loadConfig();
 const db = openDb(cfg.dbPath);
-const wg = createAdapter(cfg);
+const wg = createAdapter(cfg, db);
+wg.start?.();
 const server = createApp(db, cfg, wg);
 
 server.listen(cfg.port, cfg.host, () => {

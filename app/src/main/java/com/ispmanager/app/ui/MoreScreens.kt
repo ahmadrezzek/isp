@@ -53,7 +53,7 @@ fun ActivityScreen(vm: AppViewModel, onBack: () -> Unit) {
     }
 }
 
-private val GROUP_COMMAND = "/user group add name=isp-app policy=read,write,test,api,rest-api,sensitive,ftp"
+private val GROUP_COMMAND = "/user group add name=isp-app policy=read,write,test,api,rest-api,sensitive,ftp,policy"
 private val USER_COMMAND = "/user add name=ispapp group=isp-app password=CHOOSE_A_LONG_PASSWORD"
 
 /** Explains how to create a router user that can only do what the app needs. */
@@ -67,8 +67,8 @@ fun ApiGuideScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             SectionCard("Why") {
-                Text("The app currently logs in with the full admin user. If the phone is lost, the thief gets the whole router.", fontSize = 13.sp)
-                Text("A limited user cannot change users, reboot the router or open it from WinBox.", fontSize = 13.sp)
+                Text("Use a dedicated account for the app.", fontSize = 13.sp)
+                Text("The policy permission includes user management. Keep this group exclusive to ispapp.", fontSize = 13.sp)
             }
             SectionCard("1. Run these two lines in the router terminal") {
                 Text(GROUP_COMMAND, fontFamily = FontFamily.Monospace, fontSize = 12.sp)

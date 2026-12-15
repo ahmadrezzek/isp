@@ -46,12 +46,12 @@ fun HotspotScreen(vm: AppViewModel, onBack: (() -> Unit)? = null) {
 
     val i = info
     val hasHotspot = i != null && i.servers.isNotEmpty()
-    // Without a hotspot server only the status page and the DHCP guard (which does not need a hotspot) are offered.
+    // Without a hotspot server keep the directories available for saved cards.
     // Codes: 0 status, 1 cards, 5 packages, 6 sales, 2 skip login, 4 pages, 3 DHCP guard.
-    val tabs = if (hasHotspot) listOf(0, 1, 5, 6, 2, 4, 3) else listOf(0, 3)
+    val tabs = if (hasHotspot) listOf(0, 7, 8, 1, 5, 6, 2, 4, 3) else listOf(0, 7, 8, 3)
     val labels = tabs.map {
         when (it) {
-            0 -> tr("Status"); 1 -> tr("Cards"); 5 -> tr("Packages"); 6 -> tr("Sales")
+            0 -> tr("Status"); 1 -> tr("Create and print"); 7 -> tr("Online sessions"); 8 -> tr("Card list"); 5 -> tr("Packages"); 6 -> tr("Sales")
             2 -> tr("Skip login"); 4 -> tr("Pages"); else -> tr("DHCP guard")
         }
     }
@@ -67,6 +67,8 @@ fun HotspotScreen(vm: AppViewModel, onBack: (() -> Unit)? = null) {
         SegmentTabs(labels, tab.coerceAtMost(tabs.size - 1), emptyMap()) { tab = it }
         when (shown) {
             0 -> HotspotStatus(vm)
+            7 -> HotspotDirectoryTab(vm, true)
+            8 -> HotspotDirectoryTab(vm, false)
             1 -> CardsTab(vm)
             5 -> HotspotPackages(vm)
             6 -> SalesScreen(vm, embedded = true, only = com.ispmanager.app.data.SaleEntry.HOTSPOT)

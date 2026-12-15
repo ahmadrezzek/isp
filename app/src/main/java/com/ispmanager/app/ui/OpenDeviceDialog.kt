@@ -53,13 +53,6 @@ private fun openInBrowser(context: android.content.Context, url: String, onFail:
     try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (e: Exception) { onFail() }
 }
 
-/** True when the device can only be reached through the tunnel: outside the network, with the router's tunnel address known. */
-@Composable
-fun rememberNeedsTunnel(vm: AppViewModel): Boolean {
-    val outside by vm.outside.collectAsStateWithLifecycle()
-    return outside && !vm.activeConn()?.tunnelHost.isNullOrBlank()
-}
-
 /**
  * "Open web page" for a device inside the router's network. On the local network it opens the device directly.
  * Outside, it asks for how long, opens the device through the tunnel for that time, and then opens the page.
@@ -67,7 +60,7 @@ fun rememberNeedsTunnel(vm: AppViewModel): Boolean {
 @Composable
 fun OpenWebButton(vm: AppViewModel, ip: String, ports: List<Int>, modifier: Modifier = Modifier.fillMaxWidth()) {
     val context = LocalContext.current
-    val needsTunnel = rememberNeedsTunnel(vm)
+    val needsTunnel by vm.outside.collectAsStateWithLifecycle()
     var ask by remember { mutableStateOf(false) }
     val fail = { vm.message.value = tr("Cannot open the page.") }
     OutlinedButton(
@@ -91,18 +84,19 @@ fun OpenWebButton(vm: AppViewModel, ip: String, ports: List<Int>, modifier: Modi
 
 /** The openings that are on for [deviceIp] now, with a button to open the page again and one to close it. Only outside the network. */
 @Composable
-fun OpeningsCard(vm: AppViewModel, deviceIp: String) {
+fun OpeningsCard(vm: AppViewModel, deviceIp: String, vararg others: String) {
     val context = LocalContext.current
     val outside by vm.outside.collectAsStateWithLifecycle()
     val all by vm.tempOpenings.collectAsStateWithLifecycle()
     val host = vm.activeConn()?.tunnelHost
     LaunchedEffect(outside) { if (outside) vm.loadTempOpenings() }
-    val mine = all.filter { it.deviceIp == deviceIp }
+    val targets = (others.toList() + deviceIp).map { it.trim() }.filter { it.isNotBlank() }.toSet()
+    val mine = all.filter { it.deviceIp in targets }
     if (outside && !host.isNullOrBlank() && mine.isNotEmpty()) {
         SectionCard("Open from outside") {
             mine.forEach { o ->
                 val url = (if (o.devicePort == 443) "https" else "http") + "://" + host + ":" + o.listenPort + "/"
-                KeyValue(tr("Address"), "$host:${o.listenPort}")
+                KeyValue(o.deviceIp, "$host:${o.listenPort}")
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = { openInBrowser(context, url) { vm.message.value = tr("Cannot open the page.") } },

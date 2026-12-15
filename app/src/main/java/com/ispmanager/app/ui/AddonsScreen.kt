@@ -80,6 +80,7 @@ fun AddonsScreen(vm: AppViewModel) {
     val error by vm.addonError.collectAsStateWithLifecycle()
     val states = remember(snap) { snap?.let { Addons.states(it) } }
     var pending by remember { mutableStateOf<Pending?>(null) }
+    var confirmRepair by remember { mutableStateOf(false) }
     var pickPort by remember { mutableStateOf(false) }
     var pendingPort by remember { mutableStateOf<String?>(null) }
 
@@ -102,6 +103,12 @@ fun AddonsScreen(vm: AppViewModel) {
                         Text(msg, color = Ui.Bad, fontSize = 13.sp)
                         TextButton(onClick = { vm.loadAddons() }, enabled = !loading) { Text("Try again") }
                     }
+                }
+            }
+
+            if (states?.values?.contains(AddonState.ON) == true) {
+                OutlinedButton(onClick = { confirmRepair = true }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
+                    Text("Update active add-ons")
                 }
             }
 
@@ -130,8 +137,8 @@ fun AddonsScreen(vm: AppViewModel) {
                                 val order = snap?.profilesFirst.orEmpty()
                                 val text = if (on) {
                                     changeText(spec) +
-                                        (if (spec.queue != null && order.isNotEmpty()) " " + tr(
-                                            "It also sets %s package profiles to put the customer's queue after the exemption queues, because the router uses the first queue that matches. Customers already connected are not affected by this change.",
+                                        (if (spec.queue != null) " " + tr(
+                                            "Hotspot only: verify install-hotspot-queue=no, then move %s rate-limited card profiles to the bottom. PPP profiles stay unchanged.",
                                             order.size
                                         ) else "") +
                                         (if (other != null) " " + tr("This turns off the other speed-test add-on first.") else "")
@@ -170,6 +177,16 @@ fun AddonsScreen(vm: AppViewModel) {
                 )
             }
         }
+    }
+
+    if (confirmRepair) {
+        ConfirmDialog(
+            title = tr("Update active add-ons"),
+            text = tr("Detect WAN and replace old DNS redirects. For speed exemptions, disable the shared Hotspot queue before moving rate-limited cards to the bottom. PPP profiles stay unchanged."),
+            confirm = tr("Update active add-ons"), danger = false,
+            onConfirm = { confirmRepair = false; vm.refreshAddonSettings() },
+            onDismiss = { confirmRepair = false }
+        )
     }
 
     pending?.let { p ->

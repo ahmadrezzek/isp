@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
  */
 class MonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var speedJob: Job? = null
     private var job: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -64,7 +65,13 @@ class MonitorService : Service() {
         } else {
             startForeground(ONGOING_ID, note)
         }
-        if (job == null) job = scope.launch { loop() }
+        val settings = MonitorPrefs(this)
+        if (!settings.enabled) { job?.cancel(); job = null }
+        else if (job?.isActive != true) job = scope.launch { loop() }
+        if (!settings.liveWan) { speedJob?.cancel(); speedJob = null }
+        else if (speedJob?.isActive != true) speedJob = scope.launch { speedLoop() }
+        if (!settings.enabled && !settings.liveWan) { stopSelf(); return START_NOT_STICKY }
+        if (!settings.liveWan) updateOngoing(tr("Background alerts"))
         return START_STICKY
     }
 
@@ -84,7 +91,7 @@ class MonitorService : Service() {
         var prevCounters: Map<String, Pair<Long, Long>>? = null
         var lastSectorRead = 0L
 
-        while (scope.isActive) {
+        while (kotlin.coroutines.coroutineContext.isActive && prefs.enabled) {
             val outside = try { com.ispmanager.app.data.AppPrefs(this).outsideNetwork } catch (e: Exception) { false }
             val conn = try {
                 val store = ConnectionStore(this)
@@ -270,7 +277,77 @@ class MonitorService : Service() {
             .setContentIntent(contentIntent())
             .build()
 
+    private suspend fun speedLoop() {
+        val settings = MonitorPrefs(this)
+        val app = AppPrefs(this)
+        val power = getSystemService(android.os.PowerManager::class.java)
+        val connections by lazy { ConnectionStore(this) }
+        var previous: com.ispmanager.app.data.RouterConn? = null
+        var api: RouterApi? = null
+        var port = ""
+        var expires = 0L
+        while (kotlin.coroutines.coroutineContext.isActive && settings.liveWan) {
+            val note = try {
+                val outside = app.outsideNetwork
+                val store = connections
+                val id = store.loadActiveId()
+                val router = store.loadAll().firstOrNull { it.id == id }
+                if (router == null) ongoing(tr("No router configured"))
+                else if (outside && (router.tunnelHost.isNullOrBlank() || !com.ispmanager.app.data.PhoneVpn.isUp(this)))
+                    ongoing(tr("Waiting for the secure tunnel"))
+                else {
+                    val conn = router.forMode(outside)
+                    if (previous != conn) {
+                        api = RouterApi(conn, readSeconds = 5, connectSeconds = 4)
+                        previous = conn
+                        expires = 0L
+                    }
+                    val client = requireNotNull(api)
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val name = app.wanPort.ifBlank {
+                        if (now >= expires) {
+                            port = client.defaultRouteInterface().orEmpty()
+                            expires = now + 60000L
+                        }
+                        port
+                    }
+                    val rate = if (name.isBlank()) null else client.trafficNow(listOf(name))[name]
+                    if (rate == null) ongoing(tr("WAN port unavailable"))
+                    else speedNote(name, rate.first, rate.second)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { expires = 0L; ongoing(tr("Cannot reach the router")) }
+            if (kotlin.coroutines.coroutineContext.isActive && settings.liveWan)
+                getSystemService(NotificationManager::class.java).notify(ONGOING_ID, note)
+            delay(if (power.isInteractive) 3000L else 15000L)
+        }
+    }
+
+    private fun speedNote(port: String, rx: Long, tx: Long): Notification {
+        val down = wanRate(rx)
+        val bmp = android.graphics.Bitmap.createBitmap(96,96,android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textAlign = android.graphics.Paint.Align.CENTER
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        fun line(text: String, size: Float, y: Float) {
+            paint.textSize = size
+            paint.textSize = size * minOf(1f,94f / paint.measureText(text))
+            canvas.drawText(text,48f,y,paint)
+        }
+        line(down.substringBefore(' '),58f,48f)
+        line(down.substringAfter(' '),35f,87f)
+        return Notification.Builder(this, CHANNEL_MONITOR)
+            .setSmallIcon(android.graphics.drawable.Icon.createWithBitmap(bmp))
+            .setOngoing(true).setShowWhen(false).setOnlyAlertOnce(true)
+            .setContentTitle("WAN · $port").setContentText("↓ $down    ↑ " + wanRate(tx))
+            .setContentIntent(contentIntent()).build()
+    }
+
     private fun updateOngoing(text: String) {
+        if (MonitorPrefs(this).liveWan) return
         getSystemService(NotificationManager::class.java).notify(ONGOING_ID, ongoing(text))
     }
 

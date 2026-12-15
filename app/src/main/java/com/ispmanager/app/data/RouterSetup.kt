@@ -52,14 +52,14 @@ object RouterSetup {
     const val APP_USER = "ispapp"
     const val GROUP = "isp-app"
     const val CERT = "aramtek-rest"
-    /** The secure web service port the wizard sets up: the standard one. */
-    const val REST_PORT = 443
+    /** Fallback for routers without an active secure service. */
+    const val REST_PORT = 8443
     /** Must match the hub's WireGuard network (the same value the enrollment script uses). */
     const val TUNNEL_NET = "10.99.0.0/16"
     const val TUNNEL_IF = "wg-isp"
 
-    /** What the app needs from the router. `policy` is added only if the router refuses the app's scripts without it. */
-    val BASE_POLICIES = setOf("read", "write", "test", "api", "rest-api", "sensitive", "ftp")
+    /** The temporary opening and cleanup scripts both require policy. */
+    val BASE_POLICIES = setOf("read", "write", "test", "api", "rest-api", "sensitive", "ftp", "policy")
 
     /** A random password for the limited user: 24 letters and digits. It is never shown. */
     fun randomPassword(): String {
@@ -94,8 +94,9 @@ object RouterSetup {
     private suspend fun connect(input: SetupInput): RouterApi {
         var plain: RouterConn? = null
         var lastError = ""
-        val tries = listOf(true to REST_PORT, true to 8443, false to 80)
+        val tries = listOf(true to REST_PORT, true to 443, false to 80)
         for ((https, port) in tries) {
+            if (!https && !input.allowPlainHttp) continue
             val conn = RouterConn(
                 id = "setup", name = "", host = input.host.trim(), port = port,
                 username = input.adminUser.trim(), password = input.adminPassword, useHttps = https, certFingerprint = null
@@ -113,15 +114,13 @@ object RouterSetup {
                 lastError = e.message.orEmpty()
             }
         }
-        if (plain != null) {
-            if (!input.allowPlainHttp) {
+        if (!input.allowPlainHttp) {
                 throw SetupNeeds(
                     SetupNeeds.Kind.PlainHttp,
-                    tr("The router offers only an unencrypted connection. The admin password would cross your own network without encryption, once. Tick the box to allow it for this setup.")
+                    tr("HTTPS was unavailable. Only allow HTTP on a trusted local network. The admin password will be sent without encryption.")
                 )
-            }
-            return RouterApi(plain, readSeconds = 120, connectSeconds = 4)
         }
+        if (plain != null) return RouterApi(plain, readSeconds = 120, connectSeconds = 4)
         throw SetupFailure(
             tr("Could not reach the router at %s. Check the address, that the phone is on the router's network, and that the web service (IP > Services > www-ssl or www) is on.", input.host.trim()) +
                 if (lastError.isBlank()) "" else "\n$lastError"
@@ -162,20 +161,13 @@ object RouterSetup {
             }
             val adminConn = adminApi.connection()
             val limited = adminConn.copy(username = APP_USER, password = appPassword)
-            var problem = limitedProblem(limited)
-            if (problem != null) {
-                // Some versions only let a user create scripts with the "policy" right. Add it and try once more.
-                adminApi.ensureGroup(GROUP, BASE_POLICIES + "policy")
-                problem = limitedProblem(limited)
+            val problem = limitedProblem(limited)
+            if (problem != null) throw SetupFailure(tr("The app user cannot run scripts: %s", problem))
+            within(tr("Cannot prepare temporary VPN access")) {
+                RouterApi(limited, 30, 6).ensureTempSweeper()
             }
-            if (problem == null) {
-                report(step, StepState.Done, APP_USER)
-            } else {
-                // It can log in (the self-test needs that to fail first), so the app mostly works; say what is missing.
-                val canLogin = try { RouterApi(limited, 30, 6).systemSummary(); true } catch (e: RouterException) { false }
-                if (!canLogin) throw SetupFailure(tr("The app's user could not log in: %s", problem))
-                report(step, StepState.Warning, tr("The user works, but the router refused the app's test script: %s", problem))
-            }
+            report(step, StepState.Done, APP_USER)
+            val restPort = if (adminConn.useHttps) adminConn.port else REST_PORT
 
             // 3. Link the router to the account on the server and enrol it (this creates the tunnel interface).
             step = SetupStep.Link
@@ -197,7 +189,7 @@ object RouterSetup {
                 Instant.now().epochSecond - Instant.parse(seenAt).epochSecond < 300
             } catch (e: Exception) { false }
             // The router reports to the server over the internet, so it can be online without its tunnel interface.
-            val tunnelThere = online && within(tr("Could not read the router's interfaces")) { adminApi.hasInterface(TUNNEL_IF) }
+            val tunnelThere = online && within(tr("Could not read the router's interfaces")) { adminApi.matchesHubIdentity(keyBefore) }
             // The heartbeat can run while the backup schedulers are missing (a router set up by an older script) or hold
             // code the router refuses. The server says what they should be. An old server that does not say: skip this check.
             var schedulerProblems = emptyList<SchedulerProblem>()
@@ -260,24 +252,27 @@ object RouterSetup {
             }
             val tunnelIp = row?.let { text(it, "tunnel_ip") }.orEmpty().ifBlank { null }
 
+            within(tr("Cannot verify the WireGuard return route")) {
+                adminApi.ensureHubRoute(tunnelIp ?: throw SetupFailure(tr("Missing tunnel address")))
+            }
             // 4. The secure web service with its own certificate, and a rule that lets the tunnel reach it.
             step = SetupStep.Access
             report(step, StepState.Running, "")
             val routerFingerprint = within(tr("Could not make the router's certificate")) { adminApi.ensureCertificate(CERT) }
-            within(tr("Could not add the firewall rule for the tunnel")) { adminApi.ensureTunnelRule(REST_PORT, TUNNEL_NET, TUNNEL_IF) }
+            within(tr("Could not add the firewall rule for the tunnel")) { adminApi.ensureTunnelRule(restPort, TUNNEL_NET, TUNNEL_IF) }
             try {
-                within(tr("Could not turn on the secure web service")) { adminApi.enableRestOverTls(CERT, REST_PORT) }
+                within(tr("Could not turn on the secure web service")) { adminApi.enableRestOverTls(CERT, restPort) }
             } catch (e: RouterUnreachable) {
                 // When this connection was the secure service itself, it restarts under us. The next step shows whether it worked.
                 if (!adminConn.useHttps) throw e
             }
-            report(step, StepState.Done, tr("Port %s, own certificate", REST_PORT))
+            report(step, StepState.Done, tr("Port %s, own certificate", restPort))
 
             // 5. Log in as the app's user on the secure port, exactly as the app will from now on.
             step = SetupStep.Check
             report(step, StepState.Running, "")
             val finalConn = RouterConn(
-                id = UUID.randomUUID().toString(), name = name, host = input.host.trim(), port = REST_PORT,
+                id = UUID.randomUUID().toString(), name = name, host = input.host.trim(), port = restPort,
                 username = APP_USER, password = appPassword, useHttps = true, certFingerprint = null, tunnelHost = tunnelIp
             )
             var seen: String? = null
@@ -294,7 +289,7 @@ object RouterSetup {
                     delay(1500)
                 }
             }
-            if (seen == null) throw SetupFailure(tr("The app's user could not connect on port %s: %s", REST_PORT, lastError))
+            if (seen == null) throw SetupFailure(tr("The app's user could not connect on port %s: %s", restPort, lastError))
             val sameCert = routerFingerprint == null || seen.replace(":", "").equals(routerFingerprint, ignoreCase = true)
             if (sameCert) {
                 report(step, StepState.Done, if (routerFingerprint == null) tr("Connected") else tr("Connected, certificate verified"))

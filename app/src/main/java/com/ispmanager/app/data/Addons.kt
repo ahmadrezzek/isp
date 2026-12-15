@@ -45,7 +45,7 @@ class AddonSnapshot(
     val natComments: Set<String>,
     /** The interfaces the hotspot-sharing rule covers. */
     val ttlInterfaces: List<String>,
-    /** Package profiles with a speed limit whose customers' queues are put at the top of the queue list (above the exemption queues). */
+    /** Hotspot card profiles with a speed limit whose customers' queues are put at the top of the queue list (above the exemption queues). */
     val profilesFirst: List<String> = emptyList()
 )
 
@@ -164,9 +164,27 @@ object Addons {
     const val MAX_QUERIES = 1000L
 
     /** The rule that sends every customer's DNS question to the router itself. [wan] is how the traffic from the internet is left out. */
-    fun forceDnsRule(protocol: String, wan: Pair<String, String>): List<Pair<String, String>> = listOf(
-        "chain" to "dstnat", "action" to "redirect", "protocol" to protocol, "dst-port" to "53", wan
-    )
+    fun forceDnsRule(protocol: String, wan: String): List<Pair<String, String>> {
+        require(protocol in setOf("udp", "tcp") && wan.isNotBlank() && !wan.startsWith("!"))
+        return listOf("chain" to "dstnat", "action" to "redirect", "protocol" to protocol,
+            "dst-port" to "53", "in-interface" to "!$wan")
+    }
+
+    fun gatewayInterface(immediate: String, gateway: String): String? {
+        for (value in listOf(immediate, gateway)) {
+            val v = value.trim()
+            if (v.isEmpty() || v.contains(',')) continue
+            val name = v.substringAfterLast('%').trim()
+            if (name.isNotEmpty() && !name.contains('@') && !name.contains(':') &&
+                !name.startsWith("!") && !TempOpen.isIp(name)) return name
+        }
+        return null
+    }
+
+    fun limitedCard(rate: String): Boolean {
+        val main = rate.trim().substringBefore(' ')
+        return main.split('/').any { value -> value.any { it in '1'..'9' } }
+    }
 
     /**
      * On, partly set up, or off. The DNS names do not count by themselves: the speed-test exemption and the speed-test

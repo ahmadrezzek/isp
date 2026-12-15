@@ -286,6 +286,25 @@
     if (!d.phones.length) people.append(el('p', { class: 'muted', text: 'لم يفعّل العميل الـ VPN.' }));
     for (const p of d.phones) people.append(el('div', {}, el('code', { text: p.tunnel_ip }), ' ', el('span', { class: p.on_hub ? 'ok' : 'muted', text: p.on_hub ? 'على الشبكة المركزية' : 'مسحوب من الشبكة' })));
 
+    if (d.wgPeers) {
+      people.append(el('h3',{text:'صلاحيات WireGuard على Ubuntu'}));
+      for (const p of d.wgPeers) {
+        const line=el('div',{class:'row'},p.role==='router'?'راوتر':'هاتف',el('code',{text:p.ip}));
+        for (const [action,label] of [[p.blocked?'enable':'disable',p.blocked?'رفع الحظر':'تعطيل المفتاح'],['remove','إزالة الربط']]) {
+          const btn=el('button',{type:'button',class:'ghost',text:label});
+          btn.addEventListener('click',async()=>{
+            if (!confirm(label+' — '+p.ip+(action==='remove'?'؟ سيلزم التسجيل مجدداً.':'؟'))) return;
+            btn.disabled=true;
+            try { await api('POST','/accounts/'+a.id+'/wireguard',{id:p.id,role:p.role,action}); }
+            catch(e) { alert(e.message); }
+            finally { await openAccount(a.id); }
+          });
+          line.append(btn);
+        }
+        people.append(line);
+      }
+    }
+
     // what the client did in the app
     const acts = el('div', { class: 'card' },
       el('div', { class: 'row', style: 'justify-content:space-between' }, el('h2', { text: 'إجراءات العميل في التطبيق' }), el('span', { class: 'muted', text: `${d.actions_total} إجراء محفوظ` })));

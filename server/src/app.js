@@ -30,6 +30,7 @@
  * GET  /download/latest.json            – version, size and SHA-256 of the live release
  */
 
+import { validKey } from './ubuntu.js';
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { loadSigningKeys, signLicence } from './licence.js';
@@ -102,7 +103,7 @@ function authenticate(req, db) {
 function nextTunnelIndex(db) {
   // Index 1 (10.99.0.1) is the hub's own address on the CCR, so routers start at 2.
   const used = new Set(db.prepare('SELECT tunnel_index FROM routers').all().map((r) => r.tunnel_index));
-  for (let i = 2; i < 65535; i++) if (!used.has(i)) return i;
+  for (let i = 2; i < 65535; i++) if ((i < 51200 || i >= 51456) && !used.has(i)) return i;
   throw new Error('tunnel space exhausted');
 }
 
@@ -590,6 +591,23 @@ export function createApp(db, cfg, wgAdapter) {
           const body = await readBody(req);
           const publicKey = cleanName(body.public_key ?? '', 100);
           if (!publicKey) return err(res, 400, 'public_key is required');
+          if (cfg.wgAdapter === 'ubuntu') {
+            if (!validKey(publicKey) || publicKey===cfg.wgServerPublicKey) return err(res,400,'invalid key');
+            if (db.prepare('SELECT 1 FROM vpn_peers WHERE public_key=? UNION SELECT 1 FROM routers WHERE public_key=? AND id<>? UNION SELECT 1 FROM wg_blocked WHERE pub=?')
+                .get(publicKey,publicKey,router.id,publicKey)) return err(res,409,'key unavailable');
+            // Reserve key and token before yielding. Do not overwrite concurrent replacement/deletion.
+            const claim=sha256(token(32));
+            if (!db.prepare('UPDATE routers SET public_key=?,enroll_hash=? WHERE id=? AND enroll_hash=?')
+              .run(publicKey,claim,router.id,sha256(raw)).changes) return err(res,409,'enrollment changed');
+            try { await wgAdapter.addPeer({publicKey,tunnelIp:router.tunnel_ip}); }
+            catch {
+              db.prepare('UPDATE routers SET public_key=?,enroll_hash=? WHERE id=? AND enroll_hash=?')
+                .run(router.public_key,sha256(raw),router.id,claim);
+              return err(res,503,'check licence and WireGuard service');
+            }
+            if (!db.prepare('SELECT 1 FROM routers WHERE id=? AND enroll_hash=?').get(router.id,claim))
+              return err(res,409,'enrollment changed');
+          } else {
           // A fresh script always resets the router's own wg-isp interface, so it gets a new key pair
           // each time it is run. If this router already has a different key on the hub, replace that
           // peer rather than rejecting the request: the old key is gone from the router, so keeping its
@@ -604,6 +622,7 @@ export function createApp(db, cfg, wgAdapter) {
             } catch (e) {
               return err(res, 502, `wg peer registration failed: ${e.message}`);
             }
+          }
           }
           const longToken = token(32);
           const now = nowIso();

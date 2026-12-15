@@ -163,6 +163,29 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       return true;
     }
 
+    if (cfg.wgAdapter==='ubuntu' && method==='POST' && parts.length===5 &&
+        parts[2]==='accounts' && parts[4]==='wireguard') {
+      if (!req.headers['content-type']?.startsWith('application/json')) return fail(res,415,'JSON required'), true;
+      const accountId=accountIdOf(parts,3);
+      const {role,id,action}=await readJson(req);
+      if (!['phone','router'].includes(role) || !Number.isSafeInteger(id) ||
+          !['disable','enable','remove'].includes(action)) return fail(res,400,'invalid peer action'),true;
+      const table=role==='router'?'routers':'vpn_peers';
+      const row=db.prepare(`SELECT public_key,tunnel_ip FROM ${table} WHERE id=? AND account_id=?`).get(id,accountId);
+      if (!row?.public_key) return fail(res,404,'peer not found'),true;
+      if (action==='disable') db.prepare('INSERT OR IGNORE INTO wg_blocked(pub) VALUES(?)').run(row.public_key);
+      if (action==='enable') db.prepare('DELETE FROM wg_blocked WHERE pub=?').run(row.public_key);
+      if (action==='remove') {
+        if (role==='phone') db.prepare('DELETE FROM vpn_peers WHERE id=?').run(id);
+        else db.prepare('UPDATE routers SET public_key=NULL, enrolled_at=NULL, enroll_hash=NULL, enroll_expires=NULL, router_token_hash=NULL WHERE id=?').run(id);
+      }
+      audit(accountId,actor,'wg.'+action,role+' '+row.tunnel_ip);
+      try { await wgAdapter.sync(); }
+      catch { return fail(res,503,'حُفظ التغيير وستُعاد محاولة المزامنة تلقائياً'),true; }
+      send(res,200,{ok:true});
+      return true;
+    }
+
     // One client's file: everything the owner needs to see about them on one page (no keys, no tokens, no hashes).
     if (method === 'GET' && parts[2] === 'accounts' && parts.length === 4) {
       const accountId = accountIdOf(parts, 3);
@@ -186,6 +209,11 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const devices = db.prepare('SELECT name, created_at, last_seen FROM devices WHERE account_id = ? ORDER BY last_seen DESC').all(accountId);
       send(res, 200, {
         account, licences, routers, phones, devices,
+        ...(cfg.wgAdapter === 'ubuntu' ? {wgPeers: db.prepare(`
+          SELECT role,id,ip, pub IN (SELECT pub FROM wg_blocked) AS blocked FROM (
+            SELECT 'router' role,id,tunnel_ip ip, public_key pub FROM routers WHERE account_id=? AND public_key IS NOT NULL
+            UNION ALL SELECT 'phone',id,tunnel_ip,public_key FROM vpn_peers WHERE account_id=?
+          )`).all(accountId, accountId)} : {}),
         vpn_allowed: vpnAccess ? vpnAccess.entitled(accountId) : null,
         actions_total: clientActions ? clientActions.count(accountId) : 0,
       });

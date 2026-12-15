@@ -1,3 +1,7 @@
+[تحديث الإضافات والمعالج وفتح السكتر](docs/mobile-update-ar.md)
+
+[دليل تشغيل WireGuard على Ubuntu](docs/ubuntu-wireguard-ar.md)
+
 # ISP Manager (phase 1)
 
 Android app (Kotlin + Jetpack Compose) that manages MikroTik RouterOS v7 PPPoE subscribers over the REST API.

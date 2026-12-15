@@ -93,6 +93,9 @@ export class RouterOsAdapter {
   }
 }
 
-export function createAdapter(cfg) {
+import { UbuntuAdapter } from './ubuntu.js';
+export function createAdapter(cfg, db) {
+  if (cfg.wgAdapter === 'ubuntu') return new UbuntuAdapter(cfg, db);
+  if (cfg.wgAdapter && !['none','routeros'].includes(cfg.wgAdapter)) throw Error('Unknown WG_ADAPTER');
   return cfg.wgAdapter === 'routeros' ? new RouterOsAdapter(cfg) : new NoneAdapter();
 }

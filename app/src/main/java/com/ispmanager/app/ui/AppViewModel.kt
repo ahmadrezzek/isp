@@ -738,11 +738,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun addonStates(): Map<String, AddonState> = addons.value?.let { Addons.states(it) }.orEmpty()
 
     /** Turns an add-on on or off. The state is read again afterwards, also when the router refused part of it. */
+    fun refreshAddonSettings() = exec(tr("Settings updated")) { api ->
+        api.refreshAddonSettings()
+        addons.value = api.addonSnapshot()
+        addonError.value = null
+    }
+
     fun setAddon(id: String, on: Boolean, title: String) {
         val states = addonStates()
         exec(if (on) tr("Turned on: %s", title) else tr("Turned off: %s", title)) { a ->
             try {
-                if (on) a.enableAddon(id, appPrefs.wanPort) else a.disableAddon(id, Addons.keepLists(id, states))
+                if (on) a.enableAddon(id) else a.disableAddon(id, Addons.keepLists(id, states))
                 addonError.value = null
                 logAct(
                     if (on) tr("Turned on add-on: %s", title) else tr("Turned off add-on: %s", title),
@@ -1692,7 +1698,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         var url: String? = null
         exec(tr("Opened for %s minutes", minutes), { url?.let(onOpened) }) { a ->
-            val o = a.openDeviceTemporarily(ip, port, minutes)
+            val phone = session.vpnInfo?.let { org.json.JSONObject(it).optString("tunnel_ip") }.orEmpty()
+            if (!outside.value || !phone.startsWith("10.99.200.") || a.connection().host != host)
+                throw IllegalStateException(tr("Reconnect the phone VPN first."))
+            val o = a.openDeviceTemporarily(ip.trim(), port, minutes, phone)
             logAct(tr("Opened %s for %s minutes", ip, minutes), "device.open", true)
             tempOpenings.value = a.listTempOpenings()
             url = (if (port == 443) "https" else "http") + "://" + host + ":" + o.listenPort + "/"

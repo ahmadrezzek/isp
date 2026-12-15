@@ -1,0 +1,26 @@
+[Unit]
+Description=ARAM-TEK dedicated WireGuard controller
+Requires=wg-quick@wg-isp.service
+After=wg-quick@wg-isp.service ufw.service
+PartOf=wg-quick@wg-isp.service
+Before=isp-server.service
+[Service]
+Type=simple
+User=root
+Group=isp
+RuntimeDirectory=aram-wg
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 -I /usr/local/lib/aram-wg/hub.py
+ExecStopPost=/usr/local/lib/aram-wg/stop.sh
+Restart=always
+RestartSec=2
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+ProtectKernelTunables=true
+ProtectKernelModules=true
+[Install]
+WantedBy=multi-user.target

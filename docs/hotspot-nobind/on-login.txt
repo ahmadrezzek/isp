@@ -1,0 +1,20 @@
+# isp-app:begin
+# aram-nobind-v1
+:do {
+:local u [/ip hotspot user find where name=$user]
+:local e [/ip hotspot user get $u email]
+:local c [/ip hotspot user get $u comment]
+:local nb ($e ~ "^[1-9][0-9]*h?@nobind[.]com\$")
+:local old ($e ~ "@card[.]isp\$")
+:if (($nb || $old) && ([:typeof [:find $c "first="]] = "nil")) do={
+:local stamp ([/system clock get date] . "_" . [/system clock get time])
+:local firstTime [:tostr [:timestamp]]
+:if ($nb && (([:len $c] = 0) || ([:pick $c 0 1] = "<"))) do={
+/ip hotspot user set $u comment=($stamp . $c . " first=" . $firstTime . " at=" . $stamp)
+}
+:if ($old) do={
+/ip hotspot user set $u comment=($c . " first=" . $firstTime . " at=" . $stamp)
+}
+}
+} on-error={ :log warning "ARAM-TEK: could not register first login" }
+# isp-app:end

@@ -1,0 +1,86 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {openDb} from '../src/db.js';
+import {loadConfig} from '../src/config.js';
+import {createApp} from '../src/app.js';
+import {createOwner} from '../src/owner.js';
+import {totpAt} from '../src/totp.js';
+import {UbuntuAdapter, desired, validKey} from '../src/ubuntu.js';
+import {sha256} from '../src/util.js';
+const key=n=>Buffer.alloc(32,n).toString('base64');
+function fixture(){
+ const db=openDb(':memory:');
+ const cfg=loadConfig({WG_ADAPTER:'ubuntu',WG_SERVER_PUBLIC_KEY:key(9)},{licenceKeyPath:':memory:',masterKey:'a'.repeat(64)});
+ for(const id of [1,2]){
+  db.exec(`
+   INSERT INTO accounts(email,phone,password_hash,created_at,activated_at) VALUES ('x${id}','${id}','x','2020','2020');
+   INSERT INTO licences(account_id,serial,plan,starts_at,expires_at,created_at) VALUES (${id},'s${id}','x','2020-01-01','2099-12-31','2020');
+   INSERT INTO routers(account_id,name,serial,tunnel_index,tunnel_ip,public_key,created_at)
+   VALUES (${id},'x','s${id}',${id+1},'10.99.0.${id+1}','${key(id)}','2020');
+   INSERT INTO vpn_peers(account_id,tunnel_ip,public_key,created_at) VALUES (${id},'10.99.200.${id+1}','${key(id+2)}','2020');
+  `);
+ }
+ return {cfg,db};
+}
+test('eligibility, expiry, serial binding, suspension and deletion',()=>{
+ const {db}=fixture();
+ assert.equal(desired(db).length,4);
+ db.exec("UPDATE accounts SET disabled=1 WHERE id=1");
+ assert.deepEqual(desired(db).map(r=>r.owner),[2,2]);
+ db.exec("UPDATE accounts SET disabled=0;UPDATE licences SET expires_at='2000-01-01' WHERE account_id=2");
+ assert.deepEqual(desired(db).map(r=>r.owner),[1,1]);
+ db.exec("UPDATE licences SET serial=NULL WHERE account_id=1");
+ assert.deepEqual(desired(db).map(r=>r.role),['phone']);
+ db.exec('DELETE FROM accounts WHERE id=1');
+ assert.equal(desired(db).length,0);
+ assert.ok(!validKey(key(0))&&!validKey('injection'));
+ db.close();
+});
+test('helper failure retries, no manual cross-account grants',async()=>{
+ const {cfg,db}=fixture();
+ let count=0;
+ const wg=new UbuntuAdapter(cfg,db,async rows=>{
+   if(!count++) throw Error('down');
+   assert.deepEqual(rows,desired(db));
+ });
+ await assert.rejects(wg.sync());
+ await wg.setAccess({from:'10.99.200.2',to:['10.99.0.3']});
+ await assert.rejects(wg.addPeer({publicKey:key(1),tunnelIp:'10.99.0.3'}));
+ db.close();
+});
+test('authenticated owner manages both roles; authorization and isolation survive changes',async t=>{
+ const {cfg,db}=fixture();
+ let live=[];
+ const wg=new UbuntuAdapter(cfg,db,async rows=>{live=rows;});
+ const email='owner@example.org', password='Password-example-99';
+ const {secret}=createOwner(db,cfg,email,password);
+ const server=createApp(db,cfg,wg);
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ t.after(()=>{server.close();db.close();});
+ const post=(path,obj,cookie='')=>fetch('http://127.0.0.1:'+server.address().port+path,{method:'POST',headers:{'Content-Type':'application/json',cookie},body:JSON.stringify(obj)});
+ const path='/owner/api/accounts/1/wireguard';
+ assert.equal((await post(path,{})).status,401);
+ const login=await post('/owner/api/login',{email,password,code:totpAt(secret,Date.now()),totp:totpAt(secret,Date.now())});
+ assert.equal(login.status,200);
+ const cookie=login.headers.get('set-cookie').split(';')[0];
+ for (const role of ['phone','router']){
+   const act=async(action,id=1)=>(await post(path,{action,role,id},cookie)).status;
+   assert.equal(await act('disable',2),404);
+   assert.equal(await act('disable'),200);
+   assert.ok(!live.some(p=>p.owner===1&&p.role===role));
+   assert.equal(live.filter(p=>p.owner===2).length,2);
+   assert.equal(await act('enable'),200);
+   assert.ok(live.some(p=>p.owner===1&&p.role===role));
+   assert.equal(await act('remove'),200);
+   assert.ok(!live.some(p=>p.owner===1&&p.role===role));
+ }
+ db.prepare('UPDATE routers SET enroll_hash=? WHERE id=1').run(sha256('otp'));
+ const enroll=pub=>fetch('http://127.0.0.1:'+server.address().port+'/routers/1/ping',{method:'POST',headers:{authorization:'Bearer otp','content-type':'application/json'},body:JSON.stringify({public_key:pub})});
+ assert.equal((await enroll(key(4))).status,409);
+ assert.equal((await enroll(key(7))).status,200);
+ assert.ok(live.some(r=>r.pub===key(7)));
+ assert.equal((await enroll(key(6))).status,401);
+ assert.equal((await server.vpnAccess.register({id:1},key(2))).status,403);
+ assert.equal((await server.vpnAccess.register({id:1},key(6))).status,200);
+ assert.ok(live.some(r=>r.pub===key(6)));
+});

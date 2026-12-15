@@ -52,7 +52,7 @@ internal fun mainActivityOf(context: android.content.Context): com.ispmanager.ap
 @Composable
 internal fun SizeField(value: String, onChange: (String) -> Unit, label: String) {
     OutlinedTextField(
-        value = value, onValueChange = { onChange(normalizeDigits(it).filter { c -> c.isDigit() || c == '.' }.take(5)) },
+        value = value, onValueChange = { onChange(normalizeDigits(it).replace('٫','.').replace(',','.').filter { c -> c.isDigit() || c == '.' }.take(5)) },
         label = { Text(label) }, singleLine = true, textStyle = numberStyle(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth()
     )

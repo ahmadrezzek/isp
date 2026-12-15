@@ -72,20 +72,23 @@ object TempOpen {
     }
 
     /** The script that opens one device. [minutes] is turned into an end time by the router itself. */
-    fun openSource(token: String, deviceIp: String, devicePort: Int, listenPort: Int, minutes: Int): String {
+    fun openSource(token: String, deviceIp: String, devicePort: Int, listenPort: Int, minutes: Int, phone: String, hubRouter: String): String {
         require(Regex("^[a-z0-9]{4,12}$").matches(token)) { "bad token" }
         require(isIp(deviceIp)) { "bad address" }
         require(devicePort in 1..65535 && listenPort in MIN_PORT..MAX_PORT) { "bad port" }
         require(minutes in 1..240) { "bad time" }
-        val net = RouterSetup.TUNNEL_NET
+        require(isIp(phone) && phone.startsWith("10.99.200.") && phone.substringAfterLast('.').toInt() in 2..251)
+        require(isIp(hubRouter) && hubRouter.startsWith("10.99.") && !hubRouter.startsWith("10.99.200."))
+        require(devicePort == 443 || devicePort == 80)
+        val net = "$phone/32"
         val tif = RouterSetup.TUNNEL_IF
-        val forward = "/ip firewall filter add chain=forward action=accept in-interface=$tif protocol=tcp dst-address=$deviceIp dst-port=$devicePort comment=\$cm"
+        val forward = "/ip firewall filter add chain=forward action=accept in-interface=$tif src-address=$net connection-nat-state=dstnat protocol=tcp dst-address=$deviceIp dst-port=$devicePort comment=\$cm"
         return listOf(
             ":local until [:tostr ([:timestamp] + [:totime \"${minutes}m\"])]",
             ":local cm (\"$PREFIX$token until=\" . \$until)",
             ":do { $forward place-before=0 } on-error={ $forward }",
             "/ip firewall nat add chain=srcnat action=masquerade src-address=$net dst-address=$deviceIp protocol=tcp dst-port=$devicePort comment=\$cm",
-            "/ip firewall nat add chain=dstnat action=dst-nat in-interface=$tif protocol=tcp dst-port=$listenPort to-addresses=$deviceIp to-ports=$devicePort comment=\$cm",
+            "/ip firewall nat add chain=dstnat action=dst-nat in-interface=$tif src-address=$net dst-address=$hubRouter protocol=tcp dst-port=$listenPort to-addresses=$deviceIp to-ports=$devicePort comment=\$cm",
         ).joinToString("\n")
     }
 }

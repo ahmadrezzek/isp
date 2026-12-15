@@ -6,6 +6,10 @@ import android.content.Context
 class MonitorPrefs(context: Context) {
     private val prefs = context.getSharedPreferences("monitor_prefs", Context.MODE_PRIVATE)
 
+    var liveWan: Boolean
+        get() = prefs.getBoolean("liveWan", false)
+        set(v) = prefs.edit().putBoolean("liveWan", v).apply()
+
     var enabled: Boolean
         get() = prefs.getBoolean("enabled", false)
         set(v) = prefs.edit().putBoolean("enabled", v).apply()

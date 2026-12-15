@@ -13,7 +13,7 @@ data class HotspotProfile(
     val onLogin: String
 ) {
     /** True when the first-login script of this app is part of the profile's login script. */
-    val hasOurScript: Boolean get() = HotspotScripts.BEGIN in onLogin
+    val hasOurScript: Boolean get() = HotspotScripts.VERSION in onLogin && HotspotScripts.END in onLogin
     /** True when the profile already runs some other login script. */
     val hasOtherScript: Boolean get() = HotspotScripts.strip(onLogin).isNotBlank()
 }
@@ -51,7 +51,7 @@ data class RogueDhcp(val iface: String, val mac: String, val port: String)
 
 enum class CardState { NEW, USED, EXPIRED }
 
-/** A card is a hotspot user whose email field starts with "card": the details are there (validity, batch, price). The comment keeps only the first login time. Printed on paper, it is the login the customer types. */
+/** Card details from legacy email or nobind email and comment. */
 data class HotspotCard(
     val id: String,
     val name: String,
@@ -83,13 +83,16 @@ data class HotspotCard(
 }
 
 object CardCodec {
-    /** The router only accepts a real e-mail address in that field, so the card details are written as one: validity_batch_price@card.isp. */
     const val SUFFIX = "@card.isp"
+    private val nobind = Regex("([1-9][0-9]*)(h?)@nobind[.]com")
+    fun isCard(email: String) = email.endsWith(SUFFIX) || nobind.matches(email)
 
-    fun isCard(email: String) = email.endsWith(SUFFIX)
+    fun encode(validity: String): String {
+        require(Regex("[1-9][0-9]*[hd]").matches(validity))
+        return validity.removeSuffix("d") + "@nobind.com"
+    }
 
-    fun encode(validity: String, batch: String, price: String): String =
-        validity + "_" + batch + "_" + encodePrice(price) + SUFFIX
+    fun metadata(batch: String, price: String) = "<aram=" + batch + "_" + encodePrice(price) + ">"
 
     /** The price is free text in any currency, so it is written as hex to stay a valid e-mail address. */
     fun encodePrice(text: String): String =
@@ -113,14 +116,26 @@ object CardCodec {
     /** What is left of a price text without its number, for example "SYP". */
     fun priceUnit(text: String): String = westernDigits(text).replace(Regex("[0-9.,]+"), "").trim()
 
-    /** Validity, batch and price of a card, read back from its e-mail field. */
-    fun details(email: String): Triple<String, String, String> {
+    fun details(email: String, comment: String = ""): Triple<String, String, String> {
+        nobind.matchEntire(email)?.let { m ->
+            val v = m.groupValues[1] + m.groupValues[2].ifEmpty { "d" }
+            val meta = comment.substringAfter("<aram=", "").substringBefore(">")
+            return Triple(v, meta.substringBefore("_"), decodePrice(meta.substringAfter("_", "")))
+        }
         val p = email.removeSuffix(SUFFIX).split("_")
         return Triple(p.getOrElse(0) { "" }, p.getOrElse(1) { "" }, decodePrice(p.getOrElse(2) { "" }))
     }
 
-    fun tokens(comment: String): Map<String, String> =
-        comment.split(' ').mapNotNull { t -> val i = t.indexOf('='); if (i > 0) t.substring(0, i) to t.substring(i + 1) else null }.toMap()
+    fun tokens(comment: String): Map<String, String> {
+        val fields = comment.split(' ').mapNotNull { t ->
+            val i = t.indexOf('=')
+            if (i > 0) t.substring(0,i) to t.substring(i+1) else null
+        }.toMap()
+        if ("at" in fields) return fields
+        val date = comment.substringBefore('<').substringBefore(' ')
+        return if (date.contains('_') && parseRosDateTime(date.replace('_',' ')) != null)
+            fields + ("at" to date) else fields
+    }
 }
 
 /** The scripts this app puts on the router. Everything between the markers belongs to the app. */
@@ -129,41 +144,54 @@ object HotspotScripts {
     const val END = "# isp-app:end"
     const val MONITOR = "isp-expiry"
 
-    /** Runs when a card logs in. The first time, it writes the moment of the login into the card's comment. */
+    const val VERSION = "# aram-nobind-v1"
     val ON_LOGIN = """$BEGIN
+$VERSION
 :do {
 :local u [/ip hotspot user find where name=${'$'}user]
 :local e [/ip hotspot user get ${'$'}u email]
 :local c [/ip hotspot user get ${'$'}u comment]
-:if ([:typeof [:find ${'$'}e "@card.isp"]] != "nil" && [:typeof [:find ${'$'}c "first="]] = "nil") do={
-/ip hotspot user set ${'$'}u comment=(${'$'}c . "first=" . [:tostr [:timestamp]] . " at=" . [/system clock get date] . "_" . [/system clock get time])
+:local nb (${'$'}e ~ "^[1-9][0-9]*h?@nobind[.]com\${'$'}")
+:local old (${'$'}e ~ "@card[.]isp\${'$'}")
+:if ((${'$'}nb || ${'$'}old) && ([:typeof [:find ${'$'}c "first="]] = "nil")) do={
+:local stamp ([/system clock get date] . "_" . [/system clock get time])
+:local firstTime [:tostr [:timestamp]]
+:if (${'$'}nb && (([:len ${'$'}c] = 0) || ([:pick ${'$'}c 0 1] = "<"))) do={
+/ip hotspot user set ${'$'}u comment=(${'$'}stamp . ${'$'}c . " first=" . ${'$'}firstTime . " at=" . ${'$'}stamp)
 }
-} on-error={}
+:if (${'$'}old) do={
+/ip hotspot user set ${'$'}u comment=(${'$'}c . " first=" . ${'$'}firstTime . " at=" . ${'$'}stamp)
+}
+}
+} on-error={ :log warning "ARAM-TEK: could not register first login" }
 $END"""
 
-    /** Runs every minute: cards whose time since the first login passed their validity are disabled and kicked out. */
-    val MONITOR_SOURCE = """:local now [:timestamp]
-:foreach u in=[/ip hotspot user find where email~"@card.isp" and comment~"first=" and disabled=no] do={
+    val MONITOR_SOURCE = """$VERSION
+:local now [:timestamp]
+:foreach u in=[/ip hotspot user find where comment~"first=" and disabled=no] do={
 :do {
 :local c [/ip hotspot user get ${'$'}u comment]
 :local em [/ip hotspot user get ${'$'}u email]
-:if ([:typeof [:find ${'$'}c "expired"]] = "nil") do={
-:local p [:find ${'$'}em "_"]
+:local vs ""
+:if (${'$'}em ~ "^[1-9][0-9]*h?@nobind[.]com\${'$'}") do={
+:set vs [:pick ${'$'}em 0 [:find ${'$'}em "@"]]
+:if ([:pick ${'$'}vs ([:len ${'$'}vs] - 1) [:len ${'$'}vs]] != "h") do={ :set vs (${'$'}vs . "d") }
+}
+:if (${'$'}em ~ "^[1-9][0-9]*[hd]_.*@card[.]isp\${'$'}") do={ :set vs [:pick ${'$'}em 0 [:find ${'$'}em "_"]] }
+:if ([:len ${'$'}vs] > 0) do={
 :local f [:find ${'$'}c "first="]
-:if ([:typeof ${'$'}p] != "nil" && [:typeof ${'$'}f] != "nil") do={
-:local vs [:pick ${'$'}em 0 ${'$'}p]
-:local e
 :local fs [:pick ${'$'}c (${'$'}f + 6) [:len ${'$'}c]]
-:set e [:find ${'$'}fs " "]
-:if ([:typeof ${'$'}e] != "nil") do={ :set fs [:pick ${'$'}fs 0 ${'$'}e] }
-:if ((${'$'}now - [:totime ${'$'}fs]) >= [:totime ${'$'}vs]) do={
-:local name [/ip hotspot user get ${'$'}u name]
+:local stopAt [:find ${'$'}fs " "]
+:if ([:typeof ${'$'}stopAt] != "nil") do={ :set fs [:pick ${'$'}fs 0 ${'$'}stopAt] }
+:local started [:totime ${'$'}fs]
+:local duration [:totime ${'$'}vs]
+:if (([:typeof ${'$'}started] = "time") && ([:typeof ${'$'}duration] = "time") && ((${'$'}now - ${'$'}started) >= ${'$'}duration)) do={
+:local cardName [/ip hotspot user get ${'$'}u name]
 /ip hotspot user set ${'$'}u disabled=yes comment=(${'$'}c . " expired=1")
-:foreach a in=[/ip hotspot active find where user=${'$'}name] do={ /ip hotspot active remove ${'$'}a }
+:foreach a in=[/ip hotspot active find where user=${'$'}cardName] do={ /ip hotspot active remove ${'$'}a }
 }
 }
-}
-} on-error={}
+} on-error={ :log warning "ARAM-TEK: expiry check failed" }
 }"""
 
     /**

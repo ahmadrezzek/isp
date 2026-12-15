@@ -1,0 +1,27 @@
+# aram-nobind-v1
+:local now [:timestamp]
+:foreach u in=[/ip hotspot user find where comment~"first=" and disabled=no] do={
+:do {
+:local c [/ip hotspot user get $u comment]
+:local em [/ip hotspot user get $u email]
+:local vs ""
+:if ($em ~ "^[1-9][0-9]*h?@nobind[.]com\$") do={
+:set vs [:pick $em 0 [:find $em "@"]]
+:if ([:pick $vs ([:len $vs] - 1) [:len $vs]] != "h") do={ :set vs ($vs . "d") }
+}
+:if ($em ~ "^[1-9][0-9]*[hd]_.*@card[.]isp\$") do={ :set vs [:pick $em 0 [:find $em "_"]] }
+:if ([:len $vs] > 0) do={
+:local f [:find $c "first="]
+:local fs [:pick $c ($f + 6) [:len $c]]
+:local stopAt [:find $fs " "]
+:if ([:typeof $stopAt] != "nil") do={ :set fs [:pick $fs 0 $stopAt] }
+:local started [:totime $fs]
+:local duration [:totime $vs]
+:if (([:typeof $started] = "time") && ([:typeof $duration] = "time") && (($now - $started) >= $duration)) do={
+:local cardName [/ip hotspot user get $u name]
+/ip hotspot user set $u disabled=yes comment=($c . " expired=1")
+:foreach a in=[/ip hotspot active find where user=$cardName] do={ /ip hotspot active remove $a }
+}
+}
+} on-error={ :log warning "ARAM-TEK: expiry check failed" }
+}
