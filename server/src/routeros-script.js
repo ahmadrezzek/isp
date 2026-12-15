@@ -168,9 +168,15 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
     '/ip address',
     `add address=${ownTunnel}/32 interface="wg-isp" comment="aramtek"`,
     ':local res [/tool fetch url=($base . "/routers/" . $rid . "/ping") http-method=post http-header-field=("Authorization: Bearer " . $enrollToken . ",Content-Type: application/json") http-data=("{\\"public_key\\":\\"" . $pub . "\\"}") output=user as-value check-certificate=yes]',
-    ':local j [:deserialize from=json value=($res->"data")]',
-    ':local rtoken ($j->"router_token")',
-    ':if ([:len $rtoken] = 0) do={:error "enrollment failed: the server did not accept this router. Check the output above and the router clock."}',
+    // The token is read from the server's answer by plain text search first. :deserialize reports "invalid json" for
+    // every kind of failure (seen on 7.24 when the wizard runs this script over REST), and it hides what the server said.
+    ':local raw [:tostr ($res->"data")]',
+    ':local rtoken ""',
+    ':local tag "\\"router_token\\":\\""',
+    ':local at [:find $raw $tag]',
+    ':if ([:typeof $at] = "num") do={:local from ($at + [:len $tag]); :local to [:find $raw "\\"" $from]; :if ([:typeof $to] = "num") do={:set rtoken [:pick $raw $from $to]}}',
+    ':if ([:len $rtoken] = 0) do={:do {:local j [:deserialize from=json value=$raw]; :set rtoken ($j->"router_token")} on-error={}}',
+    ':if ([:len $rtoken] = 0) do={:local shown [:tostr $raw]; :if ([:len $shown] > 160) do={:set shown [:pick $shown 0 160]}; :error ("enrollment failed: the server answer had no router token. It said: [" . $shown . "]. Check the router clock and that the enrollment script is a fresh one.")}',
     '/system scheduler',
     `:local ev ${evExpr}`,
     'add name="aramtek-heartbeat" interval=1m on-event=$ev',

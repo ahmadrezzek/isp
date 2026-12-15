@@ -130,6 +130,17 @@ describe('script generation', () => {
     }
   });
 
+  test('the enrollment script finds the router token by text search first and shows what the server said when it cannot', () => {
+    const s = buildEnrollScript(ARGS);
+    const find = s.indexOf(':local at [:find $raw $tag]');
+    const deser = s.indexOf(':deserialize from=json value=$raw');
+    const fail = s.indexOf(':error ("enrollment failed: the server answer had no router token.');
+    assert.ok(find > 0 && deser > find && fail > deser, 'search, then :deserialize as a fallback, then the explained error');
+    assert.ok(s.includes(':local tag "\\"router_token\\":\\""'), 'looks for "router_token":" as plain text');
+    assert.match(s, /:error \("enrollment failed: the server answer had no router token\. It said: \[" \. \$shown \. "\]/);
+    assert.ok(!/:deserialize from=json value=\(\$res/.test(s), ':deserialize is no longer the only way, and no longer reads $res directly');
+  });
+
   test('the three schedulers are created under their own names and intervals', () => {
     const s = buildEnrollScript(ARGS);
     assert.match(s, /^add name="aramtek-heartbeat" interval=1m on-event=\$ev$/m);
@@ -257,6 +268,12 @@ describe('enrollment and heartbeat over HTTP', () => {
     const r = await call('POST', `/routers/${routerId}/ping`, { public_key: 'PUBKEYROUTER0000000000000000000000000001=' }, { Authorization: `Bearer ${enrollToken}` });
     assert.equal(r.status, 200, r.text);
     assert.ok(typeof r.body.router_token === 'string' && r.body.router_token.length > 20);
+    // The script reads the token by plain text search: from after `"router_token":"` up to the next quote.
+    const tag = '"router_token":"';
+    const at = r.text.indexOf(tag);
+    assert.ok(at >= 0, 'the answer carries the tag exactly as the script looks for it');
+    const from = at + tag.length;
+    assert.equal(r.text.slice(from, r.text.indexOf('"', from)), r.body.router_token);
     globalThis.routerToken = r.body.router_token;
   });
 
