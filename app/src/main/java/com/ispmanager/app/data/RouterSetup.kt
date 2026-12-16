@@ -91,7 +91,7 @@ object RouterSetup {
         }
 
     /** Finds a way in with the admin login: the secure service first, an unencrypted one only if the person agreed. */
-    private suspend fun connect(input: SetupInput): RouterApi {
+    internal suspend fun connect(input: SetupInput): RouterApi {
         var plain: RouterConn? = null
         var lastError = ""
         val tries = listOf(true to REST_PORT, true to 443, false to 80)
@@ -141,7 +141,7 @@ object RouterSetup {
      * Runs the whole setup. [report] is told about each step as it starts and ends.
      * Returns the connection to save: the limited user, the secure port, the pinned certificate and the tunnel address.
      */
-    suspend fun run(input: SetupInput, session: Session, report: (SetupStep, StepState, String) -> Unit): RouterConn {
+    suspend fun run(input: SetupInput, session: Session, repair:Boolean=true, report: (SetupStep, StepState, String) -> Unit): RouterConn {
         val token = session.token ?: throw SetupFailure(tr("Sign in again"))
         var step = SetupStep.Connect
         try {
@@ -151,6 +151,18 @@ object RouterSetup {
             val ident = adminApi.identity()
             report(step, StepState.Done, "${ident.model} · v${ident.version}")
 
+            val serial = (ident.serial ?: input.serial.trim()).uppercase(Locale.ROOT)
+            if (serial.isBlank()) {
+                throw SetupNeeds(SetupNeeds.Kind.Serial, tr("This router has no serial number of its own. Type its serial (or any name you use for it)."))
+            }
+            val name = input.routerName.trim().ifBlank { ident.model }
+            val before = io { ServerApi.routers(token) }
+            var row: JSONObject? = if (before.length() > 0) before.getJSONObject(0) else null
+            if (row != null && !text(row, "serial").equals(serial, ignoreCase = true)) {
+                throw SetupFailure(tr("Your account already has a router with another serial (%s). Ask the owner to replace it first.", text(row, "serial")))
+            }
+            if (!repair && row!=null) throw SetupFailure(tr("Existing installation found. Choose repair."))
+            RouterLifecycle.prepare(adminApi,session,serial,repair)
             // 2. A limited user for the app. Its password is random and kept only in the app's encrypted storage.
             step = SetupStep.User
             report(step, StepState.Running, "")
@@ -172,16 +184,6 @@ object RouterSetup {
             // 3. Link the router to the account on the server and enrol it (this creates the tunnel interface).
             step = SetupStep.Link
             report(step, StepState.Running, "")
-            val serial = (ident.serial ?: input.serial.trim()).uppercase(Locale.ROOT)
-            if (serial.isBlank()) {
-                throw SetupNeeds(SetupNeeds.Kind.Serial, tr("This router has no serial number of its own. Type its serial (or any name you use for it)."))
-            }
-            val name = input.routerName.trim().ifBlank { ident.model }
-            val before = io { ServerApi.routers(token) }
-            var row: JSONObject? = if (before.length() > 0) before.getJSONObject(0) else null
-            if (row != null && !text(row, "serial").equals(serial, ignoreCase = true)) {
-                throw SetupFailure(tr("Your account already has a router with another serial (%s). Ask the owner to replace it first.", text(row, "serial")))
-            }
             val routerId = row?.optInt("id") ?: io { ServerApi.addRouter(token, serial, name) }
             val seenAt = row?.let { text(it, "last_seen") }.orEmpty()
             val keyBefore = row?.let { text(it, "public_key") }.orEmpty()
@@ -252,6 +254,8 @@ object RouterSetup {
             }
             val tunnelIp = row?.let { text(it, "tunnel_ip") }.orEmpty().ifBlank { null }
 
+            if (!adminApi.matchesHubIdentity(row?.let { text(it,"public_key") }.orEmpty()))
+                throw SetupFailure(tr("WireGuard public key mismatch"))
             within(tr("Cannot verify the WireGuard return route")) {
                 adminApi.ensureHubRoute(tunnelIp ?: throw SetupFailure(tr("Missing tunnel address")))
             }
@@ -259,6 +263,9 @@ object RouterSetup {
             // 4. The secure web service with its own certificate, and a rule that lets the tunnel reach it.
             step = SetupStep.Access
             report(step, StepState.Running, "")
+            if(!repair) session.baseline(serial)?.let {
+                session.saveBaseline(serial,JSONObject(it).put("port",restPort.toString()).toString())
+            }
             val routerFingerprint = within(tr("Could not make the router's certificate")) { adminApi.ensureCertificate(CERT) }
             within(tr("Could not add the firewall rule for the tunnel")) { adminApi.ensureTunnelRule(restPort, TUNNEL_NET, TUNNEL_IF) }
             try {

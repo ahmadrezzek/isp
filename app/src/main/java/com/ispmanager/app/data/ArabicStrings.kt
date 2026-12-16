@@ -3,6 +3,23 @@ package com.ispmanager.app.data
 /** Arabic texts. The key is the English text used in the code; %s placeholders keep their order. */
 object ArabicStrings {
     val map: Map<String, String> = mapOf(
+        "New installation" to "تثبيت جديد",
+        "Update and repair" to "تحديث وإصلاح التثبيت الموجود",
+        "Remove ARAM-TEK completely" to "إزالة ARAM-TEK بالكامل",
+        "Review manually" to "عناصر تحتاج مراجعة يدوية",
+        "Use local admin access" to "استخدم حساب المدير من داخل الشبكة عبر اتصال محلي مباشر.",
+        "Existing installation found. Choose repair." to "اكتُشف تثبيت سابق. اختر التحديث والإصلاح.",
+        "WireGuard public key mismatch" to "مفتاح النفق المحلي لا يطابق المفتاح المسجل في الخادم.",
+        "Hardware serial required" to "لا يمكن الحذف قبل قراءة الرقم التسلسلي الفعلي للراوتر.",
+        "Settings changed. Scan again." to "تغيّرت الإعدادات. أعد الفحص قبل الحذف.",
+        "Removal steps completed" to "انتهت خطوات الإزالة المحددة",
+        "Server record removed" to "حُذف تسجيل الراوتر من الخادم",
+        "Server unchanged" to "لم يتغيّر تسجيل الخادم",
+        "Scan without changes" to "فحص دون إجراء تغييرات",
+        "Type hardware serial" to "اكتب الرقم التسلسلي للتأكيد",
+        "Verify cleanup" to "التحقق من نتيجة التنظيف",
+        "Delete server record and backups" to "حذف تسجيل الراوتر ونسخه الاحتياطية من الخادم",
+        "Back up first. Removing expiry scripts stops automatic card expiry. Other settings may remain." to "خذ نسخة احتياطية أولاً. حذف سكربت الصلاحية يوقف انتهاء البطاقات تلقائياً. قد تبقى إعدادات مشتركة أو غير معروفة المصدر.",
         "Router DNS will only accept ARAMTEK-DNS-CLIENTS. Include trusted LAN devices before enabling." to "سيقبل DNS الراوتر استعلامات ARAMTEK-DNS-CLIENTS فقط. أضف الأجهزة المحلية الموثوقة التي تستخدمه قبل التفعيل.",
         "Manage" to "إدارة",
         "Healthy" to "سليم",

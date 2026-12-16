@@ -89,7 +89,7 @@ class RouterApi(
 
     private val json = "application/json".toMediaType()
 
-    private suspend fun call(method: String, path: String, body: JSONObject? = null): String =
+    internal suspend fun call(method: String, path: String, body: JSONObject? = null): String =
         withContext(Dispatchers.IO) {
             val requestBody = when {
                 body != null -> body.toString().toRequestBody(json)
@@ -128,7 +128,7 @@ class RouterApi(
         }
     }
 
-    private fun objects(text: String): List<JSONObject> {
+    internal fun objects(text: String): List<JSONObject> {
         val arr = JSONArray(text)
         return (0 until arr.length()).map { arr.getJSONObject(it) }
     }
@@ -910,11 +910,12 @@ class RouterApi(
         if (addresses.none { !it.optBoolean("disabled") && it.optString("address").substringBefore('/') == tunnelIp })
             throw RouterException(tr("Router tunnel address does not match the account."))
         val path = "/ip/route"
-        val query = "$path?dst-address=" + enc(net) + "&.proplist=.id,gateway,disabled,routing-table,comment,active"
-        fun main(rows: List<JSONObject>) = rows.filter { it.optString("routing-table", "main") == "main" }
+        val query = "$path?dst-address=" + enc(net) + "&.proplist=.id,dst-address,gateway,disabled,routing-table,comment,active"
+        fun main(rows: List<JSONObject>) = rows.filter { it.optString("routing-table", "main") == "main" && it.optString("dst-address")==net }
         val routes = main(objects(call("GET", query)))
-        if (routes.any { !it.optBoolean("disabled") && it.optString("gateway") != iface })
-            throw RouterException(tr("Another route already uses the tunnel network."))
+        routes.firstOrNull { !it.optBoolean("disabled") && it.optString("gateway").trim()!=iface }?.let {
+            throw RouterException(tr("Another route already uses the tunnel network.")+" "+it.optString("gateway","?"))
+        }
         if (routes.none { !it.optBoolean("disabled") && it.optString("gateway") == iface }) {
             call("PUT", path, JSONObject().put("dst-address", net).put("gateway", iface).put("comment", "ARAM-TEK - Management Tunnel - Return"))
         }

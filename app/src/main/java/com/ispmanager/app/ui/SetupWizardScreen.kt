@@ -40,6 +40,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ispmanager.app.data.RouterLifecycle
+import com.ispmanager.app.data.RemovalPlan
 import com.ispmanager.app.data.RouterConn
 import com.ispmanager.app.data.RouterSetup
 import com.ispmanager.app.data.SetupFailure
@@ -93,7 +95,15 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
     val states = remember { mutableStateMapOf<SetupStep, StepState>() }
     val notes = remember { mutableStateMapOf<SetupStep, String>() }
 
-    fun start() {
+    var mode by remember { mutableStateOf(0) }
+    val modes=listOf("New installation","Update and repair","Remove ARAM-TEK completely")
+    var plan by remember { mutableStateOf<RemovalPlan?>(null) }
+    var confirmation by remember { mutableStateOf("") }
+    var unlink by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf("") }
+    var result by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf(false) }
+    fun start(applyRemoval:Boolean=false) {
         if (host.isBlank()) { error = tr("Enter the router address."); return }
         error = null
         needsSerial = false
@@ -103,8 +113,28 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
         running = true
         scope.launch {
             try {
+                if (mode==2) {
+                    val api=RouterSetup.connect(SetupInput(host,adminUser,adminPass,routerName,serial,allowHttp))
+                    if(!applyRemoval) {
+                        plan=RouterLifecycle.scan(api,session)
+                        confirmation=""; unlink=false
+                    } else {
+                        val p=requireNotNull(plan)
+                        check(confirmation.trim().equals(p.serial,true))
+                        plan=null
+                        RouterLifecycle.apply(api,session,p,unlink) { progress=it }
+                        vm.connections.value.filter { it.host==p.host && it.username=="ispapp" &&
+                            api.seenFingerprint!=null && it.certFingerprint==api.seenFingerprint }.forEach { vm.deleteConnection(it.id) }
+                        result=tr("Removal steps completed")+" · "+p.serial+"\n"+
+                            (if(unlink) tr("Server record removed") else tr("Server unchanged"))+
+                            (if(p.review.isEmpty()) "" else "\n"+tr("Review manually")+" · "+p.review.joinToString())
+                        finished=true
+                        adminPass=""
+                    }
+                    return@launch
+                }
                 val conn: RouterConn = RouterSetup.run(
-                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp), session
+                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp), session, repair=mode==1
                 ) { step, state, note ->
                     states[step] = state
                     notes[step] = note
@@ -140,11 +170,19 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
     ) {
         Text("Set up your router", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Ui.Text)
         if (!finished) {
-            Text(
+            modes.forEachIndexed { i,label ->
+                OutlinedButton(onClick={ mode=i; plan=null; confirmation=""; unlink=false; error=null
+                    states.clear(); notes.clear(); progress=""; needsHttp=false; allowHttp=false; needsSerial=false },
+                    enabled=!running,modifier=Modifier.fillMaxWidth()) {
+                    Text((if(mode==i) "✓ " else "")+tr(label),color=if(i==2) Ui.Bad else Ui.Primary)
+                }
+            }
+            if(mode==2) Text("Use local admin access",color=Ui.Warn)
+            else Text(
                 "Connect the phone to the router's Wi-Fi or cable, then type the router's admin login once. The app creates its own limited user, turns on the secure access and links the router to your account. The admin password is used only for this setup and is never saved.",
                 color = Ui.Muted, fontSize = 13.sp
             )
-            Text("The policy permission includes user management. Keep this group exclusive to ispapp.", color = Ui.Warn, fontSize = 13.sp)
+            if(mode!=2) Text("The policy permission includes user management. Keep this group exclusive to ispapp.", color = Ui.Warn, fontSize = 13.sp)
             SectionCard {
                 OutlinedTextField(
                     host, { host = normalizeDigits(it).trim() }, label = { Text("Router address") },
@@ -177,8 +215,28 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     }
                 }
             }
+            if(mode==2 && plan!=null) plan?.let { p ->
+                SectionCard {
+                    Text(p.model+" · "+p.host+" · "+p.serial,fontWeight=FontWeight.Bold)
+                    Text(p.actions.groupingBy { it.path }.eachCount().entries.joinToString("\n") { it.key+" × "+it.value })
+                    if(p.review.isNotEmpty()) Text(tr("Review manually")+" · "+p.review.joinToString(),color=Ui.Warn)
+                    Text("Back up first. Removing expiry scripts stops automatic card expiry. Other settings may remain.",color=Ui.Bad)
+                    if(p.serverId!=null) {
+                        TextButton(onClick={unlink=!unlink},enabled=!running) {
+                            Text((if(unlink) "☑ " else "☐ ")+tr("Delete server record and backups")+" #"+p.serverId,color=Ui.Bad)
+                        }
+                    } else Text("Server unchanged")
+                    OutlinedTextField(confirmation,{confirmation=it},enabled=!running,singleLine=true,label={Text("Type hardware serial")})
+                    Button(onClick={confirmDelete=true},enabled=!running && host==p.host && confirmation.trim().equals(p.serial,true) &&
+                        (p.actions.isNotEmpty() || unlink)) { Text("Remove ARAM-TEK completely") }
+                }
+                if(confirmDelete) ConfirmDialog(title=tr("Remove ARAM-TEK completely"),text=p.serial+" · "+
+                    (if(unlink) tr("Delete server record and backups") else tr("Server unchanged")),
+                    confirm=tr("Remove"),danger=true,onConfirm={confirmDelete=false;start(true)},onDismiss={confirmDelete=false})
+            }
+            if(progress.isNotBlank()) Text(progress)
             Button(onClick = { start() }, enabled = !running, modifier = Modifier.fillMaxWidth()) {
-                Text(if (states.isEmpty()) "Set up the router" else "Try again")
+                Text(if(mode==2) "Scan without changes" else if (states.isEmpty()) modes[mode] else "Try again")
             }
         }
 
@@ -192,7 +250,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
         error?.let { Text(it, color = Ui.Bad, fontSize = 13.sp) }
 
         if (finished) {
-            Text("The router is ready. The app talks to it with its own limited user.", color = Ui.Good, fontSize = 14.sp)
+            if(mode==2) Text(result) else Text("The router is ready. The app talks to it with its own limited user.", color = Ui.Good, fontSize = 14.sp)
             Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
         } else {
             TextButton(onClick = onManual, enabled = !running, modifier = Modifier.fillMaxWidth()) {

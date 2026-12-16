@@ -64,6 +64,10 @@ object ServerApi {
     /** One signed licence token per active licence of the account. */
     fun licenceTokens(token: String): JSONArray = call("GET", "/licence/tokens", token = token).getJSONArray("licences")
 
+    internal fun unlinkExact(token:String,id:Int) {
+        call("DELETE","/routers/$id",token=token)
+    }
+
     fun logout(token: String) {
         call("DELETE", "/auth/device", token = token)
     }
