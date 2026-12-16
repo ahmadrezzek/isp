@@ -83,6 +83,8 @@ object Addons {
     )
 
     private val speedTestDomains = listOf(
+        "netflix.com", "netflix.net", "nflxvideo.net", "nflxext.com", "nflximg.net",
+        "nflximg.com", "nflxso.net", "netflix.ca", "nflxsearch.net",
         "c.speedtest.net", "speedtest.turk.net", "st-atakoy-1.turksatkablo.com.tr", "speedtest.euronet.net.tr",
         "ookla.premierdc.com.tr", "speedtest.kapteyan.com.tr", "speedtest1.atlantisnet.com.tr", "spt-ist.edgeuno.com",
         "diy1speedtest.turktelekom.com", "speedtest-34-1g.mustafasevinc.com.tr", "mars-speedtest.guzel.net.tr",
@@ -94,7 +96,7 @@ object Addons {
         "whoer.net", "xmyip.com", "speedtest7.vodafone.com.tr", "speedtest7.vodafone.com", "yougetsignal.com",
         "ipinfodb.com", "ipaddress.my", "diy1speedtest.turktelekom.com.tr", "showmyip.com", "maxmind.com", "myip.ms",
         "browserleaks.com", "speedtest21.turk.net", "ipburger.com", "2ip.io", "iplocation.io"
-    )
+    ) + (0..10).map { "netflixdnstest$it.com" }
 
     /** The best-known adult sites. The owner can add more names to the same address list on the router. */
     private val pornDomains = listOf(

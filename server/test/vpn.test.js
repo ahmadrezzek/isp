@@ -147,6 +147,8 @@ async function client({ licence = 30, router = true } = {}) {
   const id = made.body.id;
   let licenceId = null;
   if (licence) licenceId = (await call('POST', `/admin/accounts/${id}/licences`, { days: licence }, ADMIN)).body.id;
+  // These VPN tests model accounts with already-running paid time.
+  if(licenceId) db.prepare("UPDATE licences SET status='active',starts_at=?,expires_at=?,pending_days=0 WHERE id=?").run(nowIso(),new Date(Date.now()+licence*86400000).toISOString(),licenceId);
   const token = (await call('POST', '/auth/login', { email, password: 'password123', client_id: 'd', device_name: 'T' })).body.token;
   const auth = { Authorization: `Bearer ${token}` };
   let r = null;
@@ -314,6 +316,9 @@ describe('access ends with the licence and comes back with it', () => {
     const c = await client({ router: false });
     const phone = (await c.register(key(34))).body.tunnel_ip;
     db.prepare("INSERT INTO routers (account_id, name, serial, tunnel_index, tunnel_ip, created_at) VALUES (?, 'x', 'VPNHAND0001', 900, '10.99.3.132', ?)").run(c.id, nowIso());
+    await vpn.sweep();
+    assert.ok(!wg.access.get(phone)?.has('10.99.3.132'));
+    db.prepare("UPDATE licences SET serial='VPNHAND0001' WHERE id=?").run(c.licenceId);
     await vpn.sweep();
     assert.deepEqual([...wg.access.get(phone)], ['10.99.3.132']);
   });

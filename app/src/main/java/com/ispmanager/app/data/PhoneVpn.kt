@@ -57,6 +57,7 @@ object PhoneVpn {
     fun routerTunnelIp(session: Session): String? {
         val token = session.token ?: return null
         val list = ServerApi.routers(token)
+        if(list.length()!=1) return null
         for (i in 0 until list.length()) {
             val ip = list.getJSONObject(i).optString("tunnel_ip")
             if (ip.isNotBlank() && ip != "null") return ip

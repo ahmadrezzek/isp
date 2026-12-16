@@ -62,7 +62,8 @@ object ServerApi {
     }
 
     /** One signed licence token per active licence of the account. */
-    fun licenceTokens(token: String): JSONArray = call("GET", "/licence/tokens", token = token).getJSONArray("licences")
+    fun licenceResponse(token:String):JSONObject = call("GET","/licence/tokens",token=token)
+    fun licenceTokens(token: String): JSONArray = licenceResponse(token).getJSONArray("licences")
 
     internal fun removalGrant(token:String,id:Int,body:JSONObject) {
         call("POST","/routers/$id/removal-grant",body,token=token)

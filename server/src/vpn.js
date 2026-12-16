@@ -36,7 +36,7 @@ export function createVpnAccess(db, cfg, wg, log = console) {
   }
 
   const routerAddresses = (accountId) =>
-    db.prepare('SELECT tunnel_ip FROM routers WHERE account_id = ? ORDER BY id').all(accountId).map((r) => r.tunnel_ip);
+    db.prepare("SELECT r.tunnel_ip FROM routers r JOIN licences l ON r.account_id=l.account_id AND r.serial=l.serial WHERE r.account_id=? AND l.status='active' AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday('now') ORDER BY r.id").all(accountId).map((r) => r.tunnel_ip);
 
   /** The lowest free phone address, or null when the range is full. Never reuses an address that is in use. */
   function allocate() {

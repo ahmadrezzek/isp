@@ -143,27 +143,27 @@
   }
 
   function licenceRow(l) {
-    const state = l.active ? 'نشط' : 'منتهٍ أو موقوف';
+    const state = l.status==='pending' ? (l.serial?'محجوز بانتظار الربط':'متاح للربط') : l.active ? 'نشط' : 'منتهٍ أو موقوف';
     const days = el('input', { name: 'days', type: 'number', min: '1', max: '3650', value: '30', placeholder: 'أيام', style: 'flex:0 0 90px' });
     const btn = el('button', { text: 'تمديد' });
     btn.addEventListener('click', async () => {
       try {
         const r = await api('POST', `/licences/${l.id}/extend`, { days: Number(days.value) });
-        say(`تم التمديد حتى ${new Date(r.expires_at).toLocaleDateString('ar')}`);
+        say(r.pending_days ? `مدة الترخيص عند الربط ${r.pending_days} يوماً` : `تم التمديد حتى ${new Date(r.expires_at).toLocaleDateString('ar')}`);
         loadAccounts();
       } catch (err) { say(err.message, true); }
     });
     return el('div', { class: 'lic row' },
       el('div', { style: 'flex:1 1 200px' },
-        el('div', {}, l.serial ? el('code', { text: l.serial }) : el('span', { class: 'muted', text: 'بانتظار إضافة الراوتر من التطبيق' }), ' — ', el('span', { class: l.active ? 'ok' : 'bad', text: state })),
-        el('div', { class: 'muted', text: `ينتهي: ${new Date(l.expires_at).toLocaleString('ar')}` }),
+        el('div', {}, l.serial ? el('code', { text: l.serial }) : el('span', { class: 'muted', text: 'بانتظار إضافة الراوتر من التطبيق' }), ' — ', el('span', { class: l.status==='pending'?'muted':l.active ? 'ok' : 'bad', text: state })),
+        el('div', { class: 'muted', text: l.status==="pending" ? `#${l.id} · ${l.pending_days} يوماً من أول ربط ناجح` : `#${l.id} · بدأ ${new Date(l.starts_at).toLocaleString("ar")} · ينتهي: ${new Date(l.expires_at).toLocaleString('ar')}` }),
       ),
       days, btn,
     );
   }
 
   function addLicenceForm(accountId) {
-    const days = el('input', { name: 'days', type: 'number', min: '0', max: '3650', value: '14', placeholder: 'أيام التجربة', style: 'flex:0 0 120px' });
+    const days = el('input', { name: 'days', type: 'number', min: '0', max: '3650', value: '30', placeholder: 'عدد الأيام', style: 'flex:0 0 120px' });
     const btn = el('button', { type: 'button', text: 'إضافة ترخيص' });
     btn.addEventListener('click', async () => {
       try {

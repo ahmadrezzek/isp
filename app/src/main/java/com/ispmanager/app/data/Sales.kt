@@ -16,8 +16,8 @@ data class SaleEntry(val id: String, val date: String, val kind: String, val amo
  * The sales ledger. It is kept on the phone so deleting expired cards or changing a subscriber's months does not erase
  * what was sold. An entry has a fixed id, so recording the same sale twice changes nothing.
  */
-class SalesStore(context: Context) {
-    private val prefs = context.getSharedPreferences("sales_v1", Context.MODE_PRIVATE)
+class SalesStore(context: Context, router:String?=null) {
+    private val prefs = context.getSharedPreferences(if(router==null) "sales_v1" else "sales_v1_$router", Context.MODE_PRIVATE)
 
     @Synchronized
     fun all(): List<SaleEntry> {

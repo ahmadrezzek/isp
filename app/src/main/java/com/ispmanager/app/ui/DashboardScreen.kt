@@ -84,7 +84,8 @@ fun DashboardScreen(
     val salesList by vm.sales.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val owner = LocalLifecycleOwner.current
-    val connected = vm.activeConn() != null
+    val route by vm.routeState.collectAsStateWithLifecycle()
+    val connected = route=="Local network" || route=="Connected via VPN"
 
     val routerKey by vm.activeId.collectAsStateWithLifecycle()
     val counts by androidx.compose.runtime.produceState<Pair<Int,Int>?>(null, routerKey, connected, owner) {
@@ -98,7 +99,7 @@ fun DashboardScreen(
     }
 
     // Live data: a sample every 2 seconds, the client list again every 30 seconds, only while visible.
-    LaunchedEffect(connected) {
+    LaunchedEffect(connected,routerKey) {
         if (!connected) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             vm.loadDashboard()
@@ -128,7 +129,6 @@ fun DashboardScreen(
     val lonelyDishes = dishes.filter { d -> d.isDown && (byUser[d.user]?.info?.sector).let { it == null || it !in downNums } }
     val almostFull = sectors.filter { s -> s.max > 0 && subs.count { it.info.sector == s.num }.toFloat() / s.max >= 0.9f }
 
-    val routerOk = connected && res != null && error == null
     val dateText = today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale(language.code)))
 
     Column(Modifier.fillMaxSize()) {
@@ -150,6 +150,7 @@ fun DashboardScreen(
                     .padding(horizontal = 20.dp, vertical = 20.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RouterSelector(vm)
                     // Top row: lang + settings
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -173,11 +174,7 @@ fun DashboardScreen(
                         Column(Modifier.weight(1f)) {
                             Text("Overview", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = Ui.Text)
                         }
-                        if (connected) {
-                            if (routerOk) Pill(tr("● Online"), Ui.Good, Ui.GoodBg)
-                            else if (error != null) Pill(tr("● Unreachable"), Ui.Bad, Ui.BadBg)
-                            else Pill(tr("● Connecting"), Ui.Off, Ui.OffBg)
-                        }
+                        ConnectionBadge(vm)
                     }
                 }
             }
@@ -187,6 +184,7 @@ fun DashboardScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
 
+            if (!connected && vm.activeConn()!=null) return@Column
             if (!connected) {
                 SectionCard {
                     Text("No router yet", fontWeight = FontWeight.Bold)
@@ -397,4 +395,19 @@ private fun AttentionRow(title: String, sub: String, color: Color, onClick: () -
         }
         Icon(Icons.Filled.GridView, contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
     }
+}
+
+@Composable
+internal fun RouterSelector(vm:AppViewModel, enabled:Boolean=true) {
+    val list by vm.connections.collectAsStateWithLifecycle()
+    val current by vm.activeId.collectAsStateWithLifecycle()
+    val dialog=remember { androidx.compose.runtime.mutableStateOf(false) }
+    if(list.size<2) return
+    val selected=list.firstOrNull { it.id==current }
+    OutlinedButton(onClick={dialog.value=true},enabled=enabled,modifier=Modifier.fillMaxWidth()){
+        Text((selected?.name ?: tr("Select a linked router"))+" · "+(selected?.tunnelHost ?: selected?.host.orEmpty()))
+    }
+    if(dialog.value) ChoiceDialog(title=tr("My routers"),options=list,
+        optionLabel={it.name+" · "+(it.tunnelHost ?: it.host)},
+        onPick={if(it.id!=current) vm.setActive(it.id)},onDismiss={dialog.value=false})
 }

@@ -215,11 +215,16 @@ describe('routers', () => {
     assert.equal(r.status, 409);
   });
 
-  test('a second router is refused even with another active licence: one account, one router', async () => {
+  test('each additional router requires its own licence', async () => {
     const lic2 = await adminLicence(accountId, { days: 30 });
     assert.equal(lic2.status, 200);
     const r = await client.post('/routers', { serial: 'SECOND0001', name: 'y' }, client.auth(tok));
-    assert.equal(r.status, 409);
+    assert.equal(r.status, 201);
+    const third=await client.post('/routers',{serial:'THIRD00001'},client.auth(tok));
+    assert.equal(third.status,403);
+    const rows=(await client.get('/routers',client.auth(tok))).body;
+    assert.equal(new Set(rows.map(x=>x.tunnel_ip)).size,2);
+    assert.equal((await client.del('/routers/'+r.body.id,client.auth(tok))).status,200);
   });
 
   test('GET /routers lists the router with its serial', async () => {
@@ -377,7 +382,10 @@ describe('licence tokens', () => {
     tok = await login('lic@example.com', 'password123', 'lic-dev');
     const lic = await adminLicence(accountId, { days: 14 });
     licenceId = lic.body.id;
-    await client.post('/routers', { serial: 'LICSERIAL01', name: 'HQ' }, client.auth(tok));
+    const added=await client.post('/routers', { serial: 'LICSERIAL01', name: 'HQ' }, client.auth(tok));
+    const path='/routers/'+added.body.id;
+    const e=await client.post(path+'/enroll',{},client.auth(tok));
+    assert.equal((await client.post(path+'/ping',{public_key:'test-key'},client.auth(e.body.enroll_token))).status,200);
     const pk = await client.get('/licence/public-key');
     publicKey = createPublicKey(pk.body.public_key);
   });

@@ -122,7 +122,7 @@ export function createWebRoutes(db, cfg, ownerRoutes, releases) {
 
   function dashboard(res, acc) {
     const now = Date.now();
-    const licences = db.prepare('SELECT id, serial, plan, status, expires_at FROM licences WHERE account_id = ? ORDER BY id').all(acc.id)
+    const licences = db.prepare('SELECT id, serial, plan, status, pending_days, starts_at, expires_at FROM licences WHERE account_id = ? ORDER BY id').all(acc.id)
       .map((l) => ({ ...l, active: l.status === 'active' && Date.parse(l.expires_at) > now }));
     const limit = cfg.onlineSeconds * 1000;
     const routers = db.prepare(`

@@ -213,5 +213,11 @@ export function openDb(path) {
   if (!mcols.includes('mem_free_kb')) db.exec('ALTER TABLE metrics ADD COLUMN mem_free_kb INTEGER');
   if (!mcols.includes('mem_total_kb')) db.exec('ALTER TABLE metrics ADD COLUMN mem_total_kb INTEGER');
   db.exec('CREATE INDEX IF NOT EXISTS metrics_router_latest ON metrics(router_id, id)');
+  if(!db.prepare('PRAGMA table_info(licences)').all().some(c=>c.name==='pending_days'))
+    db.exec('ALTER TABLE licences ADD COLUMN pending_days INTEGER NOT NULL DEFAULT 0');
+  db.exec(`CREATE TRIGGER IF NOT EXISTS release_router_seat AFTER DELETE ON routers BEGIN
+      UPDATE licences SET serial=NULL WHERE account_id=OLD.account_id AND serial=OLD.serial;
+    END;
+    `);
   return db;
 }

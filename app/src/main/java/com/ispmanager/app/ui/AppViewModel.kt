@@ -132,8 +132,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ConnectionStore(app)
     private val appPrefs = AppPrefs(app)
     private val eventLog = EventLog(app)
-    private val salesStore = com.ispmanager.app.data.SalesStore(app)
-    val sales = MutableStateFlow(salesStore.all())
+
     private val activityLog = ActivityLog(app)
     private val qualityStore = QualityStore(app)
     private val sectorSecrets = com.ispmanager.app.data.SectorSecrets(app)
@@ -159,6 +158,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val security = MutableStateFlow<SecurityInfo?>(null)
     val connections = MutableStateFlow(store.loadAll())
     val activeId = MutableStateFlow(store.loadActiveId())
+    private fun salesFor(id:String?): com.ispmanager.app.data.SalesStore {
+        val prefs=application.getSharedPreferences("sales_v1",0)
+        if(id!=null && !prefs.contains("originalRouter")) prefs.edit().putString("originalRouter",id).apply()
+        val original=prefs.getString("originalRouter",null)
+        return com.ispmanager.app.data.SalesStore(application,if(id==original) null else id)
+    }
+    private var salesStore=salesFor(activeId.value)
+    val sales = MutableStateFlow(salesStore.all())
     val subscribers = MutableStateFlow<List<Subscriber>>(emptyList())
     val profiles = MutableStateFlow<List<Profile>>(emptyList())
     val sectors = MutableStateFlow<List<Sector>>(emptyList())
@@ -186,8 +193,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var portTick = 0
     private var dashTick = 0
 
-    /** True once the person answered "inside or outside the network" (or saved a router) in this run. */
-    val started = MutableStateFlow(false)
     /** True while the phone reaches the router through the VPN tunnel. */
     val outside = MutableStateFlow(appPrefs.outsideNetwork)
 
@@ -196,16 +201,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         events.value = eventLog.all()
     }
 
-    fun askAtStart(): Boolean = appPrefs.askAtStart
-    fun setAskAtStart(v: Boolean) { appPrefs.askAtStart = v }
-    fun lastOutside(): Boolean = appPrefs.outsideNetwork
+    private val routePrefs=application.getSharedPreferences("connection-mode",0)
+    val routeMode=MutableStateFlow(routePrefs.getInt("mode",0))
+    val routeState=MutableStateFlow("Connecting…")
+    val retryRoute=MutableStateFlow(0)
+    fun changeRoute(mode:Int) {
+        routePrefs.edit().putInt("mode",mode).apply()
+        routeState.value="Connecting…"
+        routeMode.value=mode
+        retryRoute.value++
+    }
+    internal fun connectedApi()=api()
 
-    /** Called by the start screen once the way to reach the router is ready. */
+    /** Called once the way to reach the router is ready. */
     fun beginSession(outsideNetwork: Boolean) {
         appPrefs.outsideNetwork = outsideNetwork
         outside.value = outsideNetwork
         apiCache = null
-        started.value = true
         if (activeConn() != null) {
             refresh()
             checkSetup()
@@ -815,6 +827,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun activeConn(): RouterConn? = connections.value.firstOrNull { it.id == activeId.value }
 
     private fun api(): RouterApi? {
+        if(routeState.value !in setOf("Local network","Connected via VPN")) return null
         val c = activeConn()?.forMode(outside.value) ?: return null
         apiCache?.let { if (it.first == c) return it.second }
         return RouterApi(c).also { apiCache = c to it }
@@ -823,7 +836,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun exec(ok: String? = null, onDone: (() -> Unit)? = null, block: suspend (RouterApi) -> Unit) {
         val a = api()
         if (a == null) {
-            message.value = tr("Add a router in the router settings first.")
+            message.value = tr(if(activeConn()==null) "Add a router in the router settings first." else routeState.value)
             return
         }
         viewModelScope.launch {
@@ -1776,6 +1789,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearRouterData() {
+        salesStore=salesFor(activeId.value)
+        sales.value=salesStore.all()
+        hotspotInfo.value=null
+        cardDraft.value=null
+        ports.value=emptyList()
+        addons.value=null
         apiCache = null
         subscribers.value = emptyList()
         profiles.value = emptyList()
@@ -1788,8 +1807,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun saveConnection(c: RouterConn) {
-        // Saving a router by hand also answers the start question: the person is on the network they typed.
-        if (!started.value) started.value = true
         val list = connections.value.toMutableList()
         val index = list.indexOfFirst { it.id == c.id }
         if (index >= 0) list[index] = c else list += c
@@ -1799,15 +1816,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             setActive(c.id)
         } else if (activeId.value == c.id) {
             apiCache = null
-            refresh()
+            routeState.value="Connecting…"
+            retryRoute.value++
         }
     }
 
     fun setActive(id: String) {
+        routeState.value="Connecting…"
         activeId.value = id
         store.saveActiveId(id)
         clearRouterData()
-        refresh()
+        retryRoute.value++
     }
 
     fun deleteConnection(id: String) {
@@ -1819,7 +1838,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             activeId.value = next
             store.saveActiveId(next)
             clearRouterData()
-            if (next != null) refresh()
+            routeState.value="Connecting…"
         }
     }
 }

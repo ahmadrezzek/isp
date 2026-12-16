@@ -127,19 +127,20 @@ describe('owner actions', () => {
     licenceId = r.body.id;
   });
 
-  test('the account list shows the licence as active, with no serial until a router is added', async () => {
+  test('new licences wait for first enrollment', async () => {
     const r = await call('GET', '/owner/api/accounts', undefined, withCookie());
     const acc = r.body.find((a) => a.id === accountId);
     assert.ok(acc);
     assert.equal(acc.licences.length, 1);
     assert.equal(acc.licences[0].serial, null);
-    assert.equal(acc.licences[0].active, true);
+    assert.equal(acc.licences[0].active, false);
+    assert.equal(acc.licences[0].status,'pending');
   });
 
   test('extend the licence', async () => {
     const r = await call('POST', `/owner/api/licences/${licenceId}/extend`, { days: 30 }, withCookie());
     assert.equal(r.status, 200, r.text);
-    assert.ok(Date.parse(r.body.expires_at) > Date.now() + 39 * 86_400_000);
+    assert.equal(r.body.expires_at,null); assert.ok(r.body.pending_days>=40);
   });
 
   test('disable and re-enable the account', async () => {

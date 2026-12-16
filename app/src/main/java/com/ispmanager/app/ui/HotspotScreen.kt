@@ -129,10 +129,6 @@ private fun HotspotStatus(vm: AppViewModel) {
                         if (ready) Pill(tr("Active"), Color.White, Ui.Good) else Pill(tr("Not active"), Color.White, Ui.Warn)
                     }
                     if (!ready) {
-                        Text(
-                            tr("Adds the first-login script to %s packages and the script that ends expired cards. Scripts that are already there are kept.", missing),
-                            color = Ui.Muted, fontSize = 12.sp
-                        )
                         Button(onClick = { confirmActivate = true }, enabled = !loading && i.profiles.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text("Activate validity") }
                         if (i.profiles.isEmpty()) Text("Add a package first.", color = Ui.Muted, fontSize = 12.sp)
                     }
@@ -140,7 +136,6 @@ private fun HotspotStatus(vm: AppViewModel) {
             }
             item {
                 SectionCard("Expiry monitor") {
-                    Text("Cards end a set time after their first login. A small script on the router checks every minute and ends the cards whose time is up, even when the phone is off.", color = Ui.Muted, fontSize = 12.sp)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(tr("State"), modifier = Modifier.weight(1f))
                         when (monitor) {
@@ -163,7 +158,7 @@ private fun HotspotStatus(vm: AppViewModel) {
     if (confirmActivate) {
         ConfirmDialog(
             title = tr("Activate validity?"),
-            text = tr("The first-login script is added to every package that lacks it, and the monitor that ends expired cards is installed. Nothing else on the router is changed."),
+            text = tr("Enable automatic card expiry?"),
             confirm = "Activate", danger = false,
             onConfirm = { vm.activateValidity(); confirmActivate = false },
             onDismiss = { confirmActivate = false }
@@ -257,8 +252,7 @@ private fun HotspotPackages(vm: AppViewModel) {
             title = { Text(tr("Install the card script on %s?", p.name)) },
             text = {
                 Text(
-                    if (p.hasOtherScript) tr("This package already has a login script. It is kept, and the card script is added after it. You can remove only the card script later.")
-                    else tr("The package gets a small login script that records the first login of each card. You can remove it later.")
+                    tr("Start validity on first login?")
                 )
             },
             confirmButton = { TextButton(onClick = { vm.setLoginScript(p, true); scriptFor = null }) { Text("Install script") } },
@@ -402,7 +396,6 @@ private fun DhcpGuardTab(vm: AppViewModel) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("The router listens on an interface and tells you when a DHCP server it does not know starts answering, usually a home router plugged in by mistake. It only reports, it blocks nothing.", color = Ui.Muted, fontSize = 12.sp)
                 Button(onClick = { picking = true }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Watch an interface") }
                 OutlinedButton(onClick = { vm.loadDhcpGuards() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Refresh") }
             }

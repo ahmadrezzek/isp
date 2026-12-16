@@ -50,6 +50,7 @@ sealed interface GateState {
     data object SignedOut : GateState
     data class Pending(val waText: String) : GateState
     data class Blocked(val message: String) : GateState
+    data object SetupOnly : GateState
     data object Granted : GateState
 }
 
@@ -89,6 +90,25 @@ fun AccountGate(content: @Composable () -> Unit) {
                 }
             },
         )
+        GateState.SetupOnly -> {
+            val vm:AppViewModel=androidx.lifecycle.viewmodel.compose.viewModel()
+            var manual by remember { mutableStateOf(false) }
+            val retry:()->Unit={ state=GateState.Checking; round++; Unit }
+            Column(Modifier.fillMaxSize()) {
+                Text(tr("Your licence starts when the router first connects."),modifier=Modifier.padding(12.dp))
+                androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth()) {
+                    androidx.compose.material3.TextButton(onClick=retry) { Text("Try again") }
+                    androidx.compose.material3.TextButton(onClick={ scope.launch {
+                        withContext(Dispatchers.IO) { signOut(session) }
+                        state=GateState.SignedOut
+                    } }) { Text("Sign out") }
+                }
+                Box(Modifier.weight(1f)) {
+                    if(manual) AddRouterScreen(onDone=retry)
+                    else SetupWizardScreen(vm,onDone=retry,onManual={manual=true})
+                }
+            }
+        }
         GateState.Granted -> content()
     }
 }
@@ -98,9 +118,10 @@ private fun checkAccess(session: Session): GateState {
     val token = session.token ?: return GateState.SignedOut
     return try {
         val pem = session.publicKeyPem ?: ServerApi.publicKey().also { session.publicKeyPem = it }
-        val list = ServerApi.licenceTokens(token)
+        val response = ServerApi.licenceResponse(token)
+        val list=response.getJSONArray("licences")
         session.licenceTokens = list.toString()
-        grant(list, pem)
+        if(list.length()==0 && response.optBoolean("setup_allowed")) GateState.SetupOnly else grant(list, pem)
     } catch (e: ServerException) {
         when (e.code) {
             401 -> { session.clearSession(); GateState.SignedOut }

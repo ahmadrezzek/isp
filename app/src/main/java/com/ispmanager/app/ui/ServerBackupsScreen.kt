@@ -36,10 +36,13 @@ private data class ServerBackup(val time: Long?, val kind: String, val sizeBytes
 private class BackupList(val rows: List<ServerBackup>, val checkedAt: Long?)
 
 /** Blocking. The copies the server holds of the account's router (the router sends them by itself). */
-private fun loadBackups(token: String): BackupList {
+private fun loadBackups(token: String, tunnel:String?): BackupList {
     val routers = ServerApi.routers(token)
     if (routers.length() == 0) return BackupList(emptyList(), null)
-    val answer = ServerApi.routerBackups(token, routers.getJSONObject(0).getInt("id"))
+    val row=(0 until routers.length()).map { routers.getJSONObject(it) }.singleOrNull {
+        if(tunnel.isNullOrBlank()) routers.length()==1 else it.optString("tunnel_ip")==tunnel
+    } ?: throw ServerException(tr("Select a linked router"))
+    val answer = ServerApi.routerBackups(token,row.getInt("id"))
     val arr = answer.optJSONArray("backups") ?: JSONArray()
     val rows = (0 until arr.length()).map { i ->
         val b = arr.getJSONObject(i)
@@ -62,7 +65,7 @@ private fun sourceText(source: String) = when (source) {
 
 /** The router backups kept on the server, with what was done before each one. */
 @Composable
-fun ServerBackupsScreen(onBack: () -> Unit) {
+fun ServerBackupsScreen(tunnel:String?, onBack: () -> Unit) {
     val context = LocalContext.current
     val session = remember { Session(context) }
     var list by remember { mutableStateOf<BackupList?>(null) }
@@ -74,7 +77,7 @@ fun ServerBackupsScreen(onBack: () -> Unit) {
         if (token == null) { error = tr("Sign in again"); return@LaunchedEffect }
         error = null
         try {
-            list = withContext(Dispatchers.IO) { loadBackups(token) }
+            list = withContext(Dispatchers.IO) { loadBackups(token,tunnel) }
         } catch (e: ServerException) {
             error = tr(e.message ?: "Could not reach the server")
         }

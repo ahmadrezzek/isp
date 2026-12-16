@@ -60,10 +60,6 @@ fun FreeAllCard(vm: AppViewModel) {
             },
             color = if (active) Ui.Good else Ui.Muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp
         )
-        Text(
-            "Adds a simple queue at the top of the list with max limit 1G. Remove or stop it to go back to the package limits.",
-            color = Ui.Muted, fontSize = 12.sp
-        )
         OutlinedButton(onClick = { dialog = true }, modifier = Modifier.fillMaxWidth()) {
             Text(if (q == null) "Set up" else "Change")
         }
@@ -86,7 +82,6 @@ fun FreeAllCard(vm: AppViewModel) {
                     OutlinedTextField(
                         target, { target = it }, singleLine = true,
                         label = { Text("Applies to (address or network)") },
-                        supportingText = { Text("0.0.0.0/0 means all subscribers. Use your subscribers' network to be exact, for example 10.10.0.0/16.") }
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Use a schedule", Modifier.weight(1f))

@@ -37,6 +37,7 @@ import java.time.Instant
 private const val ONLINE_MS = 180_000L
 
 private data class RouterRow(
+    val licenceState:String, val expiry:String,
     val id: Int, val name: String, val serial: String, val tunnelIp: String, val lastSeenMs: Long?, val latencyMs: Int?,
     val cpu: Int?, val memFreeKb: Int?, val memTotalKb: Int?,
 )
@@ -45,6 +46,7 @@ private fun parseRows(arr: org.json.JSONArray): List<RouterRow> = (0 until arr.l
     val o: JSONObject = arr.getJSONObject(it)
     RouterRow(
         id = o.getInt("id"),
+        licenceState=o.optString("licence_state"), expiry=o.optString("licence_expires_at").take(10),
         name = o.optString("name"),
         serial = o.optString("serial"),
         tunnelIp = o.optString("tunnel_ip"),
@@ -105,6 +107,12 @@ private fun RouterCard(r: RouterRow, onScript: (Int) -> Unit) {
             Text(if (online) tr("Online") else tr("Offline"), color = if (online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
         }
         Text("${tr("Serial")}: ${r.serial}  ·  ${r.tunnelIp}")
+        when(r.licenceState) {
+            "pending" -> Text(tr("Your licence starts when the router first connects."))
+            "expired" -> Text(tr("Renew the licence for this router"))
+            "active" -> Text(tr("Valid until")+" "+r.expiry)
+            else -> Unit
+        }
         Text(
             if (r.lastSeenMs == null) tr("Not connected yet. Run the setup script on the router.")
             else (r.latencyMs?.let { "${tr("Latency")}: $it ms  ·  " } ?: "") + tr("Last seen") + ": " +

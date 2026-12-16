@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {openDb} from '../src/db.js';
+import * as slots from '../src/slots.js';
+test('delayed first link, independent grants, replay and replacement',t=>{
+ const db=openDb(':memory:'); t.after(()=>db.close());
+ db.exec("INSERT INTO accounts(email,phone,password_hash,created_at,activated_at) VALUES('a','1','hash','2025','2025')");
+ const first=slots.issue(db,1,30),second=slots.issue(db,1,30);
+ const row=()=>db.prepare('SELECT * FROM licences WHERE id=?').get(first.id);
+ const r={account_id:1,serial:'ABC123'};
+ db.exec("UPDATE licences SET created_at='2020-01-01',serial='ABC123' WHERE id=1");
+ assert.equal(row().starts_at,''); assert.equal(slots.available(db,1).id,second.id);
+ const now=new Date().toISOString();
+ slots.activate(db,r,now);
+ const expiry=row().expires_at;
+ assert.equal(Date.parse(expiry)-Date.parse(now),30*86400000);
+ slots.activate(db,r,new Date(Date.now()+100000).toISOString());
+ assert.equal(row().expires_at,expiry);
+ assert.equal(slots.extend(db,second.id,5).pending_days,35);
+ db.exec("INSERT INTO routers(account_id,name,serial,tunnel_index,tunnel_ip,created_at) VALUES(1,'R','ABC123',2,'10.99.0.2','now'); DELETE FROM routers");
+ assert.equal(slots.available(db,1).id,first.id);
+ db.exec("UPDATE licences SET serial='B12345' WHERE id=1");
+ slots.activate(db,{...r,serial:'B12345'},new Date(Date.now()+100000).toISOString());
+ assert.equal(row().expires_at,expiry);
+ assert.equal(slots.eligible(db,r),undefined);
+});

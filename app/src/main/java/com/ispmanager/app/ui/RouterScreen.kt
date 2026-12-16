@@ -155,7 +155,6 @@ private fun DraftForm(
                 port, { port = normalizeDigits(it) },
                 textStyle = numberStyle(),
                 label = { Text("Port") },
-                supportingText = { Text("The www-ssl port set on the router, for example 8443.") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth()

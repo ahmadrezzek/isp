@@ -16,6 +16,11 @@ class Session(context: Context) {
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
     )
 
+    internal fun rememberBoard(pin:String,serial:String) {
+        prefs.edit().putString("board:$pin",serial).apply()
+    }
+    internal fun knownBoard(pin:String)=prefs.getString("board:$pin",null)
+
     internal fun baseline(serial:String)=prefs.getString("router-original-$serial",null)
     internal fun saveBaseline(serial:String,value:String) {
         check(prefs.edit().putString("router-original-$serial",value).commit())

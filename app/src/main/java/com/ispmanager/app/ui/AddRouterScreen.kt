@@ -76,7 +76,7 @@ fun AddRouterScreen(onDone: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(tr("Add router"), style = MaterialTheme.typography.titleLarge)
-            Text(tr("Enter the serial number of the router. Your account needs one active licence, and allows one router at a time."))
+            Text(tr("Each router needs a separate licence. New licences start on first connection."))
             OutlinedTextField(name, { name = it }, label = { Text(tr("Router name")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(serial, { serial = it }, label = { Text(tr("Router serial")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

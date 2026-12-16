@@ -141,6 +141,7 @@ internal object RouterLifecycle {
         if(conn.username=="ispapp" || conn.host.startsWith("10.99.")) throw SetupFailure(tr("Use local admin access"))
         val ident=api.identity()
         val serial=ident.serial?.uppercase() ?: throw SetupFailure(tr("Hardware serial required"))
+        if(PublicHotspot.read(api).token!=null) throw SetupFailure(tr("Close the public hotspot before removal."))
         val key=interfaces(api).singleOrNull()?.v("public-key").orEmpty()
         checkTunnel(api)
         val tasks=mutableListOf<RemovalItem>()

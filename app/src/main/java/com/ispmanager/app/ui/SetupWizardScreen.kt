@@ -150,11 +150,11 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                 }
                 // Only now is anything kept on the phone, and only the limited user's login.
                 // Running the wizard again for the same router replaces its saved connection instead of adding a second one.
-                val same = vm.connections.value.firstOrNull { it.host == conn.host || (conn.tunnelHost != null && it.tunnelHost == conn.tunnelHost) }
+                val same = vm.connections.value.firstOrNull { if (conn.tunnelHost != null) it.tunnelHost == conn.tunnelHost else it.tunnelHost == null && it.host == conn.host }
                 val toSave = conn.copy(id = same?.id ?: conn.id)
                 vm.saveConnection(toSave)
                 if (vm.activeId.value != toSave.id) vm.setActive(toSave.id)
-                vm.beginSession(false)
+                vm.retryRoute.value++
                 vm.logAct(tr("Router set up from the app"), "router.setup", true)
                 adminPass = ""
                 finished = true

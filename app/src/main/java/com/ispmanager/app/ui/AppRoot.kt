@@ -71,7 +71,7 @@ sealed interface Screen {
     data object AddRouter : Screen
     data object Routers : Screen
     data class RouterScript(val id: Int) : Screen
-    /** "Inside or outside the network?" — shown when the app opens and from the settings. */
+    /** Connection preferences. */
     data object Start : Screen
     /** First-time router setup done by the app itself. */
     data object SetupWizard : Screen
@@ -89,8 +89,7 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
         mutableStateOf<Screen>(
             when {
                 connections.isEmpty() -> Screen.SetupWizard
-                vm.started.value -> Screen.Home
-                else -> Screen.Start
+                else -> Screen.Home
             }
         )
     }
@@ -136,6 +135,7 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
                 if (locked && lockEnabled) {
                     LockScreen(onUnlocked = { locked = false })
                 } else {
+                    RouteMonitor(vm)
                     Content(vm, screen, { screen = it }, bbTab, { bbTab = it }, netTab, { netTab = it })
                 }
             }
@@ -149,7 +149,6 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
     val message by vm.message.collectAsStateWithLifecycle()
     val sectors by vm.sectors.collectAsStateWithLifecycle()
     val dishes by vm.dishes.collectAsStateWithLifecycle()
-    val started by vm.started.collectAsStateWithLifecycle()
     val noRouter = vm.connections.collectAsStateWithLifecycle().value.isEmpty()
 
     // The snackbar runs in its own scope: clearing the message must not cancel the one being shown.
@@ -173,8 +172,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
         screen is Screen.Addons || screen is Screen.Alerts || screen is Screen.Settings
     val incidents = sectors.count { it.isDown } + dishes.count { it.isDown }
 
-    // On the first start question there is nowhere to go back to: let the system leave the app.
-    BackHandler(enabled = screen !is Screen.Home && !(screen is Screen.Start && !started) && !(screen is Screen.SetupWizard && noRouter)) {
+    BackHandler(enabled = screen !is Screen.Home && !(screen is Screen.SetupWizard && noRouter)) {
         go(
             when (val s = screen) {
                 is Screen.Form -> if (s.id != null) Screen.Detail(s.id) else Screen.List
@@ -302,8 +300,8 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 Screen.Activity -> ActivityScreen(vm, onBack = { go(Screen.Settings) })
                 Screen.ApiGuide -> ApiGuideScreen(onBack = { go(Screen.Settings) })
                 Screen.AddRouter -> AddRouterScreen(onDone = { go(Screen.Routers) })
-                Screen.Start -> StartScreen(vm, auto = !started, onReady = { go(Screen.Home) })
-                Screen.ServerBackups -> ServerBackupsScreen(onBack = { go(Screen.Settings) })
+                Screen.Start -> StartScreen(vm, onReady = { go(Screen.Home) })
+                Screen.ServerBackups -> ServerBackupsScreen(tunnel=vm.activeConn()?.tunnelHost,onBack = { go(Screen.Settings) })
                 Screen.Routers -> RoutersScreen(
                     onBack = { go(Screen.Settings) },
                     onAdd = { go(Screen.AddRouter) },

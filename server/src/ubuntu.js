@@ -55,8 +55,15 @@ export class UbuntuAdapter {
     this.tail=task.catch(()=>{});
     return task;
   }
-  addPeer({publicKey,tunnelIp}) {
+  addPeer({publicKey,tunnelIp,provision}) {
     return this.sync(rows=>{
+      if(provision) {
+        const r=this.db.prepare(`SELECT r.account_id owner FROM routers r JOIN licences l ON l.account_id=r.account_id AND l.serial=r.serial
+          JOIN accounts a ON a.id=r.account_id WHERE r.id=? AND r.public_key=? AND r.tunnel_ip=? AND a.disabled=0
+          AND a.activated_at IS NOT NULL AND l.status='pending' AND l.pending_days>0 AND r.enroll_hash IS NOT NULL
+          AND r.public_key NOT IN (SELECT pub FROM wg_blocked)`).get(provision,publicKey,tunnelIp);
+        if(r) rows.push({owner:r.owner,role:'router',ip:tunnelIp,pub:publicKey});
+      }
       if (!rows.some(r=>r.pub===publicKey&&r.ip===tunnelIp)) throw Error('Peer inactive or blocked');
       return rows;
     });

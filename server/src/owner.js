@@ -1,3 +1,4 @@
+import * as slots from './slots.js';
 /**
  * Owner panel: a separate login for the app owner (not clients), protected by password + TOTP,
  * with a server-side session cookie. Every change is written to the audit log under the owner's email.
@@ -188,7 +189,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
         SELECT a.id, a.email, a.phone, a.full_name, a.network_name, a.created_at, a.disabled, a.activated_at
         FROM accounts a ORDER BY a.id DESC LIMIT 300
       `).all();
-      const lic = db.prepare('SELECT id, account_id, serial, plan, status, expires_at FROM licences ORDER BY id').all();
+      const lic = db.prepare('SELECT id, account_id, serial, plan, status, pending_days, starts_at, expires_at FROM licences ORDER BY id').all();
       const byAcc = new Map();
       for (const l of lic) {
         if (!byAcc.has(l.account_id)) byAcc.set(l.account_id, []);
@@ -231,7 +232,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const account = db.prepare('SELECT id, email, phone, full_name, network_name, created_at, activated_at, disabled FROM accounts WHERE id = ?').get(accountId);
       if (!account) return fail(res, 404, 'account not found'), true;
       const now = Date.now();
-      const licences = db.prepare('SELECT id, serial, plan, status, starts_at, expires_at FROM licences WHERE account_id = ? ORDER BY id').all(accountId)
+      const licences = db.prepare('SELECT id, serial, plan, status, pending_days, starts_at, expires_at FROM licences WHERE account_id = ? ORDER BY id').all(accountId)
         .map((l) => ({ ...l, active: l.status === 'active' && Date.parse(l.expires_at) > now }));
       const routers = db.prepare(`
         SELECT r.id, r.name, r.serial, r.tunnel_ip, r.enrolled_at, r.last_seen, r.latency_ms, r.backup_checked_at,
@@ -333,15 +334,12 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const accountId = accountIdOf(parts, 3);
       if (!db.prepare('SELECT id FROM accounts WHERE id = ?').get(accountId)) return fail(res, 404, 'account not found'), true;
       const body = await readJson(req);
-      const days = Number(body.days ?? cfg.trialDays);
+      const days = Number(body.days ?? 30);
       if (!Number.isInteger(days) || days < 0 || days > 3650) return fail(res, 400, 'days must be 0 to 3650'), true;
-      const now = nowIso();
-      const expires = new Date(Date.now() + days * 86_400_000).toISOString();
-      const id = Number(db.prepare("INSERT INTO licences (account_id, serial, plan, status, starts_at, expires_at, created_at) VALUES (?, NULL, 'trial', 'active', ?, ?, ?)")
-        .run(accountId, now, expires, now).lastInsertRowid);
-      audit(accountId, actor, 'licence.create', `+${days}d`);
+      const issued=slots.issue(db,accountId,days);
+        audit(accountId, actor, 'licence.create', `+${days}d`);
       vpnAccess?.syncSoon(accountId);
-      send(res, 200, { id, expires_at: expires });
+      send(res, 200, issued);
       return true;
     }
 
@@ -351,12 +349,10 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const body = await readJson(req);
       const days = Number(body.days);
       if (!Number.isInteger(days) || days <= 0 || days > 3650) return fail(res, 400, 'days must be 1 to 3650'), true;
-      const base = Math.max(Date.now(), Date.parse(lic.expires_at));
-      const expires = new Date(base + days * 86_400_000).toISOString();
-      db.prepare("UPDATE licences SET expires_at = ?, status = 'active' WHERE id = ?").run(expires, lic.id);
-      audit(lic.account_id, actor, 'licence.extend', `${lic.serial ?? 'no router yet'} +${days}`);
+      const extended=slots.extend(db,lic.id,days);
+        audit(lic.account_id, actor, 'licence.extend', `${lic.serial ?? 'no router yet'} +${days}`);
       vpnAccess?.syncSoon(lic.account_id);
-      send(res, 200, { id: lic.id, expires_at: expires });
+      send(res, 200, extended);
       return true;
     }
 

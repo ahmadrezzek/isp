@@ -216,24 +216,11 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
                 Text("Build " + version, color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp))
             } else when (page) {
                 "router" -> {
-                    SectionCard("Where you are") {
-                        val outsideNow by vm.outside.collectAsStateWithLifecycle()
-                        var askStart by remember { mutableStateOf(vm.askAtStart()) }
-                        Text(
-                            if (outsideNow) "Outside the network: the app reaches the router through the secure tunnel."
-                            else "Inside the network: the app talks to the router directly.",
-                            fontSize = 14.sp
-                        )
-                        OutlinedButton(onClick = onChooseLocation, modifier = Modifier.fillMaxWidth()) { Text("Change where I am") }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Ask me every time the app opens", fontSize = 15.sp)
-                                Text("When off, the app repeats your last answer.", color = Ui.Muted, fontSize = 12.sp)
-                            }
-                            Switch(checked = askStart, onCheckedChange = { askStart = it; vm.setAskAtStart(it) })
-                        }
+                    SectionCard("Connection mode") {
+                        ConnectionBadge(vm)
+                        OutlinedButton(onClick=onChooseLocation,modifier=Modifier.fillMaxWidth()){Text("Connection mode")}
                     }
-                    MenuItem(Icons.Filled.Router, "Router setup wizard", "Type the admin login once: the app creates its own user, the secure access and the link to your account", onSetupWizard)
+                    MenuItem(Icons.Filled.Router, "Router setup wizard", "Link or repair a router", onSetupWizard)
                     MenuItem(Icons.Filled.Router, "Router connection", "Address, port, username and password. Switch between routers", onRouter)
                     MenuItem(Icons.Filled.VpnKey, "Limited router user", "Create a safer user for this app instead of admin", onApiGuide)
                     MenuItem(Icons.Filled.Router, "My routers", "Routers on your account and whether they are online", onRouters)
@@ -446,7 +433,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
                     Text("The licence date is not known yet. Open the app with the internet on.", color = Ui.Muted, fontSize = 13.sp)
                 } else {
                     val daysLeft = ((expiry - System.currentTimeMillis()) / 86_400_000L).toInt()
-                    KeyValue(tr("Valid until"), java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(expiry)))
+                    KeyValue(tr("Latest licence expiry"), java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(expiry)))
                     Text(
                         if (daysLeft >= 0) tr("%s days left", daysLeft) else tr("The licence has ended. Contact the owner to renew it."),
                         color = if (daysLeft in 0..7) Ui.Warn else if (daysLeft < 0) Ui.Bad else Ui.Muted, fontSize = 13.sp

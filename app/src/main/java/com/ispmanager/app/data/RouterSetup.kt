@@ -157,12 +157,13 @@ object RouterSetup {
             }
             val name = input.routerName.trim().ifBlank { ident.model }
             val before = io { ServerApi.routers(token) }
-            var row: JSONObject? = if (before.length() > 0) before.getJSONObject(0) else null
-            if (row != null && !text(row, "serial").equals(serial, ignoreCase = true)) {
-                throw SetupFailure(tr("Your account already has a router with another serial (%s). Ask the owner to replace it first.", text(row, "serial")))
-            }
+            var row: JSONObject? = (0 until before.length()).map { before.getJSONObject(it) }
+                .singleOrNull { text(it,"serial").equals(serial,true) }
+            if(row?.optString("licence_state") in listOf("expired","disabled"))
+                throw SetupFailure(tr("Renew the licence for this router"))
             if (!repair && row!=null) throw SetupFailure(tr("Existing installation found. Choose repair."))
             RouterLifecycle.prepare(adminApi,session,serial,repair)
+            val routerId = row?.optInt("id") ?: io { ServerApi.addRouter(token, serial, name) }
             // 2. A limited user for the app. Its password is random and kept only in the app's encrypted storage.
             step = SetupStep.User
             report(step, StepState.Running, "")
@@ -184,7 +185,7 @@ object RouterSetup {
             // 3. Link the router to the account on the server and enrol it (this creates the tunnel interface).
             step = SetupStep.Link
             report(step, StepState.Running, "")
-            val routerId = row?.optInt("id") ?: io { ServerApi.addRouter(token, serial, name) }
+
             val seenAt = row?.let { text(it, "last_seen") }.orEmpty()
             val keyBefore = row?.let { text(it, "public_key") }.orEmpty()
             val online = seenAt.isNotBlank() && try {
@@ -304,6 +305,7 @@ object RouterSetup {
             } else {
                 report(step, StepState.Warning, tr("Connected, but the certificate does not match the one the router reports. Run the setup again on a network you trust."))
             }
+            if(!ident.serial.isNullOrBlank()) session.rememberBoard(seen,serial)
             return finalConn.copy(certFingerprint = seen)
         } catch (e: SetupNeeds) {
             report(step, StepState.Failed, e.message.orEmpty())

@@ -68,8 +68,8 @@
     $('licences').replaceChildren(...(d.licences.length
       ? d.licences.map((l) => el('p', {},
           l.serial ? el('code', { text: l.serial }) : el('span', { class: 'muted', text: TEXT.noRouterYet }), ' ',
-          el('span', { class: l.active ? 'ok' : 'bad', text: l.active ? TEXT.active : TEXT.expired }),
-          el('div', { class: 'muted', text: `${TEXT.expires}: ${when(l.expires_at)}` }),
+          el('span', { class: l.status==='pending'?'muted':l.active ? 'ok' : 'bad', text: l.status==='pending'?(LANG==='ar'?'بانتظار الربط':'Pending link'):l.active ? TEXT.active : TEXT.expired }),
+          el('div', { class: 'muted', text: l.status==='pending'? l.pending_days+(LANG==='ar'?' يوماً من أول ربط':' days from first link') : `${TEXT.expires}: ${when(l.expires_at)}` }),
         ))
       : [el('p', { class: 'muted', text: TEXT.noLicences })]));
 

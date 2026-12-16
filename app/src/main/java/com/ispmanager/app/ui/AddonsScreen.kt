@@ -25,53 +25,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.ispmanager.app.data.AddonSpec
 import com.ispmanager.app.data.AddonState
 import com.ispmanager.app.data.Addons
 import com.ispmanager.app.data.tr
 
 /** An add-on as the screen shows it. The texts are English keys; they are translated when drawn. */
-private class AddonInfo(val id: String, val title: String, val what: String, val block: Boolean = false)
-
-private val addonInfos = listOf(
-    AddonInfo(
-        Addons.WHATSAPP, "Exempt WhatsApp from the account speed",
-        "WhatsApp traffic goes through its own queue with a 1G limit, so it does not use the speed of the customer's package."
-    ),
-    AddonInfo(
-        Addons.PUBG, "Exempt PUBG Mobile from the account speed",
-        "PUBG Mobile traffic goes through its own queue with a 1G limit, so it does not use the speed of the customer's package."
-    ),
-    AddonInfo(
-        Addons.SPEED_FREE, "Exempt speed-test apps from the account speed",
-        "Speed-test sites and apps get their own queue with a 1G limit, so the customer sees the real line speed. It cannot be on together with blocking speed tests."
-    ),
-    AddonInfo(
-        Addons.SPEED_BLOCK, "Block speed-test apps",
-        "Drops the traffic to speed-test sites and apps. It cannot be on together with the speed-test exemption.", block = true
-    ),
-    AddonInfo(
-        Addons.PORN, "Block porn sites",
-        "Drops the traffic to a list of well-known adult sites. More names can be added to the address list called Porn Sites on the router.", block = true
-    )
+private class AddonInfo(val id:String,val title:String)
+private val addonInfos=listOf(
+    AddonInfo(Addons.WHATSAPP,"Exempt WhatsApp from the account speed"),
+    AddonInfo(Addons.PUBG,"Exempt PUBG Mobile from the account speed"),
+    AddonInfo(Addons.SPEED_FREE,"Exempt speed-test apps from the account speed"),
+    AddonInfo(Addons.SPEED_BLOCK,"Block speed-test apps"),
+    AddonInfo(Addons.PORN,"Block porn sites")
 )
 
 private class Pending(val id: String, val on: Boolean, val title: String, val text: String)
 
-private fun changeText(spec: AddonSpec): String {
-    val names = spec.dns?.domains?.size ?: 0
-    val core = if (spec.queue != null) {
-        tr("Adds %s names to the router's DNS list, %s marking rules and the queue %s.", names, spec.mangle.size, spec.queue.name)
-    } else {
-        tr("Adds %s names to the router's DNS list and one rule that drops the traffic to them.", names)
-    }
-    return core + if(spec.needsDns) " " + tr("Router DNS will only accept ARAMTEK-DNS-CLIENTS. Include trusted LAN devices before enabling.") else ""
-}
-
-/**
- * Add-ons: extra rules the app puts on the router, each one switched on and off on its own.
- * The state is read from the router, so a rule made by hand with the same comment shows as on.
- */
 @Composable
 fun AddonsScreen(vm: AppViewModel) {
     val snap by vm.addons.collectAsStateWithLifecycle()
@@ -84,7 +53,9 @@ fun AddonsScreen(vm: AppViewModel) {
     var pickPort by remember { mutableStateOf(false) }
     var pendingPort by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
+    val route by vm.routeState.collectAsStateWithLifecycle()
+    LaunchedEffect(route) {
+        if(vm.connectedApi()==null) return@LaunchedEffect
         vm.loadAddons()
         vm.loadPorts()
     }
@@ -96,6 +67,7 @@ fun AddonsScreen(vm: AppViewModel) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             FreeAllCard(vm)
+            PublicHotspotCard(vm)
 
             error?.let { msg ->
                 Surface(color = Ui.BadBg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
@@ -106,7 +78,7 @@ fun AddonsScreen(vm: AppViewModel) {
                 }
             }
 
-            if (states?.values?.contains(AddonState.ON) == true) {
+            if (states?.values?.any { it!=AddonState.OFF } == true) {
                 OutlinedButton(onClick = { confirmRepair = true }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
                     Text("Update active add-ons")
                 }
@@ -118,7 +90,7 @@ fun AddonsScreen(vm: AppViewModel) {
                 SectionCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(info.title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text(tr(info.title)+(if(info.id in listOf(Addons.SPEED_FREE,Addons.SPEED_BLOCK)) " · FAST.com / Netflix" else ""), fontWeight = FontWeight.Bold, fontSize = 15.sp)
                             when (state) {
                                 null -> Text("Checking the router...", color = Ui.Muted, fontSize = 13.sp)
                                 AddonState.ON -> Text("On", color = Ui.Good, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
@@ -134,26 +106,21 @@ fun AddonsScreen(vm: AppViewModel) {
                             enabled = state != null && !loading,
                             onCheckedChange = { on ->
                                 val other = spec.conflict?.takeIf { (states?.get(it) ?: AddonState.OFF) != AddonState.OFF }
-                                val order = snap?.profilesFirst.orEmpty()
-                                val text = if (on) {
-                                    changeText(spec) +
-                                        (if (spec.queue != null) " " + tr(
-                                            "Hotspot only: verify install-hotspot-queue=no, then move %s rate-limited card profiles to the bottom. PPP profiles stay unchanged.",
-                                            order.size
-                                        ) else "") +
-                                        (if (other != null) " " + tr("This turns off the other speed-test add-on first.") else "")
-                                } else {
-                                    tr("Removes the rules this add-on made. The router's DNS settings stay as they are.")
+                                val text=buildString {
+                                    append(tr(if(on) "Enable this feature?" else "Disable this feature?"))
+                                    if(on && info.id in listOf(Addons.SPEED_BLOCK,Addons.SPEED_FREE)) append(" "+tr("This also affects Netflix streaming."))
+                                    if(on && other!=null) append(" "+tr("This turns off the other speed-test add-on first."))
+                                    if(on && spec.needsDns) append(" "+tr("Other devices may lose access to websites."))
                                 }
                                 pending = Pending(info.id, on, tr(info.title), text)
                             }
                         )
                     }
-                    Text(info.what, color = Ui.Muted, fontSize = 12.sp)
+
                     if (state == AddonState.PARTIAL) {
                         TextButton(
                             onClick = {
-                                pending = Pending(info.id, false, tr(info.title), tr("Removes the rules this add-on made. The router's DNS settings stay as they are."))
+                                pending = Pending(info.id, false, tr(info.title), tr("Disable this feature?"))
                             },
                             enabled = !loading
                         ) { Text("Remove what is there", color = Ui.Bad) }
@@ -168,21 +135,13 @@ fun AddonsScreen(vm: AppViewModel) {
                 onRemove = { vm.setTtlBlock(it, false) }
             )
 
-            SectionCard("How these work") {
-                Text(
-                    "Most add-ons work by name, so the router must answer the customers' DNS itself. Turning on the first one sets that up. " +
-                        "A customer whose phone uses private DNS (DNS over HTTPS) can bypass the rules that work by name. " +
-                        "Lists fill as customers open sites, so a new rule can take a few minutes to catch everything.",
-                    color = Ui.Muted, fontSize = 12.sp
-                )
-            }
         }
     }
 
     if (confirmRepair) {
         ConfirmDialog(
             title = tr("Update active add-ons"),
-            text = tr("Redirect DNS for active PPP and Hotspot clients. Other sources cannot query router DNS. Speed exemptions use individual Hotspot queues. PPP profiles stay unchanged."),
+            text = tr("Update active features? This also affects Netflix if speed testing is blocked or exempt."),
             confirm = tr("Update active add-ons"), danger = false,
             onConfirm = { confirmRepair = false; vm.refreshAddonSettings() },
             onDismiss = { confirmRepair = false }
@@ -217,11 +176,7 @@ fun AddonsScreen(vm: AppViewModel) {
     pendingPort?.let { port ->
         ConfirmDialog(
             title = tr("Block hotspot sharing on %s", port),
-            text = tr(
-                "Packets that leave the router through %s will get a time-to-live of 1. A phone that shares its connection cannot pass them on. " +
-                    "A customer's own router behind this port will stop working too, so use only the port the hotspot customers are on.",
-                port
-            ),
+            text = tr("Devices behind this port may lose internet access."),
             confirm = tr("Block"),
             danger = true,
             onConfirm = { vm.setTtlBlock(port, true) },
@@ -234,10 +189,6 @@ fun AddonsScreen(vm: AppViewModel) {
 @Composable
 private fun TtlCard(interfaces: List<String>?, loading: Boolean, onAdd: () -> Unit, onRemove: (String) -> Unit) {
     SectionCard("Block internet sharing from the hotspot") {
-        Text(
-            "Stops a customer from sharing his phone's connection with other devices. Choose the router port the hotspot customers are on.",
-            color = Ui.Muted, fontSize = 12.sp
-        )
         when {
             interfaces == null -> Text("Checking the router...", color = Ui.Muted, fontSize = 13.sp)
             interfaces.isEmpty() -> Text("Off", color = Ui.Muted, fontSize = 13.sp)

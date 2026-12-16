@@ -76,6 +76,7 @@ class RouterApi(
     fun connection(): RouterConn = conn
 
     private val client: OkHttpClient = OkHttpClient.Builder().apply {
+        followRedirects(false)
         connectTimeout(connectSeconds, TimeUnit.SECONDS)
         readTimeout(readSeconds, TimeUnit.SECONDS)
         writeTimeout(20, TimeUnit.SECONDS)
@@ -1280,9 +1281,15 @@ class RouterApi(
     }
 
     suspend fun refreshAddonSettings() {
-        val states = Addons.states(addonSnapshot())
         migrateTags()
-        val active = Addons.specs.values.filter { states[it.id] == AddonState.ON }
+        val snapshot=addonSnapshot()
+        val states = Addons.states(snapshot)
+        if(listOf(Addons.SPEED_FREE,Addons.SPEED_BLOCK).any { states[it]==AddonState.PARTIAL }) {
+            val dns=requireNotNull(Addons.specs.getValue(Addons.SPEED_FREE).dns)
+            addDnsNames(dns,snapshot.dns[dns.list].orEmpty())
+        }
+        val refreshed=if(states.values.contains(AddonState.PARTIAL)) Addons.states(addonSnapshot()) else states
+        val active = Addons.specs.values.filter { refreshed[it.id] == AddonState.ON }
         if (active.any { it.needsDns }) ensureDnsPrereqs()
         if (active.any { it.queue != null }) placeCardQueuesLast()
     }

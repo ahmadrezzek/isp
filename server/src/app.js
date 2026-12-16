@@ -1,3 +1,4 @@
+import * as slots from './slots.js';
 import { trafficStore } from './traffic.js';
 /**
  * HTTP application: routes, middleware, all endpoints.
@@ -151,16 +152,6 @@ export function createApp(db, cfg, wgAdapter) {
     db.prepare('INSERT INTO audit (at, account_id, actor, action, detail) VALUES (?, ?, ?, ?, ?)')
       .run(nowIso(), accountId, actor, action, detail);
 
-  // One active, unexpired licence on the account, or an error response. A licence authorises exactly
-  // one router; which physical router is a separate question (see the router count check at /routers).
-  function activeLicence(res, accountId) {
-    const lic = db.prepare(
-      "SELECT * FROM licences WHERE account_id = ? AND status = 'active' AND expires_at > ? ORDER BY expires_at DESC LIMIT 1",
-    ).get(accountId, nowIso());
-    if (!lic) { err(res, 403, 'no active licence for this account'); return null; }
-    return lic;
-  }
-
   async function handle(req, res) {
     const ip = req.socket.remoteAddress ?? 'unknown';
 
@@ -230,16 +221,12 @@ export function createApp(db, cfg, wgAdapter) {
         if (!db.prepare('SELECT id FROM accounts WHERE id = ?').get(accountId)) return err(res, 404, 'account not found');
         const body = await readBody(req);
         const plan = cleanName(body.plan ?? 'trial', 20);
-        const days = body.days === undefined ? cfg.trialDays : Number(body.days);
+        const days = body.days === undefined ? (body.plan==="trial" ? cfg.trialDays : 30) : Number(body.days);
         if (!Number.isInteger(days) || days < 0 || days > 3650) return err(res, 400, 'days must be an integer from 0 to 3650');
-        const now = nowIso();
-        const expiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
-        const id = Number(db.prepare(
-          "INSERT INTO licences (account_id, serial, plan, status, starts_at, expires_at, created_at) VALUES (?, NULL, ?, 'active', ?, ?, ?)",
-        ).run(accountId, plan, now, expiresAt, now).lastInsertRowid);
+        const issued=slots.issue(db,accountId,days,plan);
         audit(accountId, 'owner', 'licence.create', `+${days}d`);
         vpnAccess.syncSoon(accountId);
-        return ok(res, { id, expires_at: expiresAt });
+        return ok(res, issued);
       }
 
       // ---- admin: extend one licence after payment ----------------------------------
@@ -250,12 +237,10 @@ export function createApp(db, cfg, wgAdapter) {
         const body = await readBody(req);
         const days = Number(body.days);
         if (!Number.isInteger(days) || days <= 0 || days > 3650) return err(res, 400, 'days must be an integer from 1 to 3650');
-        const base = Math.max(Date.now(), Date.parse(lic.expires_at));
-        const newExpiry = new Date(base + days * 86_400_000).toISOString();
-        db.prepare("UPDATE licences SET expires_at = ?, status = 'active' WHERE id = ?").run(newExpiry, lic.id);
+        const extended=slots.extend(db,lic.id,days);
         audit(lic.account_id, 'owner', 'licence.extend', `${lic.serial ?? 'no router yet'} +${days}`);
         vpnAccess.syncSoon(lic.account_id);
-        return ok(res, { id: lic.id, serial: lic.serial, expires_at: newExpiry });
+        return ok(res, extended);
       }
 
       // ---- self sign-up: the account stays pending until the owner activates it ------
@@ -326,7 +311,7 @@ export function createApp(db, cfg, wgAdapter) {
       // ---- account info ------------------------------------------------------------
       if (method === 'GET' && parts[0] === 'account' && parts.length === 1) {
         if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
-        const licences = db.prepare('SELECT id, serial, plan, status, expires_at FROM licences WHERE account_id = ?').all(req.account.id);
+        const licences = db.prepare('SELECT id, serial, plan, status, pending_days, starts_at, expires_at FROM licences WHERE account_id = ?').all(req.account.id);
         const devices = db.prepare('SELECT client_id, name, last_seen FROM devices WHERE account_id = ?').all(req.account.id);
         return ok(res, {
           email: req.account.email,
@@ -378,7 +363,7 @@ export function createApp(db, cfg, wgAdapter) {
         const licences = [];
         for (const lic of rows) {
           const expires = Date.parse(lic.expires_at);
-          if (now >= expires) continue;
+          if (!Number.isFinite(expires) || now>=expires || Date.parse(lic.starts_at)>now) continue;
           // The app must come back online before offline_until (graceDays, capped at expiry).
           const offlineUntil = new Date(Math.min(now + cfg.graceDays * 86_400_000, expires)).toISOString();
           const token = signLicence({
@@ -393,7 +378,7 @@ export function createApp(db, cfg, wgAdapter) {
           }, keys.privateKey);
           licences.push({ licence_id: lic.id, serial: lic.serial, token, offline_until: offlineUntil });
         }
-        return ok(res, { licences });
+        return ok(res, { licences, setup_allowed:!!db.prepare("SELECT 1 FROM licences WHERE account_id=? AND status='pending' AND pending_days>0").get(req.account.id) });
       }
 
       // ---- list routers ------------------------------------------------------------
@@ -406,42 +391,35 @@ export function createApp(db, cfg, wgAdapter) {
                  (SELECT mem_total_kb FROM metrics m WHERE m.router_id = routers.id ORDER BY m.id DESC LIMIT 1) AS mem_total_kb
           FROM routers WHERE account_id = ?
         `).all(req.account.id);
-        return ok(res, routers);
+        return ok(res, routers.map(r=>{
+          const l=db.prepare("SELECT * FROM licences WHERE account_id=? AND serial=? ORDER BY id LIMIT 1").get(req.account.id,r.serial);
+          return {...r,licence_id:l?.id,licence_expires_at:l?.expires_at||null,
+            licence_state:slots.eligible(db,{account_id:req.account.id,serial:r.serial})?.status ?? 'expired'};
+        }));
       }
 
-      // ---- add router by serial: the account needs one active licence and no router yet ---------
+      // ---- add router by serial: reserve one available licence per serial ---------
       if (method === 'POST' && parts[0] === 'routers' && parts.length === 1) {
         if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
         const body = await readBody(req);
         const serial = normaliseSerial(body.serial);
         if (!serial) return err(res, 400, 'serial is required');
-        // Prefer a licence that already carries this exact serial (e.g. the router was deleted and is
-        // being re-added): reusing it avoids a UNIQUE clash with itself when an account holds more than
-        // one licence. Otherwise fall back to any active licence.
-        let lic = db.prepare(
-          "SELECT * FROM licences WHERE account_id = ? AND serial = ? AND status = 'active' AND expires_at > ?",
-        ).get(req.account.id, serial, nowIso());
-        if (!lic) {
-          lic = activeLicence(res, req.account.id);
-          if (!lic) return;
-        }
-        const existingCount = db.prepare('SELECT COUNT(*) AS n FROM routers WHERE account_id = ?').get(req.account.id).n;
-        if (existingCount >= 1) return err(res, 409, 'this account already has a router; remove it first or replace it');
-        if (db.prepare('SELECT id FROM routers WHERE serial = ?').get(serial)) return err(res, 409, 'this router is already added');
+        if(db.prepare('SELECT id FROM routers WHERE serial=?').get(serial)) return err(res,409,'this router is already added');
+        const lic=slots.eligible(db,{account_id:req.account.id,serial}) ?? slots.available(db,req.account.id);
+        if(!lic) return err(res,403,'no available licence for another router');
         const name = cleanName(body.name ?? 'Router', 60);
         const index = nextTunnelIndex(db);
         const tunnelIp = tunnelIpFor(cfg.tunnelBase, index);
         const now = nowIso();
-        const id = Number(db.prepare(
+        let id;
+        db.exec('BEGIN IMMEDIATE');
+        try {
+        id = Number(db.prepare(
           'INSERT INTO routers (account_id, name, serial, tunnel_index, tunnel_ip, created_at) VALUES (?, ?, ?, ?, ?, ?)',
         ).run(req.account.id, name, serial, index, tunnelIp, now).lastInsertRowid);
-        // The licence's serial just mirrors the account's one router, for display in the owner panel and /account.
-        if (lic.serial !== serial) {
-          // Clear this serial off any other (e.g. expired) licence of this account that still holds it,
-          // so the UNIQUE constraint on licences.serial can't collide with a stale, no-longer-relevant row.
-          db.prepare('UPDATE licences SET serial = NULL WHERE account_id = ? AND serial = ? AND id != ?').run(req.account.id, serial, lic.id);
-          db.prepare('UPDATE licences SET serial = ? WHERE id = ?').run(serial, lic.id);
-        }
+        if(!db.prepare('UPDATE licences SET serial=? WHERE id=? AND (serial IS NULL OR serial=?)').run(serial,lic.id,serial).changes) throw Error('seat unavailable');
+        db.exec('COMMIT');
+        } catch(e) { db.exec('ROLLBACK'); throw e; }
         audit(req.account.id, req.account.email, 'router.add', serial);
         vpnAccess.syncSoon(req.account.id); // the account's phones may now reach this router
         return json(res, 201, { id, name, serial, tunnel_ip: tunnelIp });
@@ -529,7 +507,7 @@ export function createApp(db, cfg, wgAdapter) {
           return ok(res, router);
         }
 
-        // DELETE /routers/:id — the licence stays with its serial, so the same router can be added again.
+        // DELETE /routers/:id — release the licence without restarting its duration.
         if (method === 'DELETE' && parts.length === 2) {
           if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
           const router = db.prepare('SELECT * FROM routers WHERE id = ? AND account_id = ?').get(routerId, req.account.id);
@@ -554,8 +532,8 @@ export function createApp(db, cfg, wgAdapter) {
           if (!newSerial) return err(res, 400, 'serial is required');
           if (newSerial === router.serial) return err(res, 400, 'the new serial is the same as the current one');
           const lic = db.prepare('SELECT * FROM licences WHERE serial = ? AND account_id = ?').get(router.serial, req.account.id);
-          if (!lic || lic.status !== 'active') return err(res, 403, 'no active licence for this router');
-          if (new Date(lic.expires_at) < new Date()) return err(res, 403, 'licence expired');
+          if (!lic || !slots.eligible(db,router)) return err(res, 403, 'no active licence for this router');
+          if (lic.status==="active" && new Date(lic.expires_at) < new Date()) return err(res, 403, 'licence expired');
           if (db.prepare('SELECT id FROM licences WHERE serial = ?').get(newSerial) || db.prepare('SELECT id FROM routers WHERE serial = ?').get(newSerial)) {
             return err(res, 409, 'serial already in use');
           }
@@ -565,7 +543,7 @@ export function createApp(db, cfg, wgAdapter) {
             catch (e) { return err(res, 502, 'could not remove the old peer from the hub; try again'); }
           }
           db.prepare('UPDATE licences SET serial = ? WHERE id = ?').run(newSerial, lic.id);
-          db.prepare('UPDATE routers SET serial = ?, public_key = NULL, enroll_hash = NULL, enroll_expires = NULL, enrolled_at = NULL WHERE id = ?').run(newSerial, router.id);
+          db.prepare('UPDATE routers SET serial = ?, public_key = NULL, enroll_hash = NULL, enroll_expires = NULL, enrolled_at = NULL, router_token_hash=NULL, last_seen=NULL WHERE id = ?').run(newSerial, router.id);
           audit(req.account.id, req.account.email, 'router.replace', `${router.serial} -> ${newSerial}`);
           return ok(res, { id: router.id, serial: newSerial, tunnel_ip: router.tunnel_ip, message: 'router replaced; enroll it again' });
         }
@@ -639,16 +617,19 @@ export function createApp(db, cfg, wgAdapter) {
           if (router.enroll_expires && new Date(router.enroll_expires) < new Date()) return err(res, 401, 'enroll token expired');
           const body = await readBody(req);
           const publicKey = cleanName(body.public_key ?? '', 100);
+          let expectedHash=sha256(raw);
+          const seat=slots.eligible(db,router);
+          if(!seat) return err(res,403,'licence expired or missing');
           if (!publicKey) return err(res, 400, 'public_key is required');
           if (cfg.wgAdapter === 'ubuntu') {
             if (!validKey(publicKey) || publicKey===cfg.wgServerPublicKey) return err(res,400,'invalid key');
             if (db.prepare('SELECT 1 FROM vpn_peers WHERE public_key=? UNION SELECT 1 FROM routers WHERE public_key=? AND id<>? UNION SELECT 1 FROM wg_blocked WHERE pub=?')
                 .get(publicKey,publicKey,router.id,publicKey)) return err(res,409,'key unavailable');
             // Reserve key and token before yielding. Do not overwrite concurrent replacement/deletion.
-            const claim=sha256(token(32));
+            const claim=sha256(token(32)); expectedHash=claim;
             if (!db.prepare('UPDATE routers SET public_key=?,enroll_hash=? WHERE id=? AND enroll_hash=?')
               .run(publicKey,claim,router.id,sha256(raw)).changes) return err(res,409,'enrollment changed');
-            try { await wgAdapter.addPeer({publicKey,tunnelIp:router.tunnel_ip}); }
+            try { await wgAdapter.addPeer({publicKey,tunnelIp:router.tunnel_ip,provision:seat.status==="pending"?router.id:null}); }
             catch {
               db.prepare('UPDATE routers SET public_key=?,enroll_hash=? WHERE id=? AND enroll_hash=?')
                 .run(router.public_key,sha256(raw),router.id,claim);
@@ -675,11 +656,20 @@ export function createApp(db, cfg, wgAdapter) {
           }
           const longToken = token(32);
           const now = nowIso();
+          db.exec('BEGIN IMMEDIATE');
+          try {
+          if(!db.prepare('SELECT 1 FROM routers WHERE id=? AND serial=? AND enroll_hash=?').get(router.id,router.serial,expectedHash)) {
+            db.exec('ROLLBACK'); return err(res,409,'enrollment changed');
+          }
+          slots.activate(db,router,now);
           // The enroll token is single-use: clearing it here means a second run needs a new script.
           db.prepare(`
             UPDATE routers SET public_key = ?, enrolled_at = COALESCE(enrolled_at, ?), router_token_hash = ?,
               enroll_hash = NULL, enroll_expires = NULL, last_seen = ? WHERE id = ?
           `).run(publicKey, now, sha256(longToken), now, router.id);
+          db.exec('COMMIT');
+          } catch(e) { db.exec('ROLLBACK'); throw e; }
+          vpnAccess.syncSoon(router.account_id);
           audit(router.account_id, `router:${router.id}`, 'router.enrolled', router.serial ?? router.name);
           return ok(res, { message: 'ok', tunnel_ip: router.tunnel_ip, router_token: longToken });
         }
@@ -691,6 +681,7 @@ export function createApp(db, cfg, wgAdapter) {
           const router = db.prepare('SELECT * FROM routers WHERE id = ? AND router_token_hash = ?').get(routerId, sha256(auth.slice(7).trim()));
           if (!router) return err(res, 401, 'invalid router token');
           const body = await readBody(req);
+          if(slots.eligible(db,router)?.status!=='active') return err(res,403,'licence expired');
           const num = (v, max) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.min(Math.round(Number(v)), max) : null);
           const cpu = num(body.cpu, 100);
           // RouterOS reports memory in bytes; stored in kilobytes.
