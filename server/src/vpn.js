@@ -32,11 +32,11 @@ export function createVpnAccess(db, cfg, wg, log = console) {
   function entitled(accountId) {
     const a = db.prepare('SELECT disabled, activated_at FROM accounts WHERE id = ?').get(accountId);
     if (!a || a.disabled || !a.activated_at) return false;
-    return !!db.prepare("SELECT 1 FROM licences WHERE account_id = ? AND status = 'active' AND expires_at > ? LIMIT 1").get(accountId, nowIso());
+    return !!db.prepare("SELECT 1 FROM licences WHERE account_id = ? AND status = 'active' AND starts_at<expires_at AND julianday(expires_at)+3>julianday(?) LIMIT 1").get(accountId, nowIso());
   }
 
   const routerAddresses = (accountId) =>
-    db.prepare("SELECT r.tunnel_ip FROM routers r JOIN licences l ON r.account_id=l.account_id AND r.serial=l.serial WHERE r.account_id=? AND l.status='active' AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday('now') ORDER BY r.id").all(accountId).map((r) => r.tunnel_ip);
+    db.prepare("SELECT r.tunnel_ip FROM routers r JOIN licences l ON r.account_id=l.account_id AND r.serial=l.serial WHERE r.account_id=? AND l.status='active' AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday(l.starts_at) AND julianday(l.expires_at)+3>julianday('now') ORDER BY r.id").all(accountId).map((r) => r.tunnel_ip);
 
   /** The lowest free phone address, or null when the range is full. Never reuses an address that is in use. */
   function allocate() {

@@ -17,7 +17,7 @@ data class SaleEntry(val id: String, val date: String, val kind: String, val amo
  * what was sold. An entry has a fixed id, so recording the same sale twice changes nothing.
  */
 class SalesStore(context: Context, router:String?=null) {
-    private val prefs = context.getSharedPreferences(if(router==null) "sales_v1" else "sales_v1_$router", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(context.accountFile(if(router==null) "sales_v1" else "sales_v1_$router"), Context.MODE_PRIVATE)
 
     @Synchronized
     fun all(): List<SaleEntry> {

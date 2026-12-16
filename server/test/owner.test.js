@@ -102,6 +102,17 @@ describe('owner login', () => {
     cookie = setCookie.split(';')[0];
   });
 
+  test("prices are owner-only, validated, published and reversible",async()=>{
+    const path="/owner/api/prices", plans=[{months:3,usd:15.25}];
+    assert.equal((await call("POST",path,{plans})).status,401);
+    assert.equal((await call("POST",path,{plans:[...plans,...plans]},withCookie())).status,400);
+    assert.equal((await call("POST",path,{plans:[{months:1,usd:0}]},withCookie())).status,400);
+    assert.equal((await call("POST",path,{plans},withCookie())).status,200);
+    assert.deepEqual((await call("GET",path,undefined,withCookie())).body.plans,plans);
+    assert.match((await call("GET","/pricing?lang=en")).text,/15\.25 USD/);
+    assert.equal((await call("POST",path,{plans:[]},withCookie())).status,200);
+    assert.doesNotMatch((await call("GET","/pricing?lang=en")).text,/15\.25 USD/);
+  });
   test('the session identifies the owner', async () => {
     const r = await call('GET', '/owner/api/me', undefined, withCookie());
     assert.equal(r.status, 200);

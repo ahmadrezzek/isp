@@ -17,7 +17,7 @@ data class SshCreds(val user: String, val password: String, val port: Int = 22)
 /** SSH logins of the sector radios, stored encrypted on the phone only. */
 class SectorSecrets(context: Context) {
     private val prefs = EncryptedSharedPreferences.create(
-        context, "sector_ssh",
+        context, context.accountFile("sector_ssh"),
         MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
         EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
@@ -71,7 +71,7 @@ data class SectorReport(
 )
 
 class SectorReportStore(context: Context) {
-    private val file = File(context.filesDir, "sector_reports.json")
+    private val file = File(context.filesDir, context.accountFile("sector_reports")+".json")
 
     @Synchronized
     private fun read(): JSONObject = try {

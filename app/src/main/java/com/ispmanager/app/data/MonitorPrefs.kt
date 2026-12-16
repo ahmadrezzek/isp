@@ -4,7 +4,7 @@ import android.content.Context
 
 /** Settings for the background alerts. */
 class MonitorPrefs(context: Context) {
-    private val prefs = context.getSharedPreferences("monitor_prefs", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(context.accountFile("monitor_prefs"), Context.MODE_PRIVATE)
 
     var liveWan: Boolean
         get() = prefs.getBoolean("liveWan", false)

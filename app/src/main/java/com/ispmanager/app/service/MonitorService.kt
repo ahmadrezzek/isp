@@ -52,6 +52,7 @@ class MonitorService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private val account by lazy { com.ispmanager.app.data.Session(this) }
     override fun onCreate() {
         super.onCreate()
         I18n.current = AppPrefs(this).language
@@ -65,6 +66,7 @@ class MonitorService : Service() {
         } else {
             startForeground(ONGOING_ID, note)
         }
+        if(!account.permits(null)){ stopSelf();return START_NOT_STICKY }
         val settings = MonitorPrefs(this)
         if (!settings.enabled) { job?.cancel(); job = null }
         else if (job?.isActive != true) job = scope.launch { loop() }
@@ -91,10 +93,11 @@ class MonitorService : Service() {
         var lastSectorRead = 0L
 
         while (kotlin.coroutines.coroutineContext.isActive && prefs.enabled) {
+            if(!account.permits(null)){stopSelf();return}
             val outside = try { com.ispmanager.app.data.AppPrefs(this).outsideNetwork } catch (e: Exception) { false }
             val conn = try {
                 val store = ConnectionStore(this)
-                store.loadAll().firstOrNull { it.id == store.loadActiveId() }?.forMode(outside)
+                store.loadAll().firstOrNull { it.id == store.loadActiveId() }?.takeIf { account.permits(it.tunnelHost) }?.forMode(outside)
             } catch (e: Exception) {
                 null // the encrypted store can fail to open on some phones; try again next round
             }
@@ -261,12 +264,13 @@ class MonitorService : Service() {
         var port = ""
         var expires = 0L
         while (kotlin.coroutines.coroutineContext.isActive && settings.liveWan) {
+            if(!account.permits(null)){stopSelf();return}
             var visible:Pair<Long,Long>?=null
             val note = try {
                 val outside = app.outsideNetwork
                 val store = connections
                 val id = store.loadActiveId()
-                val router = store.loadAll().firstOrNull { it.id == id }
+                val router = store.loadAll().firstOrNull { it.id == id }?.takeIf { account.permits(it.tunnelHost) }
                 if (router == null) ongoing(tr("No router configured"))
                 else if (outside && (router.tunnelHost.isNullOrBlank() || !com.ispmanager.app.data.PhoneVpn.isUp(this)))
                     ongoing(tr("Waiting for the secure tunnel"))

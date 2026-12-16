@@ -72,16 +72,40 @@
       if (x.dataset.tab === (tab === 'account' ? 'accounts' : tab)) x.setAttribute('aria-current', 'page');
       else x.removeAttribute('aria-current');
     });
-    for (const name of ['accounts', 'account', 'audit', 'routers', 'releases']) $(`#tab-${name}`).classList.toggle('hidden', tab !== name);
+    for (const name of ['accounts', 'account', 'audit', 'routers', 'releases', 'prices']) $(`#tab-${name}`).classList.toggle('hidden', tab !== name);
     $('#backupPanel').classList.add('hidden');
     if (tab === 'releases') loadReleases();
     if (tab === 'audit') loadAudit();
     if (tab === 'routers') loadRouters();
+    if(tab==='prices') loadPrices();
     if (tab === 'accounts') loadAccounts();
   }
   document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
 
   // ---- accounts -------------------------------------------------------------------
+  function priceRow(p={}) {
+    const rows=$('#priceRows');
+    if(rows.children.length>=6) return say('الحد الأقصى ست باقات',true);
+    const row=document.createElement('p');
+    for(const [label,val,step,min,max] of [['المدة بالأشهر ',p.months,1,1,60],[' السعر بالدولار ',p.usd,0.01,0.01,100000]]) {
+      const input=Object.assign(document.createElement('input'),{type:'number',step,min,max,required:true,value:val??''});
+      const field=document.createElement('label'); field.append(label,input);row.append(field);
+    }
+    const del=Object.assign(document.createElement('button'),{type:'button',textContent:'حذف',className:'ghost'});
+    del.onclick=()=>row.remove();row.append(del);rows.append(row);
+  }
+  async function loadPrices(){
+    $('#publishPrices').disabled=true;
+    try{ const {plans}=await api('GET','/prices');$('#priceRows').replaceChildren(); plans.forEach(priceRow);$('#publishPrices').disabled=false; }
+    catch(e){say(e.message,true)}
+  }
+  $('#addPrice').onclick=()=>priceRow();
+  $('#pricesForm').onsubmit=async e=>{
+    e.preventDefault();
+    const plans=Array.from($('#priceRows').children,row=>{const [m,p]=row.querySelectorAll('input');return {months:m.valueAsNumber,usd:p.valueAsNumber}});
+    if(!plans.length && !confirm('إخفاء جميع الأسعار؟'))return;
+    try{await api('POST','/prices',{plans});say('تم نشر الأسعار');await loadPrices()}catch(e){say(e.message,true)}
+  };
   async function loadAccounts() {
     try {
       const rows = await api('GET', '/accounts');
@@ -143,7 +167,7 @@
   }
 
   function licenceRow(l) {
-    const state = l.status==='pending' ? (l.serial?'محجوز بانتظار الربط':'متاح للربط') : l.active ? 'نشط' : 'منتهٍ أو موقوف';
+    const state = l.grace?'مهلة تجديد حتى '+new Date(Date.parse(l.expires_at)+259200000).toLocaleString('ar'):l.status==='pending' ? (l.serial?'محجوز بانتظار الربط':'متاح للربط') : l.active ? 'نشط' : 'منتهٍ أو موقوف';
     const days = el('input', { name: 'days', type: 'number', min: '1', max: '3650', value: '30', placeholder: 'أيام', style: 'flex:0 0 90px' });
     const btn = el('button', { text: 'تمديد' });
     btn.addEventListener('click', async () => {

@@ -33,7 +33,7 @@ fun translate(lang: Lang, en: String, vararg args: Any?): String {
 fun tr(en: String, vararg args: Any?): String = translate(I18n.current, en, *args)
 
 class AppPrefs(context: android.content.Context) {
-    private val prefs = context.getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(context.accountFile("app_prefs"), android.content.Context.MODE_PRIVATE)
 
     var language: Lang
         get() = Lang.from(prefs.getString("lang", "en"))

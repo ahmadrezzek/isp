@@ -24,12 +24,13 @@ class StatusWidget : AppWidgetProvider() {
         fun views(context: Context): RemoteViews {
             I18n.current = AppPrefs(context).language
             val s = WidgetState(context)
+            val signedIn=com.ispmanager.app.data.Session(context).token!=null
             val v = RemoteViews(context.packageName, R.layout.widget_status)
-            v.setTextViewText(R.id.w_online, s.online.toString())
-            v.setTextViewText(R.id.w_label, tr("online of %s", s.total))
+            v.setTextViewText(R.id.w_online, if(signedIn) s.online.toString() else "—")
+            v.setTextViewText(R.id.w_label, if(signedIn) tr("online of %s", s.total) else "ARAM-TEK")
             v.setTextViewText(
                 R.id.w_sectors,
-                if (s.sectorsDown > 0) tr("%s sector(s) down", s.sectorsDown) else tr("All sectors up")
+                if (!signedIn) "" else if (s.sectorsDown > 0) tr("%s sector(s) down", s.sectorsDown) else tr("All sectors up")
             )
             v.setTextColor(R.id.w_sectors, if (s.sectorsDown > 0) 0xFFA3201A.toInt() else 0xFF0E6B3F.toInt())
             val pi = PendingIntent.getActivity(

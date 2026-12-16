@@ -11,7 +11,7 @@ import org.json.JSONObject
 class ConnectionStore(context: Context) {
     private val prefs: SharedPreferences = EncryptedSharedPreferences.create(
         context,
-        "router_prefs",
+        context.accountFile("router_prefs"),
         MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
         EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM

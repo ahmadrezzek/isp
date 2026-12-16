@@ -21,7 +21,7 @@ data class ActivityEntry(
 )
 
 class ActivityLog(context: Context) {
-    private val prefs = context.getSharedPreferences("activity_log", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(context.accountFile("activity_log"), Context.MODE_PRIVATE)
 
     /** Entries older than this were cleared by the person: they stay hidden even when the server sends them back. */
     private val clearedAt: Long get() = prefs.getLong("cleared_at", 0L)
@@ -103,7 +103,7 @@ class ActivityLog(context: Context) {
  * interface counters. Stored in a small file: day -> user -> [download bytes, upload bytes].
  */
 class UsageStore(context: Context) {
-    private val file = File(context.filesDir, "usage.json")
+    private val file = File(context.filesDir, context.accountFile("usage")+".json")
 
     @Synchronized
     private fun read(): JSONObject = try {
@@ -169,7 +169,7 @@ class UsageStore(context: Context) {
 data class QualitySample(val time: Long, val avgMs: Double?, val lossPercent: Int)
 
 class QualityStore(context: Context) {
-    private val prefs = context.getSharedPreferences("quality_log", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(context.accountFile("quality_log"), Context.MODE_PRIVATE)
 
     @Synchronized
     fun get(key: String): List<QualitySample> {
@@ -200,7 +200,7 @@ class QualityStore(context: Context) {
 
 /** Numbers the home-screen widget shows; written by the app and the background service. */
 class WidgetState(context: Context) {
-    private val prefs = context.getSharedPreferences("widget_state", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(context.accountFile("widget_state"), Context.MODE_PRIVATE)
 
     fun save(online: Int, total: Int, sectorsDown: Int) {
         prefs.edit().putInt("online", online).putInt("total", total).putInt("down", sectorsDown)

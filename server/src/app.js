@@ -94,6 +94,10 @@ function authenticate(req, db) {
   if (!device) return null;
   const account = db.prepare('SELECT * FROM accounts WHERE id = ?').get(device.account_id);
   if (!account || account.disabled || !account.activated_at) return null;
+  if(slots.expiredAccount(db,account.id)){
+    db.prepare('DELETE FROM devices WHERE account_id=?').run(account.id);
+    return null;
+  }
   // Update last_seen (best effort).
   db.prepare('UPDATE devices SET last_seen = ? WHERE id = ?').run(nowIso(), device.id);
   req.device = device;
@@ -139,7 +143,7 @@ export function createApp(db, cfg, wgAdapter) {
   const vpnAccess = createVpnAccess(db, cfg, wgAdapter);
   const removal = removals(db);
   const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal });
-  const webRoutes = createWebRoutes(db, cfg, ownerRoutes, releases);
+  const webRoutes = createWebRoutes(db, cfg, releases);
 
   // Constant-time check of the owner's admin key.
   const adminAuthorised = (req) => {
@@ -169,7 +173,7 @@ export function createApp(db, cfg, wgAdapter) {
       // ---- app download: /download/app.apk and /download/latest.json (see releases.js) ---
       if (await releases.handleDownload(req, res, parts, method)) return;
 
-      // ---- public website: landing, login for both roles, client dashboard (see web.js) ---
+      // ---- public website: public information and guide (see web.js) ---
       if (await webRoutes(req, res, parts, method)) return;
 
       // ---- owner panel (own login with password + TOTP; see owner.js) --------------
@@ -284,6 +288,7 @@ export function createApp(db, cfg, wgAdapter) {
         if (!account || !passOk) { loginLimiter.hit(ip); return err(res, 401, 'invalid credentials'); }
         if (account.disabled) return err(res, 403, 'account disabled');
         if (!account.activated_at) return err(res, 403, 'account pending activation');
+        if(slots.expiredAccount(db,account.id)) return err(res,403,'licence expired');
         // Check device cap.
         const deviceCount = db.prepare('SELECT COUNT(*) AS n FROM devices WHERE account_id = ?').get(account.id).n;
         const existing = db.prepare('SELECT * FROM devices WHERE account_id = ? AND client_id = ?').get(account.id, clientId);
@@ -363,22 +368,25 @@ export function createApp(db, cfg, wgAdapter) {
         const licences = [];
         for (const lic of rows) {
           const expires = Date.parse(lic.expires_at);
-          if (!Number.isFinite(expires) || now>=expires || Date.parse(lic.starts_at)>now) continue;
+          const accessUntil=slots.deadline(lic);
+          if (!Number.isFinite(expires) || now>=accessUntil || Date.parse(lic.starts_at)>now) continue;
           // The app must come back online before offline_until (graceDays, capped at expiry).
-          const offlineUntil = new Date(Math.min(now + cfg.graceDays * 86_400_000, expires)).toISOString();
+          const offlineUntil = new Date(Math.min(now + cfg.graceDays * 86_400_000, accessUntil)).toISOString();
           const token = signLicence({
             v: 2,
             account_id: req.account.id,
             licence_id: lic.id,
+            tunnel_ip:db.prepare("SELECT tunnel_ip FROM routers WHERE account_id=? AND serial=?").get(req.account.id,lic.serial)?.tunnel_ip ?? "",
             serial: lic.serial,
             plan: lic.plan,
             licence_expires_at: lic.expires_at,
+            access_until:new Date(accessUntil).toISOString(),
             issued_at: new Date(now).toISOString(),
             offline_until: offlineUntil,
           }, keys.privateKey);
           licences.push({ licence_id: lic.id, serial: lic.serial, token, offline_until: offlineUntil });
         }
-        return ok(res, { licences, setup_allowed:!!db.prepare("SELECT 1 FROM licences WHERE account_id=? AND status='pending' AND pending_days>0").get(req.account.id) });
+        return ok(res, { account_id:req.account.id, licences, setup_allowed:!!db.prepare("SELECT 1 FROM licences WHERE account_id=? AND status='pending' AND pending_days>0").get(req.account.id) });
       }
 
       // ---- list routers ------------------------------------------------------------
@@ -483,7 +491,7 @@ export function createApp(db, cfg, wgAdapter) {
           if(local!==cfg.wgServerAddress || !db.prepare(`SELECT r.id FROM routers r JOIN accounts a ON a.id=r.account_id
             JOIN licences l ON l.account_id=a.id AND l.serial=r.serial
             WHERE r.id=? AND r.tunnel_ip=? AND r.public_key IS NOT NULL AND a.disabled=0
-            AND l.status='active' AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday('now')`).get(routerId,remote)) return err(res,403,'tunnel required')
+            AND l.status='active' AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday(l.starts_at) AND julianday(l.expires_at)+3>julianday('now')`).get(routerId,remote)) return err(res,403,'tunnel required')
           let size=0
           const chunks=[]
           for await(const chunk of req){size+=chunk.length;if(size>4096)return err(res,413,'large batch');chunks.push(chunk)}
@@ -533,7 +541,7 @@ export function createApp(db, cfg, wgAdapter) {
           if (newSerial === router.serial) return err(res, 400, 'the new serial is the same as the current one');
           const lic = db.prepare('SELECT * FROM licences WHERE serial = ? AND account_id = ?').get(router.serial, req.account.id);
           if (!lic || !slots.eligible(db,router)) return err(res, 403, 'no active licence for this router');
-          if (lic.status==="active" && new Date(lic.expires_at) < new Date()) return err(res, 403, 'licence expired');
+          if (lic.status==="active" && slots.deadline(lic)<=Date.now()) return err(res, 403, 'licence expired');
           if (db.prepare('SELECT id FROM licences WHERE serial = ?').get(newSerial) || db.prepare('SELECT id FROM routers WHERE serial = ?').get(newSerial)) {
             return err(res, 409, 'serial already in use');
           }
@@ -705,6 +713,10 @@ export function createApp(db, cfg, wgAdapter) {
   }
 
   const server = createServer(handle);
+  slots.expireSessions(db);
+  const sweep=setInterval(()=>{try{slots.expireSessions(db)}catch(e){console.error(e.message)}},30000);
+  sweep.unref();
+  server.once('close',()=>clearInterval(sweep));
   server.once('close',()=>{try{traffic.close()}catch(e){console.error('Failed to flush PPP usage',e.message)}});
   server.vpnAccess = vpnAccess; // index.js starts its sweep; tests call it directly
   return server;

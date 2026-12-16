@@ -74,86 +74,9 @@ describe('landing page', () => {
     assert.match(r, /قريباً/);
   });
 
-  test('login and dashboard pages and their scripts are served', async () => {
-    assert.equal((await call('GET', '/login')).status, 200);
-    assert.equal((await call('GET', '/dashboard')).status, 200);
-    assert.equal((await call('GET', '/web/login.js')).status, 200);
-    assert.equal((await call('GET', '/web/dashboard.js')).status, 200);
-    assert.equal((await call('GET', '/web/site.css')).status, 200);
-  });
-});
-
-describe('one login for both roles', () => {
-  test('a wrong password is refused', async () => {
-    const r = await call('POST', '/web/api/login', { email: 'me@example.com', password: 'wrong-password' });
-    assert.equal(r.status, 401);
-  });
-
-  test('a disabled client cannot sign in', async () => {
-    const r = await call('POST', '/web/api/login', { email: 'off@example.com', password: 'off-password-3' });
-    assert.equal(r.status, 401);
-  });
-
-  test('the client signs in and is told its role', async () => {
-    const r = await call('POST', '/web/api/login', { email: 'me@example.com', password: 'my-password-1' });
-    assert.equal(r.status, 200, r.text);
-    assert.equal(r.body.role, 'client');
-    assert.match(r.headers.get('set-cookie'), /web_sid=.*HttpOnly.*SameSite=Strict/);
-    globalThis.clientCookie = cookieOf(r);
-  });
-
-  test('the owner signs in with the authenticator code and is told its role', async () => {
-    const r = await call('POST', '/web/api/login', { email: 'owner@example.com', password: 'owner-password-123', code: totpAt(ownerSecret, Date.now()) });
-    assert.equal(r.status, 200, r.text);
-    assert.equal(r.body.role, 'owner');
-    assert.match(r.headers.get('set-cookie'), /owner_sid=.*Path=\/owner/);
-    globalThis.ownerCookie = cookieOf(r);
-    const me = await call('GET', '/owner/api/me', undefined, { Cookie: globalThis.ownerCookie });
-    assert.equal(me.status, 200);
-  });
-
-  test('the owner without the code is refused', async () => {
-    const r = await call('POST', '/web/api/login', { email: 'owner@example.com', password: 'owner-password-123' });
-    assert.equal(r.status, 401);
-  });
-});
-
-describe('client dashboard', () => {
-  test('refused without a session', async () => {
-    const r = await call('GET', '/web/api/dashboard');
-    assert.equal(r.status, 401);
-  });
-
-  test('shows only the client’s own network, licence, router and activity', async () => {
-    const r = await call('GET', '/web/api/dashboard', undefined, { Cookie: globalThis.clientCookie });
-    assert.equal(r.status, 200, r.text);
-    assert.equal(r.body.account.network_name, 'Test Net');
-    assert.equal(r.body.licences.length, 1);
-    assert.equal(r.body.licences[0].active, true);
-    assert.equal(r.body.routers.length, 1);
-    assert.equal(r.body.routers[0].online, false);
-    // The website dashboard shows the same CPU/memory health the app and owner panel see.
-    assert.equal(r.body.routers[0].cpu, 9);
-    assert.equal(r.body.routers[0].mem_free_kb, 400);
-    assert.equal(r.body.live, false, 'no live data while the router is offline');
-    assert.ok(!JSON.stringify(r.body).includes('Secret Net'), 'no other account data');
-    assert.ok(!JSON.stringify(r.body).includes('password'), 'no password fields');
-  });
-
-  test('the owner’s session cannot open the client dashboard', async () => {
-    const r = await call('GET', '/web/api/dashboard', undefined, { Cookie: globalThis.ownerCookie });
-    assert.equal(r.status, 401);
-  });
-
-  test('the client’s session cannot open the owner panel', async () => {
-    const r = await call('GET', '/owner/api/accounts', undefined, { Cookie: globalThis.clientCookie });
-    assert.equal(r.status, 401);
-  });
-
-  test('logout ends the client session', async () => {
-    const out = await call('POST', '/web/api/logout', {}, { Cookie: globalThis.clientCookie });
-    assert.equal(out.status, 200);
-    const r = await call('GET', '/web/api/dashboard', undefined, { Cookie: globalThis.clientCookie });
-    assert.equal(r.status, 401);
+  test('customer HTML, scripts and web sessions are gone',async()=>{
+    for(const path of ['/login','/signup','/dashboard','/web/login.js','/web/dashboard.js','/web/signup.js','/web/api/dashboard']) assert.equal((await call('GET',path)).status,404);
+    for(const path of ['/web/api/login','/web/api/logout']) assert.equal((await call('POST',path,{})).status,404);
+    assert.equal((await call('GET','/owner')).status,200);
   });
 });

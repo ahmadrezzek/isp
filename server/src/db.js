@@ -77,13 +77,7 @@ CREATE TABLE IF NOT EXISTS owner_sessions (
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS web_sessions (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  token_hash TEXT NOT NULL UNIQUE,
-  created_at TEXT NOT NULL,
-  expires_at TEXT NOT NULL
-);
+CREATE TABLE IF NOT EXISTS storefront(id INTEGER PRIMARY KEY CHECK(id=1), plans TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS metrics (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   router_id INTEGER NOT NULL REFERENCES routers(id) ON DELETE CASCADE,
@@ -219,5 +213,6 @@ export function openDb(path) {
       UPDATE licences SET serial=NULL WHERE account_id=OLD.account_id AND serial=OLD.serial;
     END;
     `);
+  if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_sessions'").get()) db.exec("DELETE FROM web_sessions");
   return db;
 }

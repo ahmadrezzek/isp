@@ -39,17 +39,20 @@ object LicenceCheck {
         }
     }
 
+    data class Window(val serial:String,val paid:Long,val end:Long,val offline:Long,val ip:String)
+    fun windows(list:JSONArray,pem:String):List<Window> = (0 until list.length()).mapNotNull { i ->
+        val payload=verify(list.optJSONObject(i)?.optString("token").orEmpty(),pem) ?: return@mapNotNull null
+        runCatching {
+            val paid=Instant.parse(payload.getString("licence_expires_at")).toEpochMilli()
+            val end=if(payload.has("access_until")) Instant.parse(payload.getString("access_until")).toEpochMilli() else paid
+            Window(payload.optString("serial").takeUnless{it=="null"}.orEmpty(),paid,minOf(paid+259200000L,end),
+                Instant.parse(payload.getString("offline_until")).toEpochMilli(),payload.optString("tunnel_ip"))
+        }.getOrNull()
+    }
+
     /** Number of licences in [list] (items with a "token" field) that are valid right now. */
     fun validCount(list: JSONArray, pem: String, now: Long = System.currentTimeMillis()): Int {
-        var n = 0
-        for (i in 0 until list.length()) {
-            val token = list.optJSONObject(i)?.optString("token").orEmpty()
-            val payload = verify(token, pem) ?: continue
-            val expires = runCatching { Instant.parse(payload.getString("licence_expires_at")).toEpochMilli() }.getOrNull() ?: continue
-            val offline = runCatching { Instant.parse(payload.getString("offline_until")).toEpochMilli() }.getOrNull() ?: continue
-            if (now < expires && now < offline) n++
-        }
-        return n
+        return windows(list,pem).count{now<it.end && now<it.offline}
     }
 
     /** The latest expiry (epoch ms) among the correctly signed licences in [list], or null when there is none. */

@@ -16,7 +16,7 @@ import { STRINGS } from '../src/site-strings.js';
 import { render, durationLabel, plansBlock, refundText, trialText, langFor, esc } from '../src/site.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'web-ui');
-const PUBLIC = ['/', '/pricing', '/about', '/contact', '/privacy', '/terms', '/refund'];
+const PUBLIC = ['/guide','/', '/pricing', '/about', '/contact', '/privacy', '/terms', '/refund'];
 const AUTH = ['/login', '/signup', '/dashboard'];
 const ARABIC = /[؀-ۿ]/;
 
@@ -45,7 +45,7 @@ before(async () => { base = await start(); });
 after(() => Promise.all(servers.map((s) => new Promise((resolve) => s.close(resolve)))));
 
 describe('every page, in both languages', () => {
-  for (const path of [...PUBLIC, ...AUTH]) {
+  for (const path of PUBLIC) {
     for (const lang of ['ar', 'en']) {
       test(`${path} in ${lang}`, async () => {
         const r = await get(base, `${path}?lang=${lang}`);
@@ -76,28 +76,9 @@ describe('every page, in both languages', () => {
     }
   });
 
-  test('sign-in, sign-up and dashboard are not indexed and have the language link', async () => {
-    for (const path of AUTH) {
-      const r = await get(base, path);
-      assert.match(r.text, /<meta name="robots" content="noindex, nofollow">/);
-      assert.match(r.text, new RegExp(`href="${path}\\?lang=en"`));
-    }
-  });
-
-  test('the dashboard still has what its script needs', async () => {
-    const html = (await get(base, '/dashboard?lang=en')).text;
-    for (const id of ['brand', 'logout', 'title', 'err', 'live', 'account', 'licences', 'routers', 'activity', 'appLink']) {
-      assert.match(html, new RegExp(`id="${id}"`), `#${id}`);
-    }
-    assert.match(html, /<script src="\/web\/dashboard\.js"><\/script>/);
-  });
-
-  test('the sign-up page keeps the WhatsApp number for its script and links the legal pages', async () => {
-    const html = (await get(base, '/signup?lang=en')).text;
-    assert.match(html, /data-wa="963933111222"/);
-    assert.match(html, /href="\/terms"/);
-    assert.match(html, /href="\/privacy"/);
-    assert.match(html, /<a href="\/login">here<\/a>/);
+  test('no customer web portal or navigation',async()=>{
+    for(const path of AUTH) assert.equal((await get(base,path)).status,404);
+    for(const path of PUBLIC) assert.doesNotMatch((await get(base,path)).text,/href="\/(login|signup|dashboard)/);
   });
 });
 
@@ -161,18 +142,6 @@ describe('texts', () => {
         assert.equal((s.match(/<article\b/g) ?? []).length, (s.match(/<\/article>/g) ?? []).length, `${name}.${lang} articles close`);
         assert.equal((s.match(/<ul\b/g) ?? []).length, (s.match(/<\/ul>/g) ?? []).length, `${name}.${lang} lists close`);
       }
-    }
-  });
-
-  test('the client scripts have the same messages in both languages', () => {
-    for (const file of ['login.js', 'signup.js', 'dashboard.js']) {
-      const src = readFileSync(join(root, file), 'utf8');
-      const ar = src.match(/\bar: \{([\s\S]*?)\n?\s*\},?\s*\n\s*en: \{/)?.[1] ?? src.match(/\bar: \{([\s\S]*?)\},\s*\n\s*en: \{/)?.[1];
-      const en = src.match(/\ben: \{([\s\S]*?)\},?\s*\n\s*\}\[/)?.[1];
-      assert.ok(ar && en, `${file} has an ar and an en table`);
-      const keys = (s) => [...s.matchAll(/(?:^|[\s,{])([A-Za-z]\w*):/g)].map((m) => m[1]).sort();
-      assert.deepEqual(keys(ar), keys(en), `${file}: same message keys`);
-      assert.doesNotMatch(en, ARABIC, `${file}: the English table has no Arabic`);
     }
   });
 
@@ -303,11 +272,9 @@ describe('what the pages promise matches what the system does', () => {
     assert.match(ar, /مشفّرة على الخادم/);
   });
 
-  test('unfinished features are still labelled as under development', async () => {
-    assert.match((await get(base, '/?lang=ar')).text, /قيد التطوير/);
-    assert.match((await get(base, '/?lang=en')).text, /under development/);
+  test('guide includes access and recovery',async()=>{
+    for(const lang of ['ar','en']) assert.match((await get(base,'/guide?lang='+lang)).text,/WireGuard/);
   });
-
   test('other methods and unknown pages are not served as pages', async () => {
     assert.equal((await fetch(`${base}/pricing`, { method: 'POST' })).status, 404);
     assert.equal((await get(base, '/nothing-here')).status, 404);

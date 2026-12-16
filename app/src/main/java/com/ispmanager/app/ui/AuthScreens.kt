@@ -1,6 +1,14 @@
 package com.ispmanager.app.ui
 
 import android.content.Intent
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
+import com.ispmanager.app.data.PhoneVpn
+import com.ispmanager.app.service.MonitorService
 import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
@@ -45,12 +53,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 
+internal val LocalLogout = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
 sealed interface GateState {
     data object Checking : GateState
     data object SignedOut : GateState
     data class Pending(val waText: String) : GateState
     data class Blocked(val message: String) : GateState
     data object SetupOnly : GateState
+    data object Expired : GateState
     data object Granted : GateState
 }
 
@@ -63,8 +73,58 @@ fun AccountGate(content: @Composable () -> Unit) {
     var state by remember { mutableStateOf<GateState>(GateState.Checking) }
     var round by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(round) {
-        state = withContext(Dispatchers.IO) { checkAccess(session) }
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    var warning by remember { mutableStateOf("") }
+    var exiting by remember { mutableStateOf(false) }
+    val logout:()->Unit={
+        if(!exiting) {
+            exiting=true
+            state=GateState.Checking
+            warning=""
+            MonitorService.stop(context)
+            (context as? androidx.fragment.app.FragmentActivity)?.viewModelStore?.clear()
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    val old=session.token
+                    session.clearSession()
+                    runCatching { if(PhoneVpn.isUp(context)) PhoneVpn.down(context) }
+                    if(old!=null) runCatching { ServerApi.logout(old) }
+                }
+                com.ispmanager.app.service.StatusWidget.refresh(context)
+                state=GateState.SignedOut
+                exiting=false
+            }
+        }
+    }
+    LaunchedEffect(round,exiting) {
+        if(exiting)return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if(round>0 && session.token==null && state!=GateState.Checking)return@repeatOnLifecycle
+            var shown=""
+            while(isActive) {
+                if(session.token==null) {
+                    if(state==GateState.Checking) state=GateState.SignedOut
+                    break
+                }
+                val result=withContext(Dispatchers.IO){checkAccess(session)}
+                ensureActive()
+                if(exiting)break
+                if(result==GateState.Expired || result==GateState.SignedOut){logout();break}
+                state=result
+                if(result!=GateState.Granted) break
+                val licences=session.windows()
+                val now=System.currentTimeMillis()
+                val grace=licences.filter { it.paid<=now && now<minOf(it.end,it.offline) }
+                val key=grace.joinToString { it.serial+it.end }
+                if(key.isNotEmpty() && key!=shown) {
+                    warning=grace.joinToString("\n"){it.serial+" · "+java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",java.util.Locale.US).format(java.util.Date(it.end))}
+                }
+                if(key.isEmpty())warning=""
+                shown=key
+                val next=licences.flatMap{listOf(it.paid,it.end,it.offline)}.filter{it>now}.minOrNull() ?: now+60000L
+                delay((next-now).coerceIn(250L,60000L))
+            }
+        }
     }
 
     when (val s = state) {
@@ -83,12 +143,7 @@ fun AccountGate(content: @Composable () -> Unit) {
         is GateState.Blocked -> BlockedScreen(
             message = s.message,
             onRetry = { state = GateState.Checking; round++ },
-            onSignOut = {
-                scope.launch {
-                    withContext(Dispatchers.IO) { signOut(session) }
-                    state = GateState.SignedOut
-                }
-            },
+            onSignOut = logout
         )
         GateState.SetupOnly -> {
             val vm:AppViewModel=androidx.lifecycle.viewmodel.compose.viewModel()
@@ -98,10 +153,7 @@ fun AccountGate(content: @Composable () -> Unit) {
                 Text(tr("Your licence starts when the router first connects."),modifier=Modifier.padding(12.dp))
                 androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth()) {
                     androidx.compose.material3.TextButton(onClick=retry) { Text("Try again") }
-                    androidx.compose.material3.TextButton(onClick={ scope.launch {
-                        withContext(Dispatchers.IO) { signOut(session) }
-                        state=GateState.SignedOut
-                    } }) { Text("Sign out") }
+                    TextButton(onClick=logout){Text(tr("Sign out"))}
                 }
                 Box(Modifier.weight(1f)) {
                     if(manual) AddRouterScreen(onDone=retry)
@@ -109,7 +161,16 @@ fun AccountGate(content: @Composable () -> Unit) {
                 }
             }
         }
-        GateState.Granted -> content()
+        GateState.Expired -> Unit
+        GateState.Granted -> {
+            androidx.compose.runtime.CompositionLocalProvider(LocalLogout provides logout) { content() }
+            if(warning.isNotEmpty()) androidx.compose.material3.AlertDialog(
+                onDismissRequest={warning=""},
+                title={Text(tr("Licence renewal required"))},
+                text={Text(tr("Your licence expired. Renew before the 72-hour grace period ends. Local deadline by router:")+"\n"+warning)},
+                confirmButton={TextButton(onClick={warning=""}) { Text(tr("Continue")) }}
+            )
+        }
     }
 }
 
@@ -119,12 +180,14 @@ private fun checkAccess(session: Session): GateState {
     return try {
         val pem = session.publicKeyPem ?: ServerApi.publicKey().also { session.publicKeyPem = it }
         val response = ServerApi.licenceResponse(token)
+        if(session.token!=token)return GateState.SignedOut
+        session.bind(response.optLong("account_id"))
         val list=response.getJSONArray("licences")
         session.licenceTokens = list.toString()
         if(list.length()==0 && response.optBoolean("setup_allowed")) GateState.SetupOnly else grant(list, pem)
     } catch (e: ServerException) {
         when (e.code) {
-            401 -> { session.clearSession(); GateState.SignedOut }
+            401 -> GateState.SignedOut
             0 -> offline(session)
             else -> GateState.Blocked(tr(e.message ?: "Could not reach the server"))
         }
@@ -138,16 +201,14 @@ private fun offline(session: Session): GateState {
     return try { grant(JSONArray(cached), pem) } catch (_: Exception) { message }
 }
 
-private fun grant(list: JSONArray, pem: String): GateState =
-    if (LicenceCheck.validCount(list, pem) > 0) GateState.Granted
-    else GateState.Blocked(tr("No active licence on your account. Contact the owner to activate or renew it."))
-
-private fun signOut(session: Session) {
-    val token = session.token
-    if (token != null) {
-        try { ServerApi.logout(token) } catch (_: Exception) { /* offline: local sign-out still applies */ }
+private fun grant(list: JSONArray, pem: String): GateState {
+    val now=System.currentTimeMillis()
+    val rows=LicenceCheck.windows(list,pem)
+    return when {
+        rows.any { now<it.end && now<it.offline } -> GateState.Granted
+        rows.isNotEmpty() && rows.all{ now>=it.end } -> GateState.Expired
+        else -> GateState.Blocked(tr("No active licence on your account. Contact the owner to activate or renew it."))
     }
-    session.clearSession()
 }
 
 private fun activationText(email: String, fullName: String = "", networkName: String = "", phone: String = ""): String =

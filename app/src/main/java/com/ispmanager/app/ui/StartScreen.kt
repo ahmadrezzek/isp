@@ -70,6 +70,14 @@ fun RouteMonitor(vm:AppViewModel) {
             } catch(e:CancellationException){throw e} catch(_:Exception){false}
         }
         suspend fun choose():String {
+            if(!withContext(Dispatchers.IO){session.permits(c.tunnelHost)}) {
+                val auth=session.token ?: return "Licence unavailable"
+                withContext(Dispatchers.IO){
+                    val grants=ServerApi.licenceResponse(auth).getJSONArray("licences")
+                    if(session.token==auth)session.licenceTokens=grants.toString()
+                }
+                if(!session.permits(c.tunnelHost)) return "Licence unavailable"
+            }
             if(!c.useHttps || pin.isBlank()) return "Verify HTTPS in router settings"
             if(mode!=2 && c.host!=c.tunnelHost && probe(c)) {
                 withContext(Dispatchers.IO){runCatching { if(PhoneVpn.isUp(ctx)) PhoneVpn.down(ctx) }}

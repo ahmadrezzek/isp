@@ -5,9 +5,26 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import java.util.UUID
+import org.json.JSONArray
 
 /** The signed-in account on this phone. Encrypted at rest. The subscriber data never lives here. */
-class Session(context: Context) {
+internal fun Context.accountFile(base:String)=base+getSharedPreferences("aram-scope",0).getString("suffix","").orEmpty()
+class Session(private val context: Context) {
+    fun bind(id:Long) {
+        if(id<=0)return
+        val scope=context.getSharedPreferences("aram-scope",0)
+        val first=scope.getLong("first",id)
+        scope.edit().putLong("first",first).putString("suffix",if(first==id) "" else "_account_$id").apply()
+    }
+    fun windows():List<LicenceCheck.Window> = runCatching {
+        LicenceCheck.windows(JSONArray(licenceTokens ?: "[]"),publicKeyPem.orEmpty())
+    }.getOrDefault(emptyList())
+    fun permits(ip:String?):Boolean {
+        if(token==null)return false
+        val now=System.currentTimeMillis()
+        return windows().any { now<it.end && now<it.offline && (ip.isNullOrBlank() || it.ip.isBlank() || it.ip==ip) }
+    }
+
     private val prefs: SharedPreferences = EncryptedSharedPreferences.create(
         context,
         "account_prefs",
@@ -52,11 +69,11 @@ class Session(context: Context) {
 
     /** The phone's WireGuard private key. Generated on this phone and never sent anywhere. */
     var vpnPrivateKey: String?
-        get() = prefs.getString("vpn_private", null)
-        set(v) { prefs.edit().putString("vpn_private", v).apply() }
+        get() = prefs.getString(context.accountFile("vpn_private"), null)
+        set(v) { prefs.edit().putString(context.accountFile("vpn_private"), v).apply() }
 
     /** Hub settings and tunnel address returned by the server, as JSON. */
     var vpnInfo: String?
-        get() = prefs.getString("vpn_info", null)
-        set(v) { prefs.edit().putString("vpn_info", v).apply() }
+        get() = prefs.getString(context.accountFile("vpn_info"), null)
+        set(v) { prefs.edit().putString(context.accountFile("vpn_info"), v).apply() }
 }

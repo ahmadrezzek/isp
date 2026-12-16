@@ -34,7 +34,7 @@ data class HotspotSkin(val id: Int, val name: String, val palette: SkinPalette, 
 
 /** Reads and writes the account's [HotspotTemplateData] as one JSON blob in SharedPreferences. */
 class HotspotTemplateStore(private val context: Context) {
-    private val prefs get() = context.getSharedPreferences("hotspot_template", Context.MODE_PRIVATE)
+    private val prefs get() = context.getSharedPreferences(context.accountFile("hotspot_template"), Context.MODE_PRIVATE)
 
     fun load(): HotspotTemplateData {
         val raw = prefs.getString("data", null) ?: return HotspotTemplateData()

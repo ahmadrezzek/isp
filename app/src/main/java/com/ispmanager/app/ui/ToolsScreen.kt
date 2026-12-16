@@ -208,6 +208,10 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (page == null) {
+                val signOut=LocalLogout.current
+                var confirmExit by remember { mutableStateOf(false) }
+                OutlinedButton(onClick={confirmExit=true},modifier=Modifier.fillMaxWidth()){Text("Sign out",color=Ui.Bad)}
+                if(confirmExit) ConfirmDialog(tr("Sign out"),tr("End this phone session and disconnect its VPN? Your routers and licences will be kept."),tr("Sign out"),true,signOut,{confirmExit=false})
                 SettingsHub(
                     onPage = { page = it },
                     summary = if (netNameSaved.isBlank()) tr("Set your network name and phone in Router and network.") else netNameSaved + if (netPhoneSaved.isBlank()) "" else "  ·  " + netPhoneSaved

@@ -39,12 +39,6 @@ before(async () => {
 after(() => new Promise((resolve) => server.close(resolve)));
 
 describe('self sign-up', () => {
-  test('the sign-up page is served with the owner WhatsApp number', async () => {
-    const r = await call('GET', '/signup');
-    assert.equal(r.status, 200);
-    assert.match(r.text, /data-wa="963933111222"/);
-  });
-
   test('sign-up creates a pending account', async () => {
     const r = await call('POST', '/auth/signup', SIGNUP);
     assert.equal(r.status, 201, r.text);
@@ -60,7 +54,7 @@ describe('self sign-up', () => {
 
   test('a pending account cannot sign in on the website either', async () => {
     const r = await call('POST', '/web/api/login', { email: SIGNUP.email, password: SIGNUP.password });
-    assert.equal(r.status, 403);
+    assert.equal(r.status, 404);
   });
 
   test('the same email cannot sign up twice', async () => {

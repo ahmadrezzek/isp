@@ -25,8 +25,8 @@ data class FieldPos(val key: String, val x: Float, val y: Float, val size: Float
 
 /** The card picture the owner picked from the phone, and where the values go on it. Stored on the phone only. */
 class CardTemplate(private val context: Context) {
-    private val file get() = File(context.filesDir, "card-template.jpg")
-    private val prefs get() = context.getSharedPreferences("card_template", Context.MODE_PRIVATE)
+    private val file get() = File(context.filesDir, context.accountFile("card-template")+".jpg")
+    private val prefs get() = context.getSharedPreferences(context.accountFile("card_template"), Context.MODE_PRIVATE)
 
     fun hasImage() = file.exists()
 

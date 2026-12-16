@@ -11,6 +11,7 @@ import com.ispmanager.app.data.AlertEvent
 import com.ispmanager.app.data.AppPrefs
 import com.ispmanager.app.data.CommentCodec
 import com.ispmanager.app.data.ConnectionStore
+import com.ispmanager.app.data.accountFile
 import com.ispmanager.app.data.Csv
 import com.ispmanager.app.data.DishWatch
 import com.ispmanager.app.data.EventLog
@@ -159,7 +160,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val connections = MutableStateFlow(store.loadAll())
     val activeId = MutableStateFlow(store.loadActiveId())
     private fun salesFor(id:String?): com.ispmanager.app.data.SalesStore {
-        val prefs=application.getSharedPreferences("sales_v1",0)
+        val prefs=application.getSharedPreferences(application.accountFile("sales_v1"),0)
         if(id!=null && !prefs.contains("originalRouter")) prefs.edit().putString("originalRouter",id).apply()
         val original=prefs.getString("originalRouter",null)
         return com.ispmanager.app.data.SalesStore(application,if(id==original) null else id)
@@ -1590,8 +1591,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ?: try { a.listPorts().firstOrNull { it.type == "ether" && it.running }?.name } catch (e: Exception) { null }
     }
 
-    fun capacity()=application.getSharedPreferences("line_mbps",0).getString(activeId.value.orEmpty(),"").orEmpty()
-    fun setCapacity(value:String) { application.getSharedPreferences("line_mbps",0).edit().putString(activeId.value.orEmpty(),value).apply() }
+    fun capacity()=application.getSharedPreferences(application.accountFile("line_mbps"),0).getString(activeId.value.orEmpty(),"").orEmpty()
+    fun setCapacity(value:String) { application.getSharedPreferences(application.accountFile("line_mbps"),0).edit().putString(activeId.value.orEmpty(),value).apply() }
     fun chosenWan(): String = appPrefs.wanPort
 
     fun setWanPort(name: String) {

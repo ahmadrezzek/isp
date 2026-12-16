@@ -6,7 +6,7 @@ import org.json.JSONObject
 
 /** Small local history of what the monitor saw (outages, recoveries, port problems). */
 class EventLog(context: Context) {
-    private val prefs = context.getSharedPreferences("event_log_v2", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(context.accountFile("event_log_v2"), Context.MODE_PRIVATE)
 
     @Synchronized
     fun all(): List<AlertEvent> {

@@ -83,6 +83,7 @@
       <button class="ghost" data-tab="accounts" aria-current="page">الحسابات</button>
       <button class="ghost" data-tab="routers">الراوترات</button>
       <button class="ghost" data-tab="releases">إصدارات التطبيق</button>
+      <button class="ghost" data-tab="prices">أسعار التراخيص</button>
       <button class="ghost" data-tab="audit">سجل التدقيق</button>
     </nav>
     <div id="msg" role="status"></div>
@@ -105,7 +106,13 @@
       <div id="diffBox"></div>
     </div>
 
-    <section id="tab-accounts">
+    <section id="tab-prices" class="hidden card">
+<h2>أسعار التراخيص</h2><p>السعر الإجمالي بالدولار لكل راوتر. الشهر 30 يوماً. النشر يغيّر الأسعار المعروضة فقط ولا يمدد التراخيص. اترك القائمة فارغة لعرض طلب التواصل.</p>
+<form id="pricesForm"><div id="priceRows"></div>
+<button type="button" class="ghost" id="addPrice">إضافة باقة</button>
+<button type="submit" id="publishPrices">نشر الأسعار</button>
+<a href="/pricing" target="_blank" rel="noopener">معاينة الأسعار</a></form></section>
+<section id="tab-accounts">
       <div class="card">
         <h2>حساب جديد</h2>
         <form id="newAccount" class="stack">

@@ -51,7 +51,7 @@ export function langSwitch(lang, path) {
 
 function nav(lang) {
   const link = (href, key) => `<a href="${href}">${esc(t(lang, key))}</a>`;
-  return `<nav class="nav" aria-label="${esc(t(lang, 'nav.label'))}">${link('/pricing', 'nav.pricing')}${link('/about', 'nav.about')}${link('/contact', 'nav.contact')}</nav>`;
+  return `<nav class="nav" aria-label="${esc(t(lang, 'nav.label'))}">${link('/guide','nav.guide')}${link('/pricing', 'nav.pricing')}${link('/about', 'nav.about')}${link('/contact', 'nav.contact')}</nav>`;
 }
 
 function footer(lang) {
@@ -59,34 +59,31 @@ function footer(lang) {
   return `<footer class="site muted"><nav aria-label="${esc(t(lang, 'foot.label'))}">${link('/privacy', 'foot.privacy')}${link('/terms', 'foot.terms')}${link('/refund', 'foot.refund')}</nav><span>© ARAM-TEK</span></footer>`;
 }
 
-/**
- * The full page. `body` is already-rendered HTML. `variant`:
- *   "site"  – public page: navigation, sign-up and sign-in buttons, legal footer
- *   "plain" – sign-in, sign-up: brand and language switch only
- */
-export function buildPage({ lang, path, title, description, body, variant = 'site', narrow = '', robots = false, script = '', actions = '' }) {
-  const buttons = variant === 'site'
-    ? `<a class="btn ghost" href="/signup">${esc(t(lang, 'nav.signup'))}</a><a class="btn ghost" href="/login">${esc(t(lang, 'nav.login'))}</a>`
-    : '';
+export function buildPage({lang,path,title,description,body}) {
   return `<!doctype html>
 <html lang="${lang}" dir="${DIR[lang]}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-${robots ? '<meta name="robots" content="noindex, nofollow">\n' : ''}<title>${esc(title)}</title>
+<meta property="og:title" content="${esc(title)}">
+<meta property="og:description" content="${esc(description)}">
+<meta property="og:type" content="website">
+<link rel="alternate" hreflang="ar" href="${esc(path)}?lang=ar">
+<link rel="alternate" hreflang="en" href="${esc(path)}?lang=en">
+<title>${esc(title)}</title>
 ${description ? `<meta name="description" content="${esc(description)}">\n` : ''}<link rel="stylesheet" href="/web/site.css">
 </head>
 <body>
-<main${narrow ? ` class="${esc(narrow)}"` : ''}>
+<main>
   <header class="top">
     <a class="brand" id="brand" href="/">ARAM-TEK</a>
-    ${variant === 'site' ? nav(lang) : ''}
-    <div class="tools">${langSwitch(lang, path)}${buttons}${actions}</div>
+    ${nav(lang)}
+    <div class="tools">${langSwitch(lang, path)}</div>
   </header>
 ${body}
-${variant === 'site' ? footer(lang) : ''}
+${footer(lang)}
 </main>
-${script ? `<script src="${esc(script)}"></script>\n` : ''}</body>
+</body>
 </html>
 `;
 }

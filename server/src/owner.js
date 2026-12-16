@@ -1,3 +1,5 @@
+import {parsePlans} from './config.js';
+import {publicPlans} from './web.js';
 import * as slots from './slots.js';
 /**
  * Owner panel: a separate login for the app owner (not clients), protected by password + TOTP,
@@ -23,6 +25,7 @@ const HEADERS_HTML = {
   'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
+  'X-Robots-Tag': 'noindex, nofollow',
   'Referrer-Policy': 'no-referrer',
   'Cache-Control': 'no-store',
 };
@@ -111,7 +114,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
   async function purgeAccount(accountId,actor) {
       db.prepare('UPDATE accounts SET disabled = 1 WHERE id = ?').run(accountId);
       db.prepare('DELETE FROM devices WHERE account_id = ?').run(accountId);
-      db.prepare('DELETE FROM web_sessions WHERE account_id = ?').run(accountId);
+
 
       let failures = 0;
       if (vpnAccess) failures += (await vpnAccess.purge(accountId)).failures;
@@ -165,6 +168,19 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
     if (!s) return fail(res, 401, 'sign in required'), true;
     const actor = `owner:${s.email}`;
 
+    if(parts[2]==='prices' && parts.length===3) {
+      if(method==='GET') return send(res,200,{plans:publicPlans(db,cfg)}),true;
+      if(method==='POST') {
+        if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||'')) return fail(res,415,'JSON required'),true;
+        const {plans}=await readJson(req);
+        const clean=parsePlans(JSON.stringify(plans));
+        if(!Array.isArray(plans)||plans.length!==clean.length||clean.some(p=>Math.abs(p.usd*100-Math.round(p.usd*100))>1e-7 || p.usd<0.01))
+          return fail(res,400,'تحقق من السعر والمدة وعدم تكرار المدة'),true;
+        db.prepare('INSERT OR REPLACE INTO storefront(id,plans) VALUES(1,?)').run(JSON.stringify(clean));
+        audit(null,actor,'prices.update',JSON.stringify(clean));
+        return send(res,200,{plans:clean}),true;
+      }
+    }
     if (removal && method==='POST' && parts[2]==='routers' && parts.length===5 && parts[4]==='removal') {
       const id=Number(parts[3]);
       const b=await readJson(req);
@@ -198,7 +214,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const now = Date.now();
       send(res, 200, rows.map((a) => ({
         ...a,
-        licences: (byAcc.get(a.id) ?? []).map((l) => ({ ...l, active: l.status === 'active' && Date.parse(l.expires_at) > now })),
+        licences: (byAcc.get(a.id) ?? []).map((l) => ({ ...l, grace:slots.deadline(l)>now && Date.parse(l.expires_at)<=now, active: l.status === 'active' && Date.parse(l.expires_at) > now })),
       })));
       return true;
     }
@@ -233,7 +249,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       if (!account) return fail(res, 404, 'account not found'), true;
       const now = Date.now();
       const licences = db.prepare('SELECT id, serial, plan, status, pending_days, starts_at, expires_at FROM licences WHERE account_id = ? ORDER BY id').all(accountId)
-        .map((l) => ({ ...l, active: l.status === 'active' && Date.parse(l.expires_at) > now }));
+        .map((l) => ({ ...l, grace:slots.deadline(l)>now && Date.parse(l.expires_at)<=now, active: l.status === 'active' && Date.parse(l.expires_at) > now }));
       const routers = db.prepare(`
         SELECT r.id, r.name, r.serial, r.tunnel_ip, r.enrolled_at, r.last_seen, r.latency_ms, r.backup_checked_at,
                (SELECT cpu FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS cpu,
@@ -448,7 +464,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
 
     return fail(res, 404, 'not found'), true;
   }
-  handleOwner.loginWithBody = loginWithBody;
+
   handleOwner.finishRemoval=async id=>{
     try {
       const g=removal.claim(id);

@@ -11,7 +11,7 @@ export function desired(db) {
     WITH eligible AS (
       SELECT a.id AS owner, l.serial FROM accounts a JOIN licences l ON a.id=l.account_id
       WHERE a.disabled=0 AND a.activated_at IS NOT NULL AND l.status='active'
-        AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday('now')
+        AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday(l.starts_at) AND julianday(l.expires_at)+3>julianday('now')
     ), peers AS (
       SELECT account_id owner, 'router' role, tunnel_ip ip, public_key pub FROM routers r
       WHERE EXISTS (SELECT 1 FROM eligible e WHERE e.owner=r.account_id AND e.serial=r.serial)

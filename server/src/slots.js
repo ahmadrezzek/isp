@@ -1,5 +1,6 @@
 // Zero-day legacy trial = expired. Blank timestamps are only for unstarted grants.
 export function issue(db,owner,days,plan='trial') {
+  if(expiredAccount(db,owner)) db.prepare('DELETE FROM devices WHERE account_id=?').run(owner);
   const now=new Date().toISOString();
   const id=Number(db.prepare('INSERT INTO licences(account_id,plan,status,starts_at,expires_at,created_at,pending_days) VALUES(?,?,?,?,?,?,?)')
     .run(owner,plan,days?'pending':'active',days?'':now,days?'':now,now,days).lastInsertRowid);
@@ -7,6 +8,7 @@ export function issue(db,owner,days,plan='trial') {
 }
 export function extend(db,id,days) {
   const l=db.prepare('SELECT * FROM licences WHERE id=?').get(id);
+  if(expiredAccount(db,l.account_id)) db.prepare('DELETE FROM devices WHERE account_id=?').run(l.account_id);
   if(l.status==='pending') {
     db.prepare('UPDATE licences SET pending_days=pending_days+? WHERE id=?').run(days,id);
     return {id,serial:l.serial,pending_days:l.pending_days+days,expires_at:null};
@@ -17,7 +19,7 @@ export function extend(db,id,days) {
 }
 export function available(db,owner) {
   return db.prepare(`SELECT * FROM licences WHERE account_id=? AND serial IS NULL AND
-    ((status='active' AND starts_at<=? AND expires_at>?) OR (status='pending' AND pending_days>0))
+    ((status='active' AND starts_at<=? AND starts_at<expires_at AND julianday(expires_at)+3>julianday(?)) OR (status='pending' AND pending_days>0))
     ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END,expires_at,id LIMIT 1`)
     .get(owner,new Date().toISOString(),new Date().toISOString());
 }
@@ -25,11 +27,28 @@ export function eligible(db,r) {
   return db.prepare(`SELECT l.* FROM licences l JOIN accounts a ON a.id=l.account_id
     WHERE l.account_id=? AND l.serial=? AND a.disabled=0 AND a.activated_at IS NOT NULL AND
     ((l.status='pending' AND l.pending_days>0) OR
-    (l.status='active' AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday('now')))`).get(r.account_id,r.serial);
+    (l.status='active' AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday(l.starts_at) AND julianday(l.expires_at)+3>julianday('now')))`).get(r.account_id,r.serial);
 }
 export function activate(db,r,now) {
   const l=eligible(db,r);
   if(!l) throw Error('licence no longer available');
   if(l.status==='pending') db.prepare("UPDATE licences SET status='active',starts_at=?,expires_at=?,pending_days=0 WHERE id=? AND status='pending'")
     .run(now,new Date(Date.parse(now)+l.pending_days*86400000).toISOString(),l.id);
+}
+
+export const GRACE_MS=72*3600000;
+export function deadline(lic) {
+  const end=Date.parse(lic.expires_at);
+  return lic.status==='active' && Date.parse(lic.starts_at)<end ? end+GRACE_MS : 0;
+}
+// Derived suspension preserves manual owner blocks. A renewal automatically lifts only the expired state.
+export function expiredAccount(db,id,now=Date.now()){
+  const rows=db.prepare('SELECT status,starts_at,expires_at,pending_days FROM licences WHERE account_id=?').all(id);
+  return rows.some(l=>deadline(l)>0) && !rows.some(l=>deadline(l)>now || (l.status==='pending' && l.pending_days>0));
+}
+export function expireSessions(db) {
+  db.prepare(`DELETE FROM devices WHERE account_id IN (
+    SELECT account_id FROM licences GROUP BY account_id
+    HAVING MAX(CASE WHEN status='active' AND julianday(expires_at)>julianday(starts_at) THEN julianday(expires_at)+3 END)<=julianday('now')
+       AND MAX(CASE WHEN status='pending' AND pending_days>0 THEN 1 ELSE 0 END)=0)`).run();
 }
