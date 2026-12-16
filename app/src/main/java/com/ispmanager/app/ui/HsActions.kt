@@ -81,7 +81,7 @@ internal fun HsActions(vm:AppViewModel,api:RouterApi,selected:List<HsEntry>,sess
                             if(c!=null) faces+=CardFace(vm.networkName.value,c.name,c.password,c.validity,c.price,c.profile,vm.networkPhone.value)
                             count++
                         }
-                        if(faces.isNotEmpty()) shareCardsPdf(context,faces,CardTemplate(context).spec())
+                        if(faces.isNotEmpty()) shareCardsPdf(context,faces,CardTemplate(context).spec(vm.activeId.value.toString()))
                         done()
                     } catch(e:kotlinx.coroutines.CancellationException){throw e}
                     catch(e:Exception){error="$count / "+selected.size+" · "+(e.message?:tr("Request failed"))}

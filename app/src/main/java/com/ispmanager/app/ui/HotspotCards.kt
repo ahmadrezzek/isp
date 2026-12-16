@@ -163,7 +163,13 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
     var valid by remember { mutableStateOf("1") }
     var unit by remember { mutableStateOf("d") }
     var price by remember { mutableStateOf("") }
-    val designTick = remember { System.nanoTime() }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val router = vm.activeId.value.toString()
+    val store = remember(ctx) { com.ispmanager.app.data.CardTemplate(ctx) }
+    val base = remember(router) { store.spec(router) }
+    val fiber = base.design == 20
+    var net by remember(router) { mutableStateOf(base.fiberName ?: vm.networkName.value) }
+    var tel by remember(router) { mutableStateOf(base.fiberPhone ?: vm.networkPhone.value) }
     var limitH by remember { mutableStateOf("") }
     var limitMb by remember { mutableStateOf("") }
 
@@ -184,12 +190,15 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionCard("Card design") {
             val sample = com.ispmanager.app.data.CardFace(vm.networkName.value.ifBlank { "Wi-Fi" }, "482915", "482915", validityCode(valid, unit), price.trim(), "", vm.networkPhone.value)
-            val ctx = androidx.compose.ui.platform.LocalContext.current
-            val spec = remember(designTick) { com.ispmanager.app.data.CardTemplate(ctx).spec() }
+            val spec = base.copy(fiberName=net.trim(),fiberPhone=tel.trim())
             val thumb = remember(sample, spec) { com.ispmanager.app.data.CardSheet.previewCard(sample, spec, 600) }
             androidx.compose.foundation.Image(bitmap = thumb.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxWidth(0.7f).aspectRatio(thumb.width.toFloat() / thumb.height))
             Text("Choose the picture and the look of the card first. The cards are printed with it.", color = Ui.Muted, fontSize = 12.sp)
             OutlinedButton(onClick = onDesign, modifier = Modifier.fillMaxWidth()) { Text("Change the design") }
+        }
+        if (fiber) SectionCard("Card contact details") {
+            OutlinedTextField(net,{ net=it.take(48) },label={ Text("Network name") },singleLine=true,modifier=Modifier.fillMaxWidth())
+            OutlinedTextField(tel,{ tel=normalizeDigits(it).take(24) },label={ Text("Phone number") },singleLine=true,modifier=Modifier.fillMaxWidth())
         }
         SectionCard("Package") {
             OutlinedButton(onClick = { pickProfile = true }, enabled = profiles.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
@@ -247,6 +256,10 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
                     }
                     return@Button
                 }
+                if (fiber && (net.isBlank() || tel.isBlank() || (base.showPrice && price.isBlank()))) {
+                    vm.message.value=tr("Enter network name, phone and price.")
+                    return@Button
+                }
                 val error = vm.draftCards(
                     CardSpec(
                         profile = profileName, count = countN ?: 1, prefix = prefix, nameLen = nameN ?: 6, nameMode = nameMode,
@@ -254,7 +267,10 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
                         limitHours = limitH.toIntOrNull(), limitMb = limitMb.toIntOrNull()
                     )
                 )
-                if (error != null) vm.message.value = error else onDone()
+                if (error != null) vm.message.value = error else {
+                    if (fiber) store.saveContact(router,net.trim(),tel.trim())
+                    onDone()
+                }
             },
             enabled = !loading, modifier = Modifier.fillMaxWidth()
         ) { Text("Preview the A4 sheet") }
@@ -296,7 +312,7 @@ private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, initialNames: 
     val network by vm.networkName.collectAsStateWithLifecycle()
     val phone by vm.networkPhone.collectAsStateWithLifecycle()
     val store = remember { com.ispmanager.app.data.CardTemplate(context) }
-    val saved = remember { store.spec() }
+    val saved = remember { store.spec(vm.activeId.value.toString()) }
     val batches = cards.map { it.batch }.distinct().sortedDescending()
     var batch by remember { mutableStateOf<String?>(batches.firstOrNull()) }
     var onlyNew by remember { mutableStateOf(true) }
@@ -393,7 +409,7 @@ private fun CardDraftPreview(vm: AppViewModel, onBack: () -> Unit, onSent: (List
     val network by vm.networkName.collectAsStateWithLifecycle()
     val phone by vm.networkPhone.collectAsStateWithLifecycle()
     val store = remember { com.ispmanager.app.data.CardTemplate(context) }
-    val saved = remember { store.spec() }
+    val saved = remember { store.spec(vm.activeId.value.toString()) }
     fun mm(v: Float) = v.toString().removeSuffix(".0")
     var width by remember { mutableStateOf(mm(saved.widthMm)) }
     var height by remember { mutableStateOf(mm(saved.heightMm)) }

@@ -47,7 +47,21 @@ class CardTemplate(private val context: Context) {
     fun remove() { file.delete() }
 
     /** The design the owner chose, kept on the phone so it is set once, before the cards are made. */
-    fun spec(): SheetSpec = SheetSpec(
+    companion object {
+        @Volatile private var artwork: Bitmap? = null
+    }
+    private fun fiber(): Bitmap = artwork ?: synchronized(CardTemplate::class.java) {
+        artwork ?: context.assets.open("hotspot_fiber.png").use {
+            requireNotNull(BitmapFactory.decodeStream(it))
+        }.also { artwork = it }
+    }
+    fun saveContact(router:String, name:String, phone:String) {
+        prefs.edit().putString("net:$router", name).putString("tel:$router", phone).apply()
+    }
+    fun spec(router:String = "", gallery:Boolean = false): SheetSpec = SheetSpec(
+        fiberArt = if (gallery || prefs.getInt("design",10)==20) fiber() else null,
+        fiberName = prefs.getString("net:$router",null),
+        fiberPhone = prefs.getString("tel:$router",null),
         marginMm = prefs.getFloat("margin",5f), gapMm = prefs.getFloat("gap",2f), centered = prefs.getBoolean("centered",true),
         widthMm = prefs.getFloat("w", 85f), heightMm = prefs.getFloat("h", 50f), design = prefs.getInt("design", 10),
         showPrice = prefs.getBoolean("price", true), showValidity = prefs.getBoolean("valid", true), showProfile = prefs.getBoolean("profile", false),

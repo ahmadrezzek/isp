@@ -10,9 +10,9 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 
-/** Ten ready-made card designs. Each has its own layout, not only its own colours. */
+/** Eleven ready-made card designs. Each has its own layout, not only its own colours. */
 object CardDesigns {
-    val NAMES = listOf("Black and gold", "Emerald stripe", "Ticket", "Wi-Fi waves", "Diagonal split", "Minimal white", "Neon", "Wave", "Dots plate", "Boarding pass")
+    val NAMES = listOf("Black and gold", "Emerald stripe", "Ticket", "Wi-Fi waves", "Diagonal split", "Minimal white", "Neon", "Wave", "Dots plate", "Boarding pass", "Fiber Hotspot")
 
     fun draw(i: Int, c: Canvas, f: CardFace, r: RectF, s: SheetSpec) {
         c.save()

@@ -19,7 +19,7 @@ data class SheetSpec(
     val gapMm: Float = 2f,
     /** True: the block of cards is centred on the page. False: it starts at the margin. */
     val centered: Boolean = true,
-    /** 0 = plain frame, 1 = coloured header, 2 = compact, 3 = own picture, 10..19 = ready-made luxury designs. */
+    /** 0 = plain frame, 1 = coloured header, 2 = compact, 3 = own picture, 10..19 = luxury designs, 20 = Fiber Hotspot. */
     val design: Int = 10,
     val showPrice: Boolean = true,
     val showValidity: Boolean = true,
@@ -27,7 +27,10 @@ data class SheetSpec(
     val accent: Int = Color.rgb(11, 94, 215),
     /** The picture used when design is 3, and where the values go on it. */
     val template: Bitmap? = null,
-    val fields: List<FieldPos> = FieldPos.defaults()
+    val fields: List<FieldPos> = FieldPos.defaults(),
+    val fiberArt: Bitmap? = null,
+    val fiberName: String? = null,
+    val fiberPhone: String? = null
 )
 
 /** What goes on one card. */
@@ -45,10 +48,10 @@ object CardSheet {
     fun pages(count: Int, s: SheetSpec): Int = if (perPage(s) == 0) 0 else (count + perPage(s) - 1) / perPage(s)
 
     /** Validity text such as "1d" or "12h", in the language chosen in the app. */
-    fun validityText(v: String): String {
+    fun validityText(v: String, arabic:Boolean = I18n.current == Lang.AR): String {
         val n = v.dropLast(1).toIntOrNull() ?: return v
         val day = v.endsWith("d")
-        if (I18n.current == Lang.AR) {
+        if (arabic) {
             return if (day) when { n == 1 -> "يوم"; n == 2 -> "يومان"; n in 3..10 -> "$n أيام"; else -> "$n يوماً" }
             else when { n == 1 -> "ساعة"; n == 2 -> "ساعتان"; n in 3..10 -> "$n ساعات"; else -> "$n ساعة" }
         }
@@ -106,6 +109,33 @@ object CardSheet {
             if (parts.isNotEmpty()) { fit(soft, parts.joinToString("   ·   "), inner, h * 0.085f); c.drawText(parts.joinToString("   ·   "), cx, baseline, soft) }
         }
 
+        if (s.design == 20 && s.fiberArt != null) {
+            c.save()
+            c.clipRect(r)
+            c.drawBitmap(s.fiberArt, null, r, Paint(Paint.FILTER_BITMAP_FLAG))
+            val navy = Color.rgb(8,32,63)
+            fun put(value:String, x:Int, y:Int, width:Int, size:Int, code:Boolean=false) {
+                if (value.isBlank()) return
+                val p = if (code) mono else ink
+                p.typeface = if (code) Typeface.create(Typeface.MONOSPACE,Typeface.BOLD) else Typeface.DEFAULT_BOLD
+                p.color = navy
+                p.textSize = size*h/1024f
+                val available = width*w/1536f
+                val measured = p.measureText(value)
+                if (measured > available) p.textSize = p.textSize * available / measured
+                c.drawText(value, r.left+x*w/1536f, r.top+y*h/1024f-(p.ascent()+p.descent())/2f, p)
+            }
+            val title = s.fiberName ?: f.network
+            put(title,595,110,594,110)
+            put(title,760,938,318,50)
+            put(s.fiberPhone ?: f.phone,365,938,345,48,true)
+            put(f.user,666,369,484,64,true)
+            put(f.password,666,497,484,64,true)
+            if (s.showValidity) put(validityText(f.validity,true),666,625,484,52)
+            if (s.showPrice) put(f.price,666,753,484,52)
+            c.restore()
+            return
+        }
         if (s.design in 10..19) { CardDesigns.draw(s.design - 10, c, f, r, s); c.drawRect(r, line); return }
         if (s.design == 3 && s.template != null) {
             c.drawBitmap(s.template, null, r, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))

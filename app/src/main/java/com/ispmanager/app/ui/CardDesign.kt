@@ -65,7 +65,7 @@ fun CardDesignScreen(vm: AppViewModel, onDone: () -> Unit, doneLabel: String = "
     val network by vm.networkName.collectAsStateWithLifecycle()
     val phone by vm.networkPhone.collectAsStateWithLifecycle()
     val store = remember { CardTemplate(context) }
-    var spec by remember { mutableStateOf(store.spec()) }
+    var spec by remember { mutableStateOf(store.spec(vm.activeId.value.toString(), gallery=true)) }
     var w by remember { mutableStateOf(CommentCodec.fmtFee(spec.widthMm.toDouble())) }
     var h by remember { mutableStateOf(CommentCodec.fmtFee(spec.heightMm.toDouble())) }
     var selected by remember { mutableStateOf("user") }
@@ -106,9 +106,16 @@ fun CardDesignScreen(vm: AppViewModel, onDone: () -> Unit, doneLabel: String = "
 
         SectionCard("Ready-made designs") {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                com.ispmanager.app.data.CardDesigns.NAMES.forEachIndexed { i, name ->
+                val designs = com.ispmanager.app.data.CardDesigns.NAMES
+                (listOf(designs.lastIndex) + (0 until designs.lastIndex)).forEach { i ->
+                    val name = designs[i]
                     val thumb = remember(network, phone, i, spec.widthMm, spec.heightMm) { CardSheet.previewCard(sample, spec.copy(design = 10 + i), 360) }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(150.dp).clickable { change(spec.copy(design = 10 + i)) }) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(150.dp).clickable {
+                        if (i == 10) {
+                            w = "84"; h = "56"
+                            change(spec.copy(design=20,widthMm=84f,heightMm=56f,showPrice=true,showValidity=true))
+                        } else change(spec.copy(design = 10 + i))
+                    }) {
                         Image(
                             bitmap = thumb.asImageBitmap(), contentDescription = null,
                             modifier = Modifier.fillMaxWidth().aspectRatio(thumb.width.toFloat() / thumb.height)
