@@ -65,7 +65,7 @@ export function createOwner(db, cfg, email, password) {
   return { secret, uri: otpauthUri(secret, e) };
 }
 
-export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions } = {}) {
+export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal } = {}) {
   const limiter = new Limiter(cfg.loginPerMinute, 60_000);
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
 
@@ -107,6 +107,37 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
   }
 
   /** Returns true when the request was handled. */
+  async function purgeAccount(accountId,actor) {
+      db.prepare('UPDATE accounts SET disabled = 1 WHERE id = ?').run(accountId);
+      db.prepare('DELETE FROM devices WHERE account_id = ?').run(accountId);
+      db.prepare('DELETE FROM web_sessions WHERE account_id = ?').run(accountId);
+
+      let failures = 0;
+      if (vpnAccess) failures += (await vpnAccess.purge(accountId)).failures;
+      const routers = db.prepare('SELECT id, public_key FROM routers WHERE account_id = ?').all(accountId);
+      for (const r of routers) {
+        if (!r.public_key) continue;
+        try { await wgAdapter.removePeer({ publicKey: r.public_key }); } catch { failures++; }
+      }
+      if (failures) {
+        audit(accountId, actor, 'account.delete_blocked', 'the hub could not be reached; nothing was deleted');
+        return null;
+      }
+
+      if (routerBackups) for (const r of routers) await routerBackups.removeAll(r.id);
+      db.exec('BEGIN');
+      try {
+        db.prepare('DELETE FROM audit WHERE account_id = ?').run(accountId);
+        db.prepare('DELETE FROM accounts WHERE id = ?').run(accountId);
+        audit(null, actor, 'account.delete', `account #${accountId} deleted with ${routers.length} router(s)`);
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+      return routers;
+  }
+
   async function handleOwner(req, res, parts, method) {
     if (parts[0] !== 'owner') return false;
 
@@ -133,6 +164,14 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
     if (!s) return fail(res, 401, 'sign in required'), true;
     const actor = `owner:${s.email}`;
 
+    if (removal && method==='POST' && parts[2]==='routers' && parts.length===5 && parts[4]==='removal') {
+      const id=Number(parts[3]);
+      const b=await readJson(req);
+      if(!removal.queue(id,actor,b)) return fail(res,409,'تحقق من التفويض والرقم التسلسلي وحالة الطلب'),true;
+      audit(b.owner,actor,b.cancel?'removal.cancel':'removal.queue',id+' '+b.scope);
+      send(res,200,removal.status(id));
+      return true;
+    }
     if (method === 'POST' && parts[2] === 'logout') {
       db.prepare('DELETE FROM owner_sessions WHERE token_hash = ?').run(sha256(cookieValue(req, COOKIE)));
       audit(null, actor, 'owner.logout', null);
@@ -251,33 +290,8 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const body = await readJson(req);
       if (normalizeEmail(body.confirm_email) !== account.email) return fail(res, 400, 'confirm_email must be the account email'), true;
 
-      db.prepare('UPDATE accounts SET disabled = 1 WHERE id = ?').run(accountId);
-      db.prepare('DELETE FROM devices WHERE account_id = ?').run(accountId);
-      db.prepare('DELETE FROM web_sessions WHERE account_id = ?').run(accountId);
-
-      let failures = 0;
-      if (vpnAccess) failures += (await vpnAccess.purge(accountId)).failures;
-      const routers = db.prepare('SELECT id, public_key FROM routers WHERE account_id = ?').all(accountId);
-      for (const r of routers) {
-        if (!r.public_key) continue;
-        try { await wgAdapter.removePeer({ publicKey: r.public_key }); } catch { failures++; }
-      }
-      if (failures) {
-        audit(accountId, actor, 'account.delete_blocked', 'the hub could not be reached; nothing was deleted');
-        return fail(res, 502, 'the hub could not be reached, so nothing was deleted. The account is disabled; try again in a minute'), true;
-      }
-
-      if (routerBackups) for (const r of routers) await routerBackups.removeAll(r.id);
-      db.exec('BEGIN');
-      try {
-        db.prepare('DELETE FROM audit WHERE account_id = ?').run(accountId);
-        db.prepare('DELETE FROM accounts WHERE id = ?').run(accountId);
-        audit(null, actor, 'account.delete', `account #${accountId} deleted with ${routers.length} router(s)`);
-        db.exec('COMMIT');
-      } catch (e) {
-        db.exec('ROLLBACK');
-        throw e;
-      }
+      const routers=await purgeAccount(accountId,actor);
+      if(!routers) return fail(res,502,'the hub could not be reached. The account is disabled; try again in a minute'), true;
       send(res, 200, {
         deleted: accountId,
         routers: routers.length,
@@ -397,7 +411,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const limit = cfg.onlineSeconds * 1000;
       const now = Date.now();
       send(res, 200, rows.map((r) => ({
-        ...r,
+        ...r, removal:removal?.status(r.id),
         online: !!r.last_seen && now - Date.parse(r.last_seen) < limit,
       })));
       return true;
@@ -439,6 +453,25 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
     return fail(res, 404, 'not found'), true;
   }
   handleOwner.loginWithBody = loginWithBody;
+  handleOwner.finishRemoval=async id=>{
+    try {
+      const g=removal.claim(id);
+      if(!g) return;
+      if(g.scope==='account') {
+        if(!await purgeAccount(g.owner,g.actor)) removal.review(id);
+        return;
+      }
+      await wgAdapter.removePeer({publicKey:g.pub});
+      if(!db.prepare('SELECT id FROM routers WHERE id=? AND account_id=? AND serial=? AND public_key=? AND router_token_hash=?').get(id,g.owner,g.serial,g.pub,g.token_hash)) {
+        removal.review(id); return;
+      }
+      if(routerBackups) await routerBackups.removeAll(id);
+      const del=db.prepare('DELETE FROM routers WHERE id=? AND account_id=? AND serial=? AND public_key=? AND router_token_hash=?').run(id,g.owner,g.serial,g.pub,g.token_hash);
+      if(!del.changes) { removal.review(id); return; }
+      audit(g.owner,g.actor,'removal.complete',String(id));
+      vpnAccess?.syncSoon(g.owner);
+    } catch { removal.review(id); }
+  };
   return handleOwner;
 }
 

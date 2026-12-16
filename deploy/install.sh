@@ -71,7 +71,7 @@ install -d -m755 /usr/local/lib/aram-wg
 install -m644 hub.py /usr/local/lib/aram-wg/
 install -m755 stop.sh /usr/local/lib/aram-wg/
 install -m644 aram-wg.service /etc/systemd/system/
-for file in app.js traffic.js db.js config.js index.js owner.js owner-ui/app.js routeros-script.js ubuntu.js vpn.js wg.js; do
+for file in app.js removal.js traffic.js db.js config.js index.js owner.js owner-ui/app.js routeros-script.js ubuntu.js vpn.js wg.js; do
  install -m644 "../server/src/$file" "$app/src/$file"
 done
 sed -i -E '/^(WG_ADAPTER|WG_FIREWALL|WG_INTERFACE|WG_SERVER_PUBLIC_KEY|WG_SERVER_ADDRESS|WG_PORT|TUNNEL_BASE|VPN_BASE)=/d' "$envfile"

@@ -30,6 +30,7 @@ internal object RouterLifecycle {
         val temporary=TempOpen.prefixes.any { c.startsWith(it) } && c.contains(" until=") && proto=="tcp" && o.v("src-address").startsWith("10.99.200.")
         return when(path) {
             "/system/scheduler" -> when(n) {
+                RemoteRemoval.JOB -> c==RemoteRemoval.TAG && e.contains("/heartbeat/removal")
                 in jobs -> (c.isBlank() || c==RouterTags.scheduler(n)) && e.contains("/routers/") && e.contains(jobs.getValue(n))
                 TempOpen.SWEEP, HotspotScripts.MONITOR -> e==n && (c.isBlank() || c==RouterTags.scheduler(n))
                 "aramtek-dns-clients" -> c=="ARAM-TEK - DNS Subscribers" && e.contains("ARAMTEK-DNS-CLIENTS")

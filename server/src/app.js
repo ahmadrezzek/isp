@@ -42,6 +42,7 @@ import { createVpnAccess } from './vpn.js';
 import { createReleases } from './releases.js';
 import { createRouterBackups } from './router-backups.js';
 import { createClientActions, ActionError } from './client-actions.js';
+import { removals } from './removal.js';
 import { buildEnrollScript, schedulerSpecs } from './routeros-script.js';
 
 // ---- tiny helpers -------------------------------------------------------------------
@@ -135,7 +136,8 @@ export function createApp(db, cfg, wgAdapter) {
   const clientActions = createClientActions(db, cfg);
   const routerBackups = createRouterBackups(db, cfg, { clientActions });
   const vpnAccess = createVpnAccess(db, cfg, wgAdapter);
-  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions });
+  const removal = removals(db);
+  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal });
   const webRoutes = createWebRoutes(db, cfg, ownerRoutes, releases);
 
   // Constant-time check of the owner's admin key.
@@ -469,6 +471,24 @@ export function createApp(db, cfg, wgAdapter) {
         const routerId = Number(parts[1]);
         if (!Number.isInteger(routerId) || routerId < 1) return err(res, 400, 'invalid router id');
 
+        if(method==='POST' && parts.length===3 && parts[2]==='removal-grant') {
+          if(!authenticate(req,db)) return err(res,401,'unauthorised');
+          const body=await readBody(req);
+          if(!removal.grant(routerId,req.account.id,body)) return err(res,409,'Check serial, key, heartbeat and removal status');
+          audit(req.account.id,req.account.email,'removal.'+body.scope,String(routerId));
+          return ok(res,{ok:true});
+        }
+        if(method==='POST' && parts.length===4 && parts[2]==='heartbeat' && parts[3]==='removal') {
+          const m=/^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization||'');
+          const body=await readBody(req);
+          const reply=m && removal.beat(routerId,m[1],body.phase);
+          if(!reply) return err(res,403,'inactive grant');
+          res.writeHead(200,{'Content-Type':'text/plain','Cache-Control':'no-store'});
+          res.end(reply);
+          if(body.phase==='done') await ownerRoutes.finishRemoval(routerId);
+          return;
+        }
+
         if(parts.length===3 && parts[2]==='traffic'){
           if(method==='GET'){
             if(!authenticate(req,db)) return err(res,401,'unauthorised')
@@ -665,7 +685,7 @@ export function createApp(db, cfg, wgAdapter) {
         }
 
         // POST /routers/:id/heartbeat — every minute from the router. Authenticated by the long-term router token.
-        if (method === 'POST' && parts[2] === 'heartbeat') {
+        if (method === 'POST' && parts.length===3 && parts[2] === 'heartbeat') {
           const auth = req.headers['authorization'] ?? '';
           if (!auth.startsWith('Bearer ')) return err(res, 401, 'unauthorised');
           const router = db.prepare('SELECT * FROM routers WHERE id = ? AND router_token_hash = ?').get(routerId, sha256(auth.slice(7).trim()));

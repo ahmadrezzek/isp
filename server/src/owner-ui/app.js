@@ -349,7 +349,7 @@
   // Delete for good. Two steps on purpose: type the email, then press the button twice.
   function dangerZone(a) {
     const email = el('input', { type: 'email', dir: 'ltr', placeholder: 'اكتب بريد الحساب للتأكيد', autocomplete: 'off', 'aria-label': 'بريد الحساب للتأكيد' });
-    const btn = armedButton('حذف الحساب نهائياً', 'اضغط للتأكيد: لا رجعة', async () => {
+    const btn = armedButton('حذف الحساب من الخادم فقط', 'اضغط للتأكيد: لا رجعة', async () => {
       if (!email.value.trim()) throw new Error('اكتب بريد الحساب أولاً لتأكيد الحذف');
       const r = await api('DELETE', `/accounts/${a.id}`, { confirm_email: email.value.trim() });
       say(`حُذف الحساب #${r.deleted} وكل ما يتعلق به`);
@@ -357,7 +357,7 @@
     });
     return el('div', { class: 'card danger' },
       el('h2', { class: 'bad', text: 'حذف الحساب نهائياً' }),
-      el('p', { class: 'muted', text: 'يُحذف الحساب مع راوتره ونسخه الاحتياطية وتراخيصه وأجهزته وهواتف الـ VPN وسجل إجراءاته، ولا يمكن التراجع. لا يبقى في سجل التدقيق إلا سطر بلا أسماء.' }),
+      el('p', { class: 'muted', text: 'يُحذف الحساب مع راوتره ونسخه الاحتياطية وتراخيصه وأجهزته وهواتف الـ VPN وسجل إجراءاته، ولا يمكن التراجع. هذا الخيار لا ينظف MikroTik. للإزالة مع التنظيف افتح تبويب الراوترات بعد تفويض العميل.' }),
       el('div', { class: 'row' }, email, btn));
   }
 
@@ -368,9 +368,7 @@
       el('h2', { text: `حُذف الحساب #${r.deleted}` }),
       el('p', {}, `أُزيل ${r.routers} راوتر من الشبكة المركزية مع كل بيانات الحساب.`));
     if (r.routers) {
-      box.append(
-        el('p', { class: 'muted', text: 'راوتر العميل نفسه يحتفظ بإعداده ويحاول الاتصال بالخادم كل دقيقة دون جدوى. إن أردت تنظيفه، شغّل هذه الأوامر في طرفيته:' }),
-        el('pre', { class: 'line', text: r.router_cleanup }));
+      box.append(el('p',{class:'muted',text:'لم يتغير إعداد MikroTik. استخدم معالج الإزالة على الشبكة المحلية لتنظيفه.'}));
     }
     box.append(back);
     $('#accountFile').replaceChildren(box);
@@ -391,8 +389,36 @@
   }
 
   // ---- routers ----------------------------------------------------------------------
+  function remoteRemoval(r) {
+    const g=r.removal;
+    if(!g) return el('span',{class:'muted',text:'دون تفويض محلي'});
+    const labels={changed:'تغيّرت الخطة. أعد التفويض محلياً',armed:g.seen?'جاهز':'بانتظار أول اتصال',pending:'بانتظار اتصال الراوتر',started:'بدأ التنفيذ، لا يوجد تأكيد نهائي',expired:'انتهى التفويض',
+      confirmed:'وصل التأكيد',finalizing:'حذف بيانات الخادم',review:'يلزم فحص يدوي، لم يكتمل الحذف'};
+    const box=el('div',{class:'card'},el('div',{text:labels[g.state]||g.state}),
+      el('small',{text:'ينتهي التفويض '+new Date(g.expires).toLocaleString('ar')}));
+    const account=g.scope==='account';
+    const cancel=g.state==='pending';
+    if(cancel || (g.state==='armed' && g.seen)) {
+      const label=cancel?'إلغاء طلب التنظيف':account?'تنظيف الراوتر وحذف الحساب والتراخيص':'تنظيف الراوتر وحذف تسجيله ونسخه';
+      const serial=el('input',{dir:'ltr',placeholder:'الرقم التسلسلي للتأكيد'});
+      const email=el('input',{dir:'ltr',placeholder:'بريد الحساب للتأكيد'});
+      if(!cancel) {
+        box.append(el('p',{text:'تُحذف عناصر الخطة المحلية فقط. قد تبقى خدمات مشتركة. خذ نسخة مستقلة قبل المتابعة.'}),serial);
+        if(account) box.append(email);
+      }
+      box.append(armedButton(label,'تأكيد '+label,async()=>{
+        if(!cancel && (serial.value.trim()!==r.serial || (account && email.value.trim()!==r.email)))
+          throw new Error('تحقق من بيانات التأكيد');
+        await api('POST','/routers/'+r.id+'/removal',{serial:r.serial,scope:g.scope,owner:r.account_id,email:email.value.trim(),cancel});
+        say(cancel?'أُلغي الطلب':'أُرسل الطلب. حدّث تبويب الراوترات لمتابعة الحالة.');
+        await loadRouters();
+      }));
+    }
+    return box;
+  }
+
   function deleteRouterButton(r) {
-    const btn = el('button', { class: 'ghost', text: 'حذف' });
+    const btn = el('button', { class: 'ghost', text: 'حذف من الخادم فقط' });
     let armed = false;
     let resetTimer = null;
     btn.addEventListener('click', async () => {
@@ -400,7 +426,7 @@
         armed = true;
         btn.textContent = 'اضغط للتأكيد';
         btn.classList.add('bad');
-        resetTimer = setTimeout(() => { armed = false; btn.textContent = 'حذف'; btn.classList.remove('bad'); }, 4000);
+        resetTimer = setTimeout(() => { armed = false; btn.textContent = 'حذف من الخادم فقط'; btn.classList.remove('bad'); }, 4000);
         return;
       }
       clearTimeout(resetTimer);
@@ -413,7 +439,7 @@
         say(err.message, true);
         btn.disabled = false;
         armed = false;
-        btn.textContent = 'حذف';
+        btn.textContent = 'حذف من الخادم فقط';
         btn.classList.remove('bad');
       }
     });
@@ -442,7 +468,7 @@
         el('td', { text: r.last_seen ? new Date(r.last_seen).toLocaleString('ar') : 'لم يتصل بعد' }),
         el('td', { text: r.latency_ms != null ? `${r.latency_ms} ms` : '—' }),
         el('td', { text: healthCell(r) }),
-        el('td', {}, el('div', { class: 'row' }, backupsButton(r), deleteRouterButton(r))),
+        el('td', {}, el('div', { class: 'row' }, backupsButton(r), deleteRouterButton(r), remoteRemoval(r))),
       )));
     } catch (err) { say(err.message, true); }
   }

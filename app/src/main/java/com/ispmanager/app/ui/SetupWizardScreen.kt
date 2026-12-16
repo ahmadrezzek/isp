@@ -40,6 +40,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ispmanager.app.data.RemoteRemoval
 import com.ispmanager.app.data.RouterLifecycle
 import com.ispmanager.app.data.RemovalPlan
 import com.ispmanager.app.data.RouterConn
@@ -103,7 +104,9 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
     var progress by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf(false) }
-    fun start(applyRemoval:Boolean=false) {
+    var delegation by remember { mutableStateOf("") }
+    val grantNames=mapOf("router" to "Authorize router removal", "account" to "Authorize account deletion", "revoke" to "Revoke authorization")
+    fun start(applyRemoval:Boolean=false, grant:String="") {
         if (host.isBlank()) { error = tr("Enter the router address."); return }
         error = null
         needsSerial = false
@@ -122,6 +125,12 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                         val p=requireNotNull(plan)
                         check(confirmation.trim().equals(p.serial,true))
                         plan=null
+                        if(grant.isNotEmpty()) {
+                            RemoteRemoval.delegate(api,session,p,grant)
+                            result=tr(if(grant=="revoke") "Authorization revoked" else "Authorized for seven days. Check the owner panel after one minute.")+" · "+p.serial
+                            adminPass=""; finished=true
+                            return@launch
+                        }
                         RouterLifecycle.apply(api,session,p,unlink) { progress=it }
                         vm.connections.value.filter { it.host==p.host && it.username=="ispapp" &&
                             api.seenFingerprint!=null && it.certFingerprint==api.seenFingerprint }.forEach { vm.deleteConnection(it.id) }
@@ -229,6 +238,25 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     OutlinedTextField(confirmation,{confirmation=it},enabled=!running,singleLine=true,label={Text("Type hardware serial")})
                     Button(onClick={confirmDelete=true},enabled=!running && host==p.host && confirmation.trim().equals(p.serial,true) &&
                         (p.actions.isNotEmpty() || unlink)) { Text("Remove ARAM-TEK completely") }
+                }
+                if(p.serverId!=null && p.key.isNotEmpty()) {
+                    SectionCard("Remote removal authorization") {
+                        Text("Seven days. The server owner can request deletion without this phone. Shared DNS, HTTPS and card expiry stay local. Back up first.",color=Ui.Warn)
+                        val approved=p.actions.filter(RemoteRemoval::included)
+                        Text(approved.groupingBy { it.path }.eachCount().entries.joinToString("\n") { it.key+" × "+it.value },fontSize=13.sp)
+                        grantNames.forEach { (key,label) ->
+                            OutlinedButton(onClick={delegation=key},enabled=!running && host==p.host &&
+                                confirmation.trim().equals(p.serial,true),modifier=Modifier.fillMaxWidth()) {
+                                Text(label,color=if(key=="account") Ui.Bad else Ui.Primary)
+                            }
+                        }
+                    }
+                    if(delegation.isNotEmpty()) ConfirmDialog(title=tr(grantNames.getValue(delegation)),
+                        text=p.serial+" · "+tr(when(delegation){
+                            "account" -> "The owner may delete this account, licences, backups and local plan within seven days."
+                            "router" -> "The owner may remove this router, its backups and local plan within seven days."
+                            else -> "Revoke authorization"
+                        }), confirm=tr("Confirm"),danger=true,onConfirm={val g=delegation;delegation="";start(true,g)},onDismiss={delegation=""})
                 }
                 if(confirmDelete) ConfirmDialog(title=tr("Remove ARAM-TEK completely"),text=p.serial+" · "+
                     (if(unlink) tr("Delete server record and backups") else tr("Server unchanged")),

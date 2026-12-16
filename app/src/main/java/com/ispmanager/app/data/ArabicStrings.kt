@@ -3,6 +3,16 @@ package com.ispmanager.app.data
 /** Arabic texts. The key is the English text used in the code; %s placeholders keep their order. */
 object ArabicStrings {
     val map: Map<String, String> = mapOf(
+        "Remote removal authorization" to "تفويض الإزالة عن بُعد",
+        "Seven days. The server owner can request deletion without this phone. Shared DNS, HTTPS and card expiry stay local. Back up first." to "لمدة ٧ أيام يستطيع مالك الخادم طلب الحذف دون هذا الهاتف. تبقى إعدادات DNS وHTTPS المشتركة وصلاحية البطاقات للإدارة المحلية. خذ نسخة احتياطية أولاً.",
+        "Authorize router removal" to "تفويض إزالة الراوتر فقط",
+        "Authorize account deletion" to "تفويض حذف الحساب مع الراوتر",
+        "Revoke authorization" to "إلغاء التفويض",
+        "Authorization revoked" to "أُلغي التفويض",
+        "Authorized for seven days. Check the owner panel after one minute." to "التفويض صالح لسبعة أيام. تحقق من لوحة المالك بعد دقيقة.",
+        "The owner may delete this account, licences, backups and local plan within seven days." to "يستطيع مالك الخادم حذف الحساب وتراخيصه ونسخه الاحتياطية وتنفيذ خطة الإزالة المحلية خلال سبعة أيام.",
+        "The owner may remove this router, its backups and local plan within seven days." to "يستطيع مالك الخادم حذف تسجيل الراوتر ونسخه الاحتياطية وتنفيذ خطة الإزالة المحلية خلال سبعة أيام.",
+        "Use local removal for this plan" to "حجم الخطة كبير. استخدم الإزالة المحلية.",
         "New installation" to "تثبيت جديد",
         "Update and repair" to "تحديث وإصلاح التثبيت الموجود",
         "Remove ARAM-TEK completely" to "إزالة ARAM-TEK بالكامل",
