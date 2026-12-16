@@ -683,7 +683,12 @@ class RouterApi(
         try {
             call("POST", "/system/script/run", JSONObject().put("number", id.ifBlank { name }))
             val prefix = "isp-test:$token:"
-            repeat(6) {
+            // A plain "return" out of this loop (jumping past the surrounding try/finally from inside a suspending
+            // lambda) once made D8 crash with "Method name ... in class '$$$$$NON_LOCAL_RETURN$$$$$' cannot be
+            // represented in dex format" — so the answer is collected in a variable and the function returns once,
+            // after the loop, instead.
+            var found: List<String>? = null
+            for (attempt in 0 until 6) {
                 val comment = try {
                     JSONObject(call("GET", "/system/script/${id.ifBlank { name }}")).optString("comment")
                 } catch (e: RouterUnreachable) {
@@ -692,10 +697,12 @@ class RouterApi(
                     ""
                 }
                 if (comment.startsWith(prefix)) {
-                    return comment.removePrefix(prefix).split('|').map { it.trim() }.filter { it.isNotEmpty() }
+                    found = comment.removePrefix(prefix).split('|').map { it.trim() }.filter { it.isNotEmpty() }
+                    break
                 }
                 kotlinx.coroutines.delay(500)
             }
+            if (found != null) return found
             return objects(call("GET", "/log?.proplist=message")).map { it.optString("message") }
                 .filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
         } finally {
