@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ispmanager.app.data.PublicHotspot
+import com.ispmanager.app.data.RouterApi
 import com.ispmanager.app.data.tr
 import kotlinx.coroutines.*
 
@@ -19,8 +20,19 @@ import kotlinx.coroutines.*
 internal fun PublicHotspotCard(vm:AppViewModel) {
     val route by vm.routeState.collectAsStateWithLifecycle()
     val id by vm.activeId.collectAsStateWithLifecycle()
+    // A "return" (even a labeled "return@key") straight out of this composable lambda, inlined by the Compose
+    // compiler, once made D8 crash with "Method name ... in class '$$$$$NON_LOCAL_RETURN$$$$$' cannot be
+    // represented in dex format" — a known trap with early returns inside composable inline lambdas. So there
+    // is no return here at all: the body only runs when there is a router to show it for.
     key(id,route) {
-        val api=vm.connectedApi() ?: return@key
+        val api=vm.connectedApi()
+        if (api!=null) PublicHotspotCardBody(vm,api)
+    }
+}
+
+@Composable
+private fun PublicHotspotCardBody(vm:AppViewModel,api:RouterApi) {
+    run {
         var state by remember { mutableStateOf<PublicHotspot.State?>(null) }
         var selected by remember { mutableStateOf<PublicHotspot.State?>(null) }
         var duration by remember { mutableStateOf("15") }
