@@ -560,6 +560,15 @@ class RouterApi(
 
     // ---- hotspot (read-only status, bypass list) and DHCP alert --------------------------
 
+    suspend fun cardCounts(): Pair<Int,Int> {
+        val names = objects(call("GET", "/ip/hotspot/user?.proplist=name,default"))
+            .filterNot { it.optBoolean("default") }.map { it.optString("name") }
+            .filter { it.isNotBlank() }.toSet()
+        val connected = objects(call("GET", "/ip/hotspot/active?.proplist=user"))
+            .map { it.optString("user") }.toSet()
+        return names.size to names.count { it in connected }
+    }
+
     suspend fun hotspotDirectoryRows(sessions: Boolean): List<HsEntry> = withContext(Dispatchers.IO) {
         val path = if (sessions)
             "/ip/hotspot/active?.proplist=.id,user,server,address,mac-address,uptime,session-time-left,bytes-in,bytes-out"

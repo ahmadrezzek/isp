@@ -20,17 +20,33 @@ internal fun WanOptions(vm:AppViewModel) {
     val prefs=remember { context.getSharedPreferences("wan_overlay",0) }
     var show by remember { mutableStateOf(prefs.getBoolean("show",false)) }
     var both by remember { mutableStateOf(prefs.getBoolean("both",true)) }
-    val overlayPermission=androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()){
-        show=Settings.canDrawOverlays(context)
-        prefs.edit().putBoolean("show",show).apply()
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var pending by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    DisposableEffect(owner, context) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && (pending || show)) {
+                show = Settings.canDrawOverlays(context)
+                prefs.edit().putBoolean("show",show).apply()
+                pending = false
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
     }
     Row(verticalAlignment=Alignment.CenterVertically){
         Text("Draggable WAN indicator",modifier=Modifier.weight(1f))
         Switch(checked=show,onCheckedChange={ on ->
             if(on && !Settings.canDrawOverlays(context)) {
-                runCatching { overlayPermission.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:"+context.packageName))) }
-                    .onFailure { vm.message.value=it.message }
+                pending = true
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + context.packageName)))
+                }.recoverCatching {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                }.onFailure {
+                    pending = false
+                    vm.message.value = it.message
+                }
             } else { show=on; prefs.edit().putBoolean("show",on).apply() }
         })
     }

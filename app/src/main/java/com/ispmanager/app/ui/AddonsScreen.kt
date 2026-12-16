@@ -86,7 +86,7 @@ fun AddonsScreen(vm: AppViewModel) {
 
     LaunchedEffect(Unit) {
         vm.loadAddons()
-        if (vm.ports.value.isEmpty()) vm.loadPorts()
+        vm.loadPorts()
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -204,8 +204,11 @@ fun AddonsScreen(vm: AppViewModel) {
         val used = snap?.ttlInterfaces.orEmpty().toSet()
         ChoiceDialog(
             title = tr("Choose the port of the hotspot customers"),
-            options = ports.map { it.name }.filter { it !in used },
-            optionLabel = { it },
+            options = ports.filter { it.name !in used }
+                .sortedBy { if (it.type == "bridge") 0 else 1 }.map { it.name },
+            optionLabel = { name ->
+                if (ports.any { it.name == name && it.type == "bridge" }) "$name  ·  Bridge" else name
+            },
             onPick = { pendingPort = it },
             onDismiss = { pickPort = false }
         )

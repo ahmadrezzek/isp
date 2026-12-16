@@ -1588,6 +1588,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** First load of the dashboard; after that call [tickDashboard] every couple of seconds. */
+    suspend fun dashboardCards(): Pair<Int,Int>? = try {
+        api()?.cardCounts()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) { null }
+
     suspend fun loadDashboard() {
         wanHistory.value = emptyList()
         wanName.value = null

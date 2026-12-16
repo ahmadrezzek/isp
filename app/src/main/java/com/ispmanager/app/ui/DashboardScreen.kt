@@ -86,6 +86,17 @@ fun DashboardScreen(
     val owner = LocalLifecycleOwner.current
     val connected = vm.activeConn() != null
 
+    val routerKey by vm.activeId.collectAsStateWithLifecycle()
+    val counts by androidx.compose.runtime.produceState<Pair<Int,Int>?>(null, routerKey, connected, owner) {
+        value = null
+        if (connected) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                value = vm.dashboardCards()
+                delay(30000L)
+            }
+        }
+    }
+
     // Live data: a sample every 2 seconds, the client list again every 30 seconds, only while visible.
     LaunchedEffect(connected) {
         if (!connected) return@LaunchedEffect
@@ -192,40 +203,31 @@ fun DashboardScreen(
                 }
             }
 
-            // 2 x 2 stat cards.
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                StatCard("Online now", online.toString(), tr("of %s total", total),
-                    Ui.Good, Ui.GoodBg, Icons.Filled.SignalCellularAlt, Modifier.weight(1f), onOpenClients)
-                StatCard("Offline", offline.toString(),
-                    if (disabled > 0) tr("%s disabled", disabled) else tr("not connected"),
-                    Ui.Bad, Ui.BadBg, Icons.Filled.TrendingDown, Modifier.weight(1f), onOpenClients)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                StatCard("Unpaid", unpaid.size.toString(), tr("%s due soon", dueSoon),
-                    Ui.Warn, Ui.WarnBg, Icons.Filled.Warning, Modifier.weight(1f), onOpenClients)
-                StatCard("Collected", "$" + String.format(Locale.US, "%,.0f", collected),
-                    tr("of $%s", String.format(Locale.US, "%,.0f", expected)),
-                    Ui.Primary, if (Ui.dark) Color(0xFF1A3A80) else Color(0xFFE6EEFF),
-                    Icons.Filled.MonetizationOn, Modifier.weight(1f), onOpenClients)
-            }
-
-            // Today's sales, and a way into the hotspot.
             run {
-                val todayKey = today.toString()
-                val todays = salesList.filter { it.date == todayKey }
-                val hs = todays.filter { it.kind == com.ispmanager.app.data.SaleEntry.HOTSPOT }
-                val bb = todays.filter { it.kind != com.ispmanager.app.data.SaleEntry.HOTSPOT }
-                val unit = remember { vm.hotspotUnit() }
+                val todays = salesList.filter { it.date == today.toString() }
+                val (hs, bb) = todays.partition { it.kind == com.ispmanager.app.data.SaleEntry.HOTSPOT }
+                val unit = remember(routerKey) { vm.hotspotUnit() }
                 fun f(d: Double) = com.ispmanager.app.data.CommentCodec.fmtFee(d)
-                SectionCard {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenSales)) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Today's sales", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                            Text(tr("Hotspot: %s cards, %s", hs.size, f(hs.sumOf { it.amount }) + if (unit.isBlank()) "" else " $unit"), color = Ui.Muted, fontSize = 13.sp)
-                            Text(tr("Broadband: %s payments, $%s", bb.size, f(bb.sumOf { it.amount })), color = Ui.Muted, fontSize = 13.sp)
-                        }
+                @Composable fun line(label:String, value:String, tint:Color, open:()->Unit) {
+                    Row(Modifier.fillMaxWidth().clickable(onClick=open).padding(vertical=3.dp),
+                        verticalAlignment=Alignment.CenterVertically) {
+                        Text(label, modifier=Modifier.weight(1f), fontSize=14.sp)
+                        Text(value, color=tint, fontWeight=FontWeight.Bold, fontSize=15.sp)
                     }
-                    OutlinedButton(onClick = onOpenHotspot, modifier = Modifier.fillMaxWidth()) { Text("Open Hotspot") }
+                }
+                SectionCard {
+                    line("Broadband", total.toString(), Ui.Primary, onOpenClients)
+                    line("Online now", online.toString(), Ui.Good, onOpenClients)
+                    line("Offline", offline.toString() + " · " + tr("%s disabled", disabled), Ui.Bad, onOpenClients)
+                    line("Unpaid", unpaid.size.toString() + " · " + tr("%s due soon", dueSoon), Ui.Warn, onOpenClients)
+                    line("Collected", "$" + f(collected) + " / $" + f(expected), Ui.Primary, onOpenSales)
+                    line("Today's sales", tr("%s payments", bb.size) + " · $" + f(bb.sumOf { it.amount }), Ui.Primary, onOpenSales)
+                }
+                SectionCard {
+                    line("Hotspot", tr("%s cards total", counts?.first?.toString() ?: "—"), Ui.Primary, onOpenHotspot)
+                    line("Connected cards", counts?.second?.toString() ?: "—", Ui.Good, onOpenHotspot)
+                    line("Today's sales", tr("%s cards", hs.size) + " · " + f(hs.sumOf { it.amount }) +
+                        if (unit.isBlank()) "" else " $unit", Ui.Primary, onOpenSales)
                 }
             }
 
@@ -341,36 +343,6 @@ fun DashboardScreen(
                 }
             }
             } // end inner Column
-        }
-    }
-}
-
-@Composable
-private fun StatCard(
-    label: String, value: String, sub: String,
-    color: Color, bgColor: Color,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    modifier: Modifier, onClick: () -> Unit
-) {
-    Surface(
-        color = Ui.Card,
-        shape = RoundedCornerShape(20.dp),
-        shadowElevation = if (Ui.dark) 0.dp else 1.dp,
-        border = if (Ui.dark) androidx.compose.foundation.BorderStroke(1.dp, Ui.Line) else null,
-        modifier = modifier.clickable(onClick = onClick)
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                Modifier.size(36.dp).background(bgColor, RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
-            }
-            Text(value, color = color, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(label, color = Ui.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text(sub, color = Ui.Muted, fontSize = 11.sp)
-            }
         }
     }
 }
