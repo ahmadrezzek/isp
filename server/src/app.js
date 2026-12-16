@@ -1,3 +1,4 @@
+import { trafficStore } from './traffic.js';
 /**
  * HTTP application: routes, middleware, all endpoints.
  * Returns a node:http server instance (not yet listening).
@@ -126,6 +127,7 @@ function wgClientConfig(router, cfg) {
 // ---- application factory -----------------------------------------------------------
 
 export function createApp(db, cfg, wgAdapter) {
+  const traffic = trafficStore(db);
   const keys = loadSigningKeys(cfg.licenceKeyPath);
   // Rate limiters are per app instance, so each server (and each test server) keeps its own counts.
   const loginLimiter = new Limiter(cfg.loginPerMinute, 60_000);
@@ -165,7 +167,10 @@ export function createApp(db, cfg, wgAdapter) {
 
       // ---- health -------------------------------------------------------------------
       if (method === 'GET' && parts[0] === 'health') {
-        return ok(res, { status: 'ok', ts: nowIso() });
+        try {
+          db.prepare('SELECT id FROM routers LIMIT 1').get();
+          return ok(res, { status: 'ok', database:'ok', ts: nowIso() });
+        } catch { return err(res,503,'database unavailable'); }
       }
 
       // ---- app download: /download/app.apk and /download/latest.json (see releases.js) ---
@@ -464,6 +469,29 @@ export function createApp(db, cfg, wgAdapter) {
         const routerId = Number(parts[1]);
         if (!Number.isInteger(routerId) || routerId < 1) return err(res, 400, 'invalid router id');
 
+        if(parts.length===3 && parts[2]==='traffic'){
+          if(method==='GET'){
+            if(!authenticate(req,db)) return err(res,401,'unauthorised')
+            if(!db.prepare('SELECT id FROM routers WHERE id=? AND account_id=?').get(routerId,req.account.id)) return err(res,404,'not found')
+            const user=new URL(req.url,'http://local').searchParams.get('user')
+            if(!user || user.length>256) return err(res,400,'invalid user')
+            res.setHeader('Cache-Control','no-store')
+            return ok(res,traffic.report(routerId,user))
+          }
+          if(method!=='POST') return err(res,405,'method')
+          // Direct WireGuard socket only. Public reverse proxy and forwarded headers are never trusted.
+          const remote=ip.replace(/^::ffff:/,'')
+          const local=req.socket.localAddress?.replace(/^::ffff:/,'')
+          if(local!==cfg.wgServerAddress || !db.prepare(`SELECT r.id FROM routers r JOIN accounts a ON a.id=r.account_id
+            JOIN licences l ON l.account_id=a.id AND l.serial=r.serial
+            WHERE r.id=? AND r.tunnel_ip=? AND r.public_key IS NOT NULL AND a.disabled=0
+            AND l.status='active' AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday('now')`).get(routerId,remote)) return err(res,403,'tunnel required')
+          let size=0
+          const chunks=[]
+          for await(const chunk of req){size+=chunk.length;if(size>4096)return err(res,413,'large batch');chunks.push(chunk)}
+          return traffic.receive(routerId,Buffer.concat(chunks).toString()) ? ok(res,{ok:true}):err(res,400,'invalid batch')
+        }
+
         // /routers/:id/backups... — the router uploads its exports here, the client app lists, compares and
         // downloads them (see router-backups.js). Each side authenticates inside the handler.
         if (parts[2] === 'backups') {
@@ -554,6 +582,7 @@ export function createApp(db, cfg, wgAdapter) {
             endpoint: cfg.wgEndpoint, endpointPort: cfg.wgPort,
             serverTunnelIp: cfg.wgServerAddress,
             tunnelIp: router.tunnel_ip,
+            trafficPort: cfg.port,
             baseUrl: cfg.publicUrl,
           });
           res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(script) });
@@ -573,7 +602,7 @@ export function createApp(db, cfg, wgAdapter) {
           }
           return ok(res, {
             token_placeholder: '$RTOKEN',
-            schedulers: schedulerSpecs(cfg.publicUrl, routerId).map((x) => ({
+            schedulers: schedulerSpecs(cfg.publicUrl, routerId, cfg.wgServerAddress, cfg.port).map((x) => ({
               name: x.name, interval: x.interval, policy: x.policy, on_event: x.onEvent,
             })),
           });
@@ -665,6 +694,7 @@ export function createApp(db, cfg, wgAdapter) {
   }
 
   const server = createServer(handle);
+  server.once('close',()=>{try{traffic.close()}catch(e){console.error('Failed to flush PPP usage',e.message)}});
   server.vpnAccess = vpnAccess; // index.js starts its sweep; tests call it directly
   return server;
 }

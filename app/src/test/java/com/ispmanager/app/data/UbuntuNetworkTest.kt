@@ -12,13 +12,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UbuntuNetworkTest {
-    @Test fun dnsUsesInterfaceOnly() {
+    @Test fun dnsUsesSubscribersOnly() {
         assertEquals("ether2", Addons.gatewayInterface("192.0.2.1%ether2", "192.0.2.1"))
         assertEquals("pppoe-out1", Addons.gatewayInterface("", "pppoe-out1"))
         assertNull(Addons.gatewayInterface("", "192.0.2.1"))
         for (protocol in listOf("udp", "tcp")) {
-            val matcher = Addons.forceDnsRule(protocol, "wan-X").toMap()
-            assertEquals("!wan-X", matcher["in-interface"])
+            val matcher = Addons.forceDnsRule(protocol).toMap()
+            assertEquals("ARAMTEK-DNS-CLIENTS", matcher["src-address-list"])
+            assertTrue(matcher.keys.none { it.contains("interface") })
             assertFalse(matcher.containsKey("in-interface-list"))
         }
     }

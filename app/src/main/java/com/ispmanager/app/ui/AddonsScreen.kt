@@ -65,7 +65,7 @@ private fun changeText(spec: AddonSpec): String {
     } else {
         tr("Adds %s names to the router's DNS list and one rule that drops the traffic to them.", names)
     }
-    return core + " " + tr("If it is not set yet, the router's DNS is set up and the customers' DNS questions are sent to the router.")
+    return core + if(spec.needsDns) " " + tr("Router DNS will only accept ARAMTEK-DNS-CLIENTS. Include trusted LAN devices before enabling.") else ""
 }
 
 /**
@@ -182,7 +182,7 @@ fun AddonsScreen(vm: AppViewModel) {
     if (confirmRepair) {
         ConfirmDialog(
             title = tr("Update active add-ons"),
-            text = tr("Detect WAN and replace old DNS redirects. For speed exemptions, disable the shared Hotspot queue before moving rate-limited cards to the bottom. PPP profiles stay unchanged."),
+            text = tr("Redirect DNS for active PPP and Hotspot clients. Other sources cannot query router DNS. Speed exemptions use individual Hotspot queues. PPP profiles stay unchanged."),
             confirm = tr("Update active add-ons"), danger = false,
             onConfirm = { confirmRepair = false; vm.refreshAddonSettings() },
             onDismiss = { confirmRepair = false }

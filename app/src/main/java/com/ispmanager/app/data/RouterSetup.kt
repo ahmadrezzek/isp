@@ -255,6 +255,7 @@ object RouterSetup {
             within(tr("Cannot verify the WireGuard return route")) {
                 adminApi.ensureHubRoute(tunnelIp ?: throw SetupFailure(tr("Missing tunnel address")))
             }
+            adminApi.ensureTempSweeper()
             // 4. The secure web service with its own certificate, and a rule that lets the tunnel reach it.
             step = SetupStep.Access
             report(step, StepState.Running, "")

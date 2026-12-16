@@ -385,19 +385,7 @@ class RouterApi(
     }
 
     /** The interface the active default route leaves through: the WAN port, or the connection's own name for PPPoE. */
-    private suspend fun dnsWan(): String {
-        val routes = activeDefaultRoutes()
-        val names = routes.map { route ->
-            val immediate = route.optString("immediate-gw")
-            val gateway = route.optString("gateway")
-            if (',' in immediate || ',' in gateway) null else Addons.gatewayInterface(immediate, gateway)
-        }.distinct()
-        val wan = names.singleOrNull()
-        if (wan.isNullOrBlank() || !hasInterface(wan)) {
-            throw RouterException(tr("Cannot identify one active WAN. DNS redirection was not changed."))
-        }
-        return wan
-    }
+
 
     /** The address at the far end of a point-to-point interface (PPPoE, L2TP ...), taken from its address entry. */
     private suspend fun peerAddress(iface: String): String? =
@@ -574,9 +562,9 @@ class RouterApi(
 
     suspend fun hotspotDirectoryRows(sessions: Boolean): List<HsEntry> = withContext(Dispatchers.IO) {
         val path = if (sessions)
-            "/ip/hotspot/active?.proplist=user,server,address,mac-address,uptime,session-time-left,bytes-in,bytes-out"
+            "/ip/hotspot/active?.proplist=.id,user,server,address,mac-address,uptime,session-time-left,bytes-in,bytes-out"
         else
-            "/ip/hotspot/user?.proplist=name,profile,server,address,mac-address,uptime,limit-uptime,bytes-in,bytes-out,email,comment,disabled,default"
+            "/ip/hotspot/user?.proplist=.id,name,profile,server,address,mac-address,uptime,limit-uptime,bytes-in,bytes-out,email,comment,disabled,default"
         objects(call("GET", path)).filterNot { !sessions && it.optBoolean("default") }
             .map { HsEntry.parse(it, sessions) }.sortedBy { it.name }
     }
@@ -619,7 +607,7 @@ class RouterApi(
         if (Addons.limitedCard(rateLimit)) {
             val queues = objects(call("GET", "/queue/simple?.proplist=name,packet-marks,disabled"))
             if (Addons.specs.values.mapNotNull { it.queue }.any { q ->
-                    queues.any { !it.optBoolean("disabled") && it.optString("name") == q.name &&
+                    queues.any { !it.optBoolean("disabled") && it.optString("comment") in setOf(RouterTags.queue(q.name),"FREE: "+q.name) && it.optString("name") == q.name &&
                         q.mark in it.optString("packet-marks").split(',') }
                 }) {
                 verifyCardQueueSafety()
@@ -657,10 +645,10 @@ class RouterApi(
     suspend fun installMonitor() {
         val policy = "read,write,policy,test"
         val sid = findId("/system/script", HotspotScripts.MONITOR)
-        val sb = JSONObject().put("name", HotspotScripts.MONITOR).put("source", HotspotScripts.MONITOR_SOURCE).put("policy", policy)
+        val sb = JSONObject().put("name", HotspotScripts.MONITOR).put("comment",RouterTags.scheduler(HotspotScripts.MONITOR)).put("source", HotspotScripts.MONITOR_SOURCE).put("policy", policy)
         if (sid == null) call("PUT", "/system/script", sb) else call("PATCH", "/system/script/$sid", sb)
         val cid = findId("/system/scheduler", HotspotScripts.MONITOR)
-        val cb = JSONObject().put("name", HotspotScripts.MONITOR).put("on-event", HotspotScripts.MONITOR)
+        val cb = JSONObject().put("name", HotspotScripts.MONITOR).put("comment",RouterTags.scheduler(HotspotScripts.MONITOR)).put("on-event", HotspotScripts.MONITOR)
             .put("interval", "1m").put("disabled", "no").put("policy", policy).put("start-time", "00:00:00")
         if (cid == null) call("PUT", "/system/scheduler", cb) else call("PATCH", "/system/scheduler/$cid", cb)
     }
@@ -737,7 +725,7 @@ class RouterApi(
     suspend fun ensureUser(name: String, group: String, password: String) {
         val id = findId("/user", name)
         if (id == null) {
-            call("PUT", "/user", JSONObject().put("name", name).put("group", group).put("password", password))
+            call("PUT", "/user", JSONObject().put("name", name).put("group", group).put("password", password).put("comment","ARAM-TEK - Management Account"))
         } else {
             call("PATCH", "/user/$id", JSONObject().put("group", group).put("password", password).put("disabled", "false"))
         }
@@ -783,6 +771,54 @@ class RouterApi(
             .sortedBy { it.optString("name") != "aramtek-heartbeat" }
 
     /** Looks at the tunnel interface and the three schedulers against [specs] from the server. Changes nothing. */
+    suspend fun migrateTags() {
+        for (path in listOf("/ip/firewall/mangle","/ip/firewall/filter","/ip/dns/static","/queue/simple","/system/scheduler","/system/script","/interface/wireguard","/interface/wireguard/peers","/ip/address","/ip/route")) {
+            val rows=objects(call("GET",path+"?.proplist=.id,name,comment,chain,action,protocol,port,new-packet-mark,passthrough,src-address-list,dst-address-list,new-ttl,out-interface,in-interface,interface,gateway,dst-address,address-list,type,packet-marks,max-limit,on-event,source"))
+            for(o in rows) {
+                val old=o.optString("comment")
+                val name=o.optString("name")
+                val tag=when(path) {
+                    "/ip/firewall/mangle","/ip/firewall/filter" -> when {
+                        old=="BLOCK: Hotspot sharing (TTL)" && o.optString("action")=="change-ttl" && o.optString("new-ttl")=="set:1" && o.optString("chain")=="postrouting" -> Addons.TTL_COMMENT
+                        old=="aramtek-rest" && o.optString("action")=="accept" && o.optString("in-interface")=="wg-isp" && o.optString("chain")=="input" && o.optString("protocol")=="tcp" -> "ARAM-TEK - Management REST"
+                        else -> RouterTags.known(o)?.let { RouterTags.rule(it) }
+                    }
+                    "/ip/dns/static" -> if(old==o.optString("address-list") && o.optString("type")=="FWD" && Addons.specs.values.any { it.dns?.list==old && it.dns.domains.contains(name) }) RouterTags.dns(old) else null
+                    "/queue/simple" -> if((old=="isp-free" && (name=="free-all" || name.startsWith("free-u-"))) ||
+                        (old=="FREE: "+name && Addons.specs.values.any { it.queue?.name==name && it.queue.mark==o.optString("packet-marks") })) RouterTags.queue(name) else null
+                    "/system/scheduler" -> if(old.isEmpty() && name in setOf("aramtek-heartbeat","aramtek-backup","aramtek-backup-bin","aramtek-traffic",TempOpen.SWEEP,HotspotScripts.MONITOR) &&
+                        (o.optString("on-event").contains("/routers/") || o.optString("on-event")==name)) RouterTags.scheduler(name) else null
+                    "/system/script" -> if(old.isEmpty() && (name==TempOpen.SWEEP && o.optString("source").contains("aramtek-temp:") || name==HotspotScripts.MONITOR && o.optString("source").contains("first="))) RouterTags.scheduler(name) else null
+                    "/interface/wireguard" -> if(old=="ARAM-TEK" && name=="wg-isp") "ARAM-TEK - Management Tunnel" else null
+                    "/interface/wireguard/peers","/ip/address" -> if(old in setOf("aramtek-server","aramtek") && o.optString("interface")=="wg-isp") "ARAM-TEK - Management Tunnel" else null
+                    else -> if(old=="ARAM-TEK return" && o.optString("gateway")=="wg-isp" && o.optString("dst-address")=="10.99.0.0/16") "ARAM-TEK - Management Tunnel - Return" else null
+                }
+                if(tag!=null && tag!=old) call("PATCH",path+"/"+o.getString(".id"),JSONObject().put("comment",tag))
+            }
+        }
+    }
+
+    suspend fun timedSpeed(user:String,ip:String,minutes:Int,hotspot:Boolean=false) {
+        require(TempOpen.isIp(ip) && minutes in listOf(5,15,30,60))
+        require(user.isNotBlank() && !user.contains(" until=") && user.none { it.code<32 })
+        val name=(if(hotspot) "free-h-" else "free-u-")+user
+        ensureTempSweeper()
+        val existing=listFreeQueues().firstOrNull { it.name==name }
+        if(existing!=null) require(existing.disabled) { "Restore package speed first" }
+        if(existing!=null) call("DELETE","/queue/simple/"+existing.id)
+        fun quoted(v:String)=v.replace("\\","\\\\").replace("\"","\\\"").replace("\$","\\\$")
+        val source=""":local deadline [:tostr ([:timestamp] + [:totime "${minutes}m"])]
+:local note ("${quoted(RouterTags.queue(name))} until=" . ${'$'}deadline)
+:do { /queue simple add name="${quoted(name)}" target=$ip/32 max-limit=1G/1G comment=${'$'}note place-before=0 } on-error={ /queue simple add name="${quoted(name)}" target=$ip/32 max-limit=1G/1G comment=${'$'}note }"""
+        runTemporaryScript("aramtek-speed-"+TempOpen.newToken(),source,"read,write,policy,test")
+    }
+
+    suspend fun trafficEnabled(): Boolean? = aramtekSchedulers().firstOrNull { it.optString("name")=="aramtek-traffic" }?.let { !it.optBoolean("disabled") }
+    suspend fun enableTraffic(on:Boolean) {
+        val id=findId("/system/scheduler","aramtek-traffic") ?: throw RouterException("Run router repair first")
+        call("PATCH","/system/scheduler/$id",JSONObject().put("disabled",(!on).toString()))
+    }
+
     suspend fun inspectSetup(specs: List<SchedulerSpec>): SetupReport {
         val tunnel = hasInterface(RouterSetup.TUNNEL_IF)
         val rows = aramtekSchedulers()
@@ -817,7 +853,7 @@ class RouterApi(
         }
 
     private fun schedulerBody(spec: SchedulerSpec, token: String, start: String?): JSONObject =
-        JSONObject().put("interval", spec.interval).put("on-event", spec.onEvent.replace(SetupHealth.PLACEHOLDER, token))
+        JSONObject().put("comment",RouterTags.scheduler(spec.name)).put("interval", spec.interval).put("on-event", spec.onEvent.replace(SetupHealth.PLACEHOLDER, token))
             .put("disabled", "false").also { b -> if (start != null) b.put("start-time", start) }
 
     private suspend fun putScheduler(p: SchedulerProblem, token: String, start: String?) {
@@ -871,7 +907,7 @@ class RouterApi(
         if (routes.any { !it.optBoolean("disabled") && it.optString("gateway") != iface })
             throw RouterException(tr("Another route already uses the tunnel network."))
         if (routes.none { !it.optBoolean("disabled") && it.optString("gateway") == iface }) {
-            call("PUT", path, JSONObject().put("dst-address", net).put("gateway", iface).put("comment", "ARAM-TEK return"))
+            call("PUT", path, JSONObject().put("dst-address", net).put("gateway", iface).put("comment", "ARAM-TEK - Management Tunnel - Return"))
         }
         if (main(objects(call("GET", query))).none { it.optString("gateway") == iface && it.optBoolean("active") })
             throw RouterException(tr("Cannot verify the WireGuard return route"))
@@ -882,11 +918,12 @@ class RouterApi(
         if (!hasInterface(tunnelInterface)) {
             throw RouterException(tr("The router has no tunnel interface called %s. Run the setup again to link it.", tunnelInterface))
         }
-        val comment = "aramtek-rest"
+        val comment = "ARAM-TEK - Management REST"
         val rule = JSONObject().put("chain", "input").put("action", "accept").put("protocol", "tcp")
             .put("dst-port", port.toString()).put("src-address", tunnelNet).put("in-interface", tunnelInterface)
             .put("comment", comment).put("disabled", "false")
-        val existing = objects(call("GET", "/ip/firewall/filter?comment=" + enc(comment))).firstOrNull()
+        val existing = objects(call("GET", "/ip/firewall/filter")).firstOrNull { it.optString("comment") in setOf(comment,"aramtek-rest") &&
+            it.optString("chain")=="input" && it.optString("protocol")=="tcp" && it.optString("action")=="accept" && it.optString("in-interface")==tunnelInterface }
         if (existing != null) {
             call("PATCH", "/ip/firewall/filter/" + existing.optString(".id"), rule)
             return
@@ -925,7 +962,7 @@ class RouterApi(
     ) {
         findId("/system/script", name)?.let { call("DELETE", "/system/script/$it") }
         val created = JSONObject(
-            call("PUT", "/system/script", JSONObject().put("name", name).put("source", source).put("policy", policy))
+            call("PUT", "/system/script", JSONObject().put("name", name).put("comment",RouterTags.scheduler(name)).put("source", source).put("policy", policy))
         )
         val id = created.optString(".id")
         try {
@@ -942,11 +979,11 @@ class RouterApi(
         val policy = "read,write,policy,test"
         val name = TempOpen.SWEEP
         val sid = findId("/system/script", name)
-        val sb = JSONObject().put("name", name).put("source", TempOpen.sweepSource()).put("policy", policy)
+        val sb = JSONObject().put("name", name).put("comment",RouterTags.scheduler(name)).put("source", TempOpen.sweepSource()).put("policy", policy)
         if (sid == null) call("PUT", "/system/script", sb)
         else call("PATCH", "/system/script/$sid", sb)
         val scheduler = findId("/system/scheduler", name)
-        val body = JSONObject().put("name", name).put("on-event", name).put("interval", "1m")
+        val body = JSONObject().put("name", name).put("comment",RouterTags.scheduler(name)).put("on-event", name).put("interval", "1m")
             .put("policy", policy).put("start-time", "00:00:00").put("disabled", "false")
         if (scheduler == null) call("PUT", "/system/scheduler", body)
         else call("PATCH", "/system/scheduler/$scheduler", body)
@@ -956,9 +993,9 @@ class RouterApi(
     suspend fun listTempOpenings(): List<TempOpening> =
         objects(call("GET", "/ip/firewall/nat?chain=dstnat&.proplist=.id,comment,dst-port,to-addresses,to-ports")).mapNotNull { o ->
             val c = o.optString("comment")
-            if (!c.startsWith(TempOpen.PREFIX)) null
+            if (TempOpen.prefixes.none { c.startsWith(it) }) null
             else TempOpening(
-                token = c.removePrefix(TempOpen.PREFIX).substringBefore(' '),
+                token = c.removePrefix(TempOpen.PREFIX).removePrefix(TempOpen.LEGACY).substringBefore(' '),
                 listenPort = o.optString("dst-port").toIntOrNull() ?: 0,
                 deviceIp = o.optString("to-addresses"),
                 devicePort = o.optString("to-ports").toIntOrNull() ?: 0
@@ -987,7 +1024,7 @@ class RouterApi(
     suspend fun closeTempOpening(token: String) {
         for (path in listOf("/ip/firewall/nat", "/ip/firewall/filter")) {
             objects(call("GET", "$path?.proplist=.id,comment"))
-                .filter { it.optString("comment").startsWith(TempOpen.PREFIX + token) }
+                .filter { row -> TempOpen.prefixes.any { row.optString("comment").startsWith(it + token + " ") } }
                 .forEach { call("DELETE", "$path/" + it.optString(".id")) }
         }
     }
@@ -1031,7 +1068,7 @@ class RouterApi(
     private fun ruleBody(rule: AddonRule): JSONObject {
         val o = JSONObject()
         rule.fields.forEach { (k, v) -> o.put(k, v) }
-        return o.put("comment", rule.comment)
+        return o.put("comment", RouterTags.rule(rule.comment))
     }
 
     /** Reads what the router has for all the add-ons in a few requests. */
@@ -1041,12 +1078,12 @@ class RouterApi(
             val list = o.optString("address-list")
             if (list.isNotBlank()) dns.getOrPut(list) { HashSet() }.add(o.optString("name").lowercase())
         }
-        val mangle = objects(call("GET", "/ip/firewall/mangle?.proplist=chain,action,new-ttl,out-interface,comment"))
+        val mangle = objects(call("GET", "/ip/firewall/mangle"))
         val ttl = mangle.filter {
-            it.optString("chain") == "postrouting" && it.optString("action") == "change-ttl" &&
+            it.optString("comment") in setOf(Addons.TTL_COMMENT,"BLOCK: Hotspot sharing (TTL)") && it.optString("chain") == "postrouting" && it.optString("action") == "change-ttl" &&
                 it.optString("new-ttl") == "set:1" && it.optString("out-interface").isNotBlank()
         }.map { it.optString("out-interface") }
-        val filter = objects(call("GET", "/ip/firewall/filter?.proplist=comment")).map { it.optString("comment") }
+        val filter = objects(call("GET", "/ip/firewall/filter")).mapNotNull { RouterTags.known(it) }
         val nat = objects(call("GET", "/ip/firewall/nat?.proplist=comment")).map { it.optString("comment") }
         val queues = objects(call("GET", "/queue/simple?.proplist=name,packet-marks"))
             .associate { it.optString("name") to it.optString("packet-marks") }
@@ -1062,7 +1099,7 @@ class RouterApi(
         }
         return AddonSnapshot(
             dns = dns,
-            mangleComments = mangle.map { it.optString("comment") }.filter { it.isNotBlank() }.toSet(),
+            mangleComments = mangle.mapNotNull { RouterTags.known(it) }.filter { it.isNotBlank() }.toSet(),
             filterComments = filter.filter { it.isNotBlank() }.toSet(),
             queues = queues,
             natComments = nat.filter { it.isNotBlank() }.toSet(),
@@ -1074,9 +1111,26 @@ class RouterApi(
     // Reconcile only ARAM-TEK rules. Replace a legacy list matcher rather than
     // PATCHing it, which would leave two mutually exclusive matchers on RouterOS.
     internal suspend fun ensureDnsPrereqs() {
-        val wan = dnsWan()
+        val scheduler = "aramtek-dns-clients"
+        val prior=objects(call("GET","/system/scheduler?name=$scheduler&.proplist=comment,name"))
+        require(prior.none { it.optString("name")==scheduler && it.optString("comment")!="ARAM-TEK - DNS Subscribers" }) { "Scheduler name already used" }
+        val config = JSONObject().put("interval","20s").put("on-event",RouterTags.sources)
+            .put("comment","ARAM-TEK - DNS Subscribers").put("disabled","no")
+        val sid = findId("/system/scheduler",scheduler)
+        if (sid == null) call("PUT","/system/scheduler",config.put("name",scheduler).put("policy","read,write,test"))
+        else call("PATCH","/system/scheduler/$sid",config)
+        runTemporaryScript("aramtek-dns-init", RouterTags.sources, "read,write,test")
+        val guardPath="/ip/firewall/filter"
+        val guards=objects(call("GET",guardPath))
+        for(proto in listOf("udp","tcp")) {
+            val tag="ARAM-TEK - Protect DNS " + proto.uppercase()
+            val guard=JSONObject().put("chain","input").put("protocol",proto).put("dst-port","53")
+                .put("action","drop").put("connection-state","new").put("src-address-list","!ARAMTEK-DNS-CLIENTS").put("comment",tag)
+            if(guards.none { row -> !row.optBoolean("disabled") && guard.keys().asSequence().all { key -> row.optString(key)==guard.optString(key) } })
+                addFirst(guardPath,guard)
+        }
         val path = "/ip/firewall/nat"
-        val existing = objects(call("GET", "$path?.proplist=.id,chain,action,protocol,dst-port,in-interface,in-interface-list,comment,disabled,dynamic"))
+        val existing = objects(call("GET", "$path?.proplist=.id,chain,action,protocol,dst-port,to-ports,src-address-list,in-interface,out-interface,in-interface-list,out-interface-list,comment,disabled,dynamic"))
         val cur = JSONObject(call("GET", "/ip/dns"))
         val body = JSONObject()
         Addons.dnsSettings.forEach { (k, v) -> body.put(k, v) }
@@ -1089,12 +1143,12 @@ class RouterApi(
         // /ip/dns is a single settings page, not a list: it has no id to PATCH. RouterOS 7 sets it with POST .../set.
         labelled(tr("Could not set the router's DNS")) { call("POST", "/ip/dns/set", body) }
         for ((comment, protocol) in listOf(Addons.DNS_TCP to "tcp", Addons.DNS_UDP to "udp")) {
-            val fields = Addons.forceDnsRule(protocol, wan)
-            val old = existing.filter { it.optString("comment") == comment && !it.optBoolean("dynamic") &&
+            val fields = Addons.forceDnsRule(protocol)
+            val old = existing.filter { it.optString("comment") in setOf(comment,"Force DNS to local router (" + protocol.uppercase() + ")") && !it.optBoolean("dynamic") &&
                 it.optString("chain") == "dstnat" && it.optString("action") == "redirect" &&
                 it.optString("protocol") == protocol && it.optString("dst-port") == "53" }
             val keep = old.firstOrNull { rule ->
-                rule.optString("in-interface-list").isBlank() && !rule.optBoolean("disabled") &&
+                rule.optString("comment")==comment && listOf("in-interface","out-interface","in-interface-list","out-interface-list").all { rule.optString(it).isBlank() } && !rule.optBoolean("disabled") &&
                     fields.all { (k, v) -> rule.optString(k) == v }
             }
             if (keep == null) {
@@ -1122,7 +1176,7 @@ class RouterApi(
         if (missing.isEmpty()) return
         fun body(name: String, forwardTo: String?): JSONObject {
             val o = JSONObject().put("name", name).put("type", "FWD").put("match-subdomain", "yes")
-                .put("address-list", dns.list).put("comment", dns.list)
+                .put("address-list", dns.list).put("comment", RouterTags.dns(dns.list))
             if (forwardTo != null) o.put("forward-to", forwardTo)
             return o
         }
@@ -1150,8 +1204,8 @@ class RouterApi(
 
     /** Removes every name that carries the list's comment. */
     private suspend fun removeDnsNames(list: String) {
-        val ids = objects(call("GET", "/ip/dns/static?.proplist=.id,comment"))
-            .filter { it.optString("comment") == list }.map { it.optString(".id") }
+        val ids = objects(call("GET", "/ip/dns/static?.proplist=.id,name,type,address-list,comment"))
+            .filter { it.optString("comment") in setOf(list,RouterTags.dns(list)) && it.optString("address-list")==list && it.optString("type")=="FWD" && Addons.specs.values.any { spec -> spec.dns?.list==list && spec.dns.domains.contains(it.optString("name")) } }.map { it.optString(".id") }
         for (chunk in ids.chunked(4)) {
             coroutineScope { chunk.map { id -> async { call("DELETE", "/ip/dns/static/$id") } }.awaitAll() }
         }
@@ -1166,7 +1220,7 @@ class RouterApi(
         var firstError: RouterException? = null
         for (target in listOf("", null, "0.0.0.0/0")) {
             val body = JSONObject().put("name", q.name).put("packet-marks", q.mark).put("max-limit", "1G/1G")
-                .put("comment", "FREE: " + q.name)
+                .put("comment", RouterTags.queue(q.name))
             if (target != null) body.put("target", target)
             try {
                 addFirst("/queue/simple", body)
@@ -1217,6 +1271,7 @@ class RouterApi(
 
     suspend fun refreshAddonSettings() {
         val states = Addons.states(addonSnapshot())
+        migrateTags()
         val active = Addons.specs.values.filter { states[it.id] == AddonState.ON }
         if (active.any { it.needsDns }) ensureDnsPrereqs()
         if (active.any { it.queue != null }) placeCardQueuesLast()
@@ -1230,8 +1285,8 @@ class RouterApi(
         }
         spec.queue?.let { q ->
             labelled(tr("Could not remove the queue %s", q.name)) {
-                objects(call("GET", "/queue/simple?.proplist=.id,name,packet-marks"))
-                    .filter { it.optString("name") == q.name && it.optString("packet-marks").split(',').contains(q.mark) }
+                objects(call("GET", "/queue/simple?.proplist=.id,name,packet-marks,comment"))
+                    .filter { it.optString("comment") in setOf(RouterTags.queue(q.name),"FREE: "+q.name) && it.optString("name") == q.name && it.optString("packet-marks").split(',').contains(q.mark) }
                     .forEach { call("DELETE", "/queue/simple/" + it.optString(".id")) }
             }
         }
@@ -1242,14 +1297,14 @@ class RouterApi(
 
     private suspend fun removeByComment(path: String, comments: Set<String>) {
         if (comments.isEmpty()) return
-        objects(call("GET", "$path?.proplist=.id,comment"))
-            .filter { it.optString("comment") in comments }
+        objects(call("GET", path))
+            .filter { RouterTags.known(it) in comments }
             .forEach { call("DELETE", "$path/" + it.optString(".id")) }
     }
 
     /**
      * Turns one add-on on. Every step first looks at what is already there, so it can be repeated to finish a half-made one.
-     * [wanPort] is the WAN port chosen in the app, used only if the router has no WAN interface list.
+     * DNS redirects match subscribers by source address.
      */
     suspend fun enableAddon(id: String) {
         val spec = Addons.specs[id] ?: throw RouterException(tr("Unknown add-on."))
@@ -1311,15 +1366,88 @@ class RouterApi(
     }
 
     suspend fun removeTtlBlock(iface: String) {
-        objects(call("GET", "/ip/firewall/mangle?.proplist=.id,chain,action,new-ttl,out-interface"))
+        objects(call("GET", "/ip/firewall/mangle?.proplist=.id,chain,action,new-ttl,out-interface,comment"))
             .filter {
-                it.optString("chain") == "postrouting" && it.optString("action") == "change-ttl" &&
+                it.optString("comment") in setOf(Addons.TTL_COMMENT,"BLOCK: Hotspot sharing (TTL)") && it.optString("chain") == "postrouting" && it.optString("action") == "change-ttl" &&
                     it.optString("new-ttl") == "set:1" && it.optString("out-interface") == iface
             }
             .forEach { call("DELETE", "/ip/firewall/mangle/" + it.optString(".id")) }
     }
 
     // ---- cards ---------------------------------------------------------------------------
+
+    suspend fun manageHs(row:HsEntry,session:Boolean,action:String,value:String):HotspotCard? {
+        require(row.id.matches(Regex("[*][a-fA-F0-9]+")))
+        val users="/ip/hotspot/user"
+        val active="/ip/hotspot/active"
+        if(session){
+            val current=JSONObject(call("GET","$active/"+row.id))
+            require(current.optString("user")==row.name && current.optString("address")==row.address && current.optString("mac-address")==row.mac)
+            if(action=="Disconnect"){call("DELETE","$active/"+row.id);return null}
+            if(action=="Temporary speed"){
+                timedSpeed(row.name,row.address,value.toInt(),true)
+                return null
+            }
+        }
+        val id=if(session) (findId(users,row.name) ?: error(tr("Local account not found"))) else row.id
+        val path="$users/$id"
+        val o=JSONObject(call("GET",path))
+        require(o.optString("name")==row.name && !o.optBoolean("default"))
+        val card=toCard(o)
+        val email=o.optString("email")
+        val changes=JSONObject()
+        suspend fun kick(){
+            for(item in objects(call("GET","$active?user="+enc(row.name))))
+                if(item.optString("user")==row.name) call("DELETE","$active/"+item.getString(".id"))
+        }
+        suspend fun reset(){call("POST","$users/reset-counters",JSONObject().put("numbers",id))}
+        when(action){
+            "Share / print" -> {
+                require(CardCodec.isCard(email) && o.has("password") && card.password!="*****")
+                return card
+            }
+            "Delete" -> { kick();call("DELETE",path);return null }
+            "Reset usage" -> { reset();return null }
+            "Enable" -> { require(!card.expired){tr("Extend or renew the expired card")}; changes.put("disabled","no") }
+            "Disable" -> changes.put("disabled","yes")
+            "Change username" -> {require(value.isNotBlank());changes.put("name",value)}
+            "Change password" -> {require(value.isNotEmpty());changes.put("password",value)}
+            "Change profile" -> {
+                require(listHotspotProfiles().any { it.name==value && (!CardCodec.isCard(email) || it.hasOurScript) }) {tr("Check profile and login script")}
+                changes.put("profile",value)
+            }
+            "Data limit (MB)" -> {val n=value.toLong(); require(n in 0L..100000000L);changes.put("limit-bytes-total",n*1048576L)}
+            "Bind MAC" -> {require(Regex("(?i)([0-9a-f]{2}:){5}[0-9a-f]{2}").matches(value));changes.put("mac-address",value)}
+            "Unbind MAC" -> changes.put("mac-address","00:00:00:00:00:00")
+            "New validity","Extend validity","Renew as new" -> {
+                require(CardCodec.isCard(email)){tr("Not a managed card")}
+                val renew=action=="Renew as new"
+                val validity=if(renew) card.validity else CardCodec.changePeriod(card.validity,value,action=="Extend validity")
+                val meta=if(email.endsWith(CardCodec.SUFFIX)) CardCodec.metadata(card.batch,card.price)
+                    else Regex("<aram=[^>]*>").find(card.comment)?.value.orEmpty()
+                changes.put("email",CardCodec.encode(validity))
+                if(renew) {
+                    require(card.comment.isBlank() || card.comment.startsWith("<aram=") || "first" in CardCodec.tokens(card.comment)) { "Review existing comment first" }
+                    kick()
+                    reset()
+                    changes.put("comment",meta).put("disabled","no")
+                } else {
+                    val comment=card.comment.replace(Regex("(^| )expired=1(?= |$)"),"").trim()
+                    val saved=if(email.endsWith(CardCodec.SUFFIX)) (meta+" "+comment).trim() else comment
+                    if(saved!=card.comment) changes.put("comment",saved)
+                    if(card.expired) {
+                        val end=card.firstTime?.plusSeconds(rosSeconds(validity))
+                        require(end!=null && end.isAfter(java.time.LocalDateTime.now())) {tr("Extension must cover the elapsed period")}
+                        changes.put("disabled","no")
+                    }
+                }
+            }
+            else -> error("Unknown card action")
+        }
+        call("PATCH",path,changes)
+        if(action=="Disable" || action=="Change profile") kick()
+        return null
+    }
 
     suspend fun listCards(): List<HotspotCard> =
         objects(call("GET", "/ip/hotspot/user?.proplist=.id,name,password,profile,email,comment,disabled,uptime"))
@@ -1377,7 +1505,7 @@ class RouterApi(
 
     /** Adds or changes a binding. Type "bypassed" lets the device skip the hotspot login. */
     suspend fun saveBinding(id: String?, address: String, mac: String, type: String, comment: String) {
-        val body = JSONObject().put("type", type).put("comment", comment)
+        val body = JSONObject().put("type", type).put("comment", if(!comment.startsWith("ARAM-TEK - Hotspot Binding - ")) "ARAM-TEK - Hotspot Binding - "+comment else comment)
         if (address.isNotBlank()) body.put("address", address)
         if (mac.isNotBlank()) body.put("mac-address", mac)
         if (id == null) call("PUT", "/ip/hotspot/ip-binding", body) else call("PATCH", "/ip/hotspot/ip-binding/$id", body)
@@ -1409,7 +1537,7 @@ class RouterApi(
     suspend fun addDhcpGuard(iface: String, extraValid: List<String>) {
         val own = interfaceMac(iface)
         val valid = (listOf(own) + extraValid).filter { it.isNotBlank() }.joinToString(",")
-        val body = JSONObject().put("interface", iface).put("comment", "isp-app")
+        val body = JSONObject().put("interface", iface).put("comment", "ARAM-TEK - DHCP Guard")
         if (valid.isNotBlank()) body.put("valid-server", valid)
         call("PUT", "/ip/dhcp-server/alert", body)
     }
@@ -1478,7 +1606,7 @@ class RouterApi(
 
     suspend fun listFreeQueues(): List<FreeQueue> =
         objects(call("GET", "/queue/simple?.proplist=.id,name,target,time,disabled,comment"))
-            .filter { it.optString("comment").startsWith("isp-free") }
+            .filter { (it.optString("name")=="free-all" || it.optString("name").startsWith("free-u-") || it.optString("name").startsWith("free-h-")) && it.optString("comment").substringBeforeLast(" until=") in setOf("isp-free",RouterTags.queue(it.optString("name"))) }
             .map {
                 FreeQueue(
                     it.optString(".id"), it.optString("name"), it.optString("target"),
@@ -1494,7 +1622,7 @@ class RouterApi(
             .put("max-limit", "1G/1G")
             .put("time", time)
             .put("disabled", disabled.toString())
-            .put("comment", "isp-free")
+            .put("comment", RouterTags.queue(name))
         if (existingId != null) {
             call("PATCH", "/queue/simple/$existingId", body)
             return

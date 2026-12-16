@@ -39,6 +39,12 @@ private enum class Light(val color: Color) {
 
 /** Green: answers and no loss. Amber: some loss or slow. Red: no answer or most of the packets lost. Grey: not measured. */
 private fun lightOf(r: AppViewModel.MonitorReading?): Light {
+    if(r?.service!=null) return when(r.service) {
+        "Healthy" -> Light.GREEN
+        "Service unavailable" -> Light.AMBER
+        "Unknown" -> Light.GREY
+        else -> Light.RED
+    }
     if (r == null || r.error != null || r.lossPercent == null) return Light.GREY
     val avg = r.avgMs
     return when {
@@ -49,6 +55,7 @@ private fun lightOf(r: AppViewModel.MonitorReading?): Light {
 }
 
 private fun resultText(r: AppViewModel.MonitorReading?): String {
+    if(r?.service!=null) return tr(r.service) + (r.avgMs?.let { " · "+it.toInt()+" ms" } ?: "")
     if (r == null || r.error != null || r.lossPercent == null) return "-"
     val avg = r.avgMs ?: return tr("No reply")
     return tr("%s ms · loss %s%%", String.format(Locale.US, "%.0f", avg), r.lossPercent)
@@ -115,7 +122,7 @@ fun ConnectionMonitorCard(vm: AppViewModel) {
             CheckRow(label.ifBlank { address }, if (label.isBlank()) "" else address, readings["custom"]) { edit = true }
         }
         Text(
-            "Measured from your router, not from this phone. If the server light is red but everything works, the server may be blocking ping.",
+            "The phone checks the service and database over HTTPS. Other checks run on the router.",
             color = Ui.Muted, fontSize = 11.sp
         )
     }

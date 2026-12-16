@@ -82,12 +82,6 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
     }
     var extendDialog by remember { mutableStateOf(false) }
     var receiptFor by remember { mutableStateOf<List<Pair<Int, Int>>?>(null) }
-    var qualityTick by remember { mutableStateOf(0) }
-    var testing by remember { mutableStateOf(false) }
-    var pingText by remember { mutableStateOf<String?>(null) }
-    var pinging by remember { mutableStateOf(false) }
-    var dishPingText by remember { mutableStateOf<String?>(null) }
-    var dishPinging by remember { mutableStateOf(false) }
     val traffic by vm.subTraffic.collectAsStateWithLifecycle()
 
     // Live traffic of this subscriber's PPPoE session, refreshed every 2 seconds while the page is open.
@@ -102,7 +96,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
             }
         }
     }
-    DisposableEffect(Unit) { onDispose { vm.clearSubTraffic() } }
+    DisposableEffect(id,username) { onDispose { vm.clearSubTraffic(); vm.clearReport() } }
 
     Column(Modifier.fillMaxSize()) {
         Bar(
@@ -179,21 +173,8 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 } else {
                     Text("Live traffic appears when the subscriber is online.", color = Ui.Muted, fontSize = 12.sp)
                 }
-                pingText?.let { KeyValue("Ping now", it) }
                 val sectorOf = sectors.firstOrNull { it.num == s.info.sector }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    IconAction(Icons.Filled.NetworkCheck, "Ping", Modifier.weight(1f), enabled = s.online, busy = pinging) {
-                        pinging = true
-                        pingText = null
-                        vm.pingAccount(s) { r, err ->
-                            pinging = false
-                            pingText = when {
-                                err != null -> err
-                                r == null || r.avgMs == null -> tr("No reply (%s%% loss)", r?.lossPercent ?: 100)
-                                else -> String.format(java.util.Locale.US, "%.1f ms · %d%%", r.avgMs, r.lossPercent) + " " + tr("loss")
-                            }
-                        }
-                    }
                     IconAction(Icons.Filled.RestartAlt, "Restart", Modifier.weight(1f), enabled = s.online, tint = Ui.Warn) {
                         vm.restartConnection(s)
                     }
@@ -228,20 +209,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                         else -> "Waiting for first check"
                     }
                 )
-                dishPingText?.let { KeyValue("Ping now", it) }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    IconAction(Icons.Filled.NetworkCheck, "Ping", Modifier.weight(1f), enabled = s.info.dishIp.isNotBlank(), busy = dishPinging) {
-                        dishPinging = true
-                        dishPingText = null
-                        vm.ping(s.info.dishIp) { r, err ->
-                            dishPinging = false
-                            dishPingText = when {
-                                err != null -> err
-                                r == null || r.avgMs == null -> tr("No reply (%s%% loss)", r?.lossPercent ?: 100)
-                                else -> String.format(java.util.Locale.US, "%.1f ms · %d%%", r.avgMs, r.lossPercent) + " " + tr("loss")
-                            }
-                        }
-                    }
                     IconAction(Icons.Filled.OpenInBrowser, "Open dish", Modifier.weight(1f), enabled = s.info.dishIp.isNotBlank()) {
                         openTarget(s.info.dishIp)
                     }
@@ -265,90 +233,13 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
 
             DishFromSectorCard(vm, s, sectors)
 
-            SectionCard("Connection quality") {
-                val acct = remember(s.username, qualityTick) { vm.quality(s.username + ":acct") }
-                val dishQ = remember(s.username, qualityTick) { vm.quality(s.username + ":dish") }
-                @Composable
-                fun line(title: String, list: List<com.ispmanager.app.data.QualitySample>) {
-                    val last = list.lastOrNull()
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(title, color = Ui.Muted, fontSize = 13.sp)
-                        Text(
-                            if (last == null) "-" else (last.avgMs?.let { String.format(java.util.Locale.US, "%.1f ms", it) } ?: tr("no reply")) + " · " + tr("%s%% loss", last.lossPercent),
-                            fontWeight = FontWeight.SemiBold, fontSize = 13.sp
-                        )
-                    }
-                    if (list.size >= 2) {
-                        Sparkline(
-                            down = list.map { ((it.avgMs ?: 0.0) * 1_000_000).toLong() }, up = emptyList(),
-                            modifier = Modifier.fillMaxWidth().height(36.dp)
-                        )
-                    }
-                }
-                line(tr("Account"), acct)
-                if (s.info.dishIp.isNotBlank()) line(tr("Dish"), dishQ)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        enabled = s.online && !testing,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            testing = true
-                            vm.runQuality(s.username + ":acct", s.address) { err ->
-                                testing = false
-                                qualityTick++
-                                if (err.isNotBlank()) vm.message.value = err
-                            }
-                        }
-                    ) { Text(if (testing) "Testing..." else "Test account") }
-                    OutlinedButton(
-                        enabled = s.info.dishIp.isNotBlank() && !testing,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            testing = true
-                            vm.runQuality(s.username + ":dish", s.info.dishIp) { err ->
-                                testing = false
-                                qualityTick++
-                                if (err.isNotBlank()) vm.message.value = err
-                            }
-                        }
-                    ) { Text(if (testing) "Testing..." else "Test dish") }
-                }
-                Text("Each test sends 10 pings from the router. Results are kept to show the trend.", color = Ui.Muted, fontSize = 11.sp)
-            }
-
-            SectionCard("Data usage") {
-                if (!vm.hasUsage()) {
-                    Text("Usage is collected by the background service. Turn on background alerts in Settings and check again later.", color = Ui.Muted, fontSize = 12.sp)
-                } else {
-                    val days = remember(s.username, traffic.size / 10) { vm.usageDays(s.username, 14) }
-                    val month = remember(s.username) { vm.monthUsage()[s.username] }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("This month", color = Ui.Muted, fontSize = 13.sp)
-                        Text(
-                            "↓ " + formatBytes(month?.first ?: 0L) + "   ↑ " + formatBytes(month?.second ?: 0L),
-                            fontWeight = FontWeight.Bold, fontSize = 13.sp
-                        )
-                    }
-                    UsageBars(days, Modifier.fillMaxWidth().height(70.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Last 14 days", color = Ui.Muted, fontSize = 11.sp)
-                        Text("Download", color = Ui.Primary, fontSize = 11.sp)
-                        Text("Upload", color = Ui.Orange, fontSize = 11.sp)
-                    }
-                }
-            }
-
-            SectionCard("Complaint report") {
-                Text("Measures the real traffic for 2 minutes, checks the line and writes an Arabic report you can send to the subscriber.", color = Ui.Muted, fontSize = 12.sp)
-                Button(
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = s.info.phone.isNotBlank(),
-                    onClick = { vm.runReport(s, if (s.online) 120 else 0) }
-                ) { Text(if (s.online) "Measure 2 min and prepare report" else "Prepare report") }
-                if (s.info.phone.isBlank()) Text("Add the subscriber's phone number to send the report.", color = Ui.Warn, fontSize = 12.sp)
-            }
+            CloudUsage(vm,s.username)
+            Button(onClick={vm.runReport(s)},modifier=Modifier.fillMaxWidth()){ Text("Full subscriber check") }
             val rep by vm.report.collectAsStateWithLifecycle()
             rep?.let { r ->
+                var technical by remember(r){ mutableStateOf(false) }
+                val clipboard=androidx.compose.ui.platform.LocalClipboardManager.current
+                val current=if(technical) r.owner else r.text
                 AlertDialog(
                     onDismissRequest = { if (!r.running) vm.clearReport() },
                     title = { Text("Complaint report") },
@@ -360,21 +251,21 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                                     androidx.compose.material3.LinearProgressIndicator(progress = { r.progress }, modifier = Modifier.fillMaxWidth())
                                 }
                                 r.error.isNotBlank() -> Text(r.error, color = Ui.Bad)
-                                else -> Text(r.text, fontSize = 13.sp)
+                                else -> {
+                                    SegmentTabs(listOf(tr("Subscriber"),tr("Network owner")),if(technical) 1 else 0){ technical=it==1 }
+                                    Text(current,fontSize=13.sp)
+                                    TextButton(onClick={clipboard.setText(androidx.compose.ui.text.AnnotatedString(current))}){ Text("Copy report") }
+                                    TextButton(onClick={vm.runReport(s)}){Text("Check again")}
+                                }
                             }
                         }
                     },
                     confirmButton = {
-                        if (!r.running && r.text.isNotBlank()) Row {
+                        if (!technical && s.info.phone.isNotBlank() && !r.running && r.text.isNotBlank()) Row {
                             TextButton(onClick = {
                                 try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + whatsappNumber(s.info.phone) + "?text=" + Uri.encode(r.text)))) }
                                 catch (e: Exception) { vm.message.value = tr("No app can open WhatsApp links.") }
                             }) { Text("WhatsApp") }
-                            TextButton(onClick = {
-                                try {
-                                    context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + s.info.phone.filter { it.isDigit() || it == '+' })).putExtra("sms_body", r.text))
-                                } catch (e: Exception) { vm.message.value = tr("No app can send SMS.") }
-                            }) { Text("SMS") }
                         }
                     },
                     dismissButton = { TextButton(onClick = { vm.clearReport() }) { Text(if (r.running) "Cancel" else "Close") } }
@@ -541,5 +432,43 @@ private fun diagnose(s: Subscriber, dish: DishWatch?, sector: Sector?): Diag {
         dishUp == false && !s.online -> Diag(tr("dish is not replying"), tr("Check the dish, its power or the link to the sector.") + hint(s), Ui.Bad, Ui.BadBg)
         dishUp == false -> Diag(tr("dish does not answer ping"), tr("The account is online, so check that the dish IP saved here is correct."), Ui.Warn, Ui.WarnBg)
         else -> Diag(tr("waiting for the first check"), tr("The router has not tested this dish yet."), Ui.Off, Ui.OffBg)
+    }
+}
+
+@Composable
+private fun CloudUsage(vm: AppViewModel,user:String) {
+    val id by vm.activeId.collectAsStateWithLifecycle()
+    var data by remember(user,id){mutableStateOf<org.json.JSONObject?>(null)}
+    LaunchedEffect(user,id){
+        while(true){
+            data=runCatching { vm.serverTraffic(user) }.getOrNull()
+            kotlinx.coroutines.delay(60000)
+        }
+    }
+    SectionCard("Data usage") {
+        val snapshot=data
+        val arr=snapshot?.optJSONArray("days")
+        if(snapshot==null || arr==null || arr.length()==0) Text("No server samples yet",color=Ui.Muted)
+        else {
+            val today=java.time.LocalDate.parse(snapshot.getString("today"))
+            val rows=(0 until arr.length()).map { arr.getJSONObject(it) }.associateBy { it.getString("date") }
+            val days=(29 downTo 0).map {
+                val date=today.minusDays(it.toLong())
+                val r=rows[date.toString()]
+                Triple(date,r?.optLong("down")?:0L,r?.optLong("up")?:0L)
+            }
+            val month=days.filter { it.first.month==today.month }
+            KeyValue("Last 30 days","↓ "+formatBytes(days.sumOf{it.second})+" ↑ "+formatBytes(days.sumOf{it.third}))
+            UsageBars(days,Modifier.fillMaxWidth().height(70.dp))
+            KeyValue("This month",if(rows.keys.none{it.startsWith(today.toString().take(7))}) "—" else "↓ "+formatBytes(month.sumOf{it.second})+" ↑ "+formatBytes(month.sumOf{it.third}))
+            if(snapshot.optBoolean("stale")) Text("No recent readings",color=Ui.Warn)
+            var show by remember { mutableStateOf(false) }
+            TextButton(onClick={show=!show}){ Text("Daily details") }
+            if(show) for((date,d,u) in days.reversed()) {
+                val r=rows[date.toString()]
+                KeyValue(date.toString(),if(r==null) "—" else "↓ "+formatBytes(d)+" ↑ "+formatBytes(u)+(if(r.optInt("gaps")>0) " *" else ""))
+            }
+            if(show) Text("* Incomplete readings",color=Ui.Muted)
+        }
     }
 }

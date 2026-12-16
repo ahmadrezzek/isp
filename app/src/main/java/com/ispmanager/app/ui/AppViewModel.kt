@@ -34,7 +34,6 @@ import com.ispmanager.app.data.ActivityLog
 import com.ispmanager.app.data.QualitySample
 import com.ispmanager.app.data.QualityStore
 import com.ispmanager.app.data.SecurityInfo
-import com.ispmanager.app.data.UsageStore
 import com.ispmanager.app.data.WidgetState
 import com.ispmanager.app.data.PayKind
 import com.ispmanager.app.data.rosSeconds
@@ -136,7 +135,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val salesStore = com.ispmanager.app.data.SalesStore(app)
     val sales = MutableStateFlow(salesStore.all())
     private val activityLog = ActivityLog(app)
-    private val usageStore = UsageStore(app)
     private val qualityStore = QualityStore(app)
     private val sectorSecrets = com.ispmanager.app.data.SectorSecrets(app)
     private val sectorStore = com.ispmanager.app.data.SectorReportStore(app)
@@ -232,19 +230,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val token = session.token ?: return@launch
                 val rows = withContext(Dispatchers.IO) { ServerApi.routers(token) }
                 if (rows.length() == 0) return@launch
-                val row = rows.getJSONObject(0)
+                val host=activeConn()?.tunnelHost
+                val row=(0 until rows.length()).map { rows.getJSONObject(it) }.singleOrNull {
+                    if(host.isNullOrBlank()) rows.length()==1 else it.optString("tunnel_ip")==host
+                } ?: return@launch
                 val routerId = row.optInt("id")
                 if (routerId == 0) return@launch
                 // The account has one router. If this connection is another one (another serial), leave it alone.
                 val serial = a.identity().serial
                 val linkedSerial = if (row.isNull("serial")) "" else row.optString("serial")
                 if (serial != null && linkedSerial.isNotBlank() && !serial.equals(linkedSerial, ignoreCase = true)) return@launch
+                if (!a.matchesHubIdentity(row.optString("public_key"))) return@launch
                 val specs = withContext(Dispatchers.IO) { ServerApi.schedulerSpecs(token, routerId) }
                 val report = a.inspectSetup(specs)
                 if (!report.tunnelThere) {
                     message.value = tr("The router's tunnel is missing, so the app cannot reach it from outside. Run the router setup again.")
                 }
-                if (report.problems.isEmpty()) return@launch
+                if (!report.tunnelThere || report.problems.isEmpty()) return@launch
                 val names = report.problems.joinToString(" · ") { SetupHealth.label(it.spec.name) }
                 if (report.token == null) {
                     message.value = tr("The router's backup schedules are missing and cannot be restored from here: %s. Run the router setup again.", names)
@@ -397,9 +399,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- usage, quality, security -----------------------------------------------
 
-    fun usageDays(user: String, days: Int = 14) = usageStore.userDays(user, days)
-    fun monthUsage() = usageStore.monthTotals()
-    fun hasUsage() = usageStore.hasData()
     fun quality(key: String) = qualityStore.get(key)
 
     fun runQuality(key: String, address: String, onDone: (String) -> Unit) {
@@ -418,7 +417,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- complaint report -----------------------------------------------------------
 
     /** progress 0..1 while measuring; text is set when the report is ready. */
-    data class ReportState(val running: Boolean, val progress: Float, val text: String = "", val error: String = "")
+    data class ReportState(val running: Boolean, val progress: Float, val text: String = "", val error: String = "",val owner:String="")
 
     val report = MutableStateFlow<ReportState?>(null)
     private var reportJob: kotlinx.coroutines.Job? = null
@@ -428,105 +427,123 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         report.value = null
     }
 
-    /** Measures the subscriber's line for [seconds] and builds an Arabic message for him. */
-    fun runReport(s: Subscriber, seconds: Int = 300) {
-        val a = api() ?: return
-        reportJob?.cancel()
-        report.value = ReportState(true, 0f)
-        reportJob = viewModelScope.launch {
-            try {
-                val downs = mutableListOf<Long>()
-                val ups = mutableListOf<Long>()
-                var ping: PingResult? = null
-                if (s.online) {
-                    val name = "<pppoe-${s.username}>"
-                    val start = System.currentTimeMillis()
-                    while (true) {
-                        val el = (System.currentTimeMillis() - start) / 1000
-                        if (el >= seconds) break
-                        try {
-                            a.trafficNow(listOf(name))[name]?.let { downs += it.second; ups += it.first }
-                        } catch (e: Exception) { /* skip one sample */ }
-                        report.value = ReportState(true, (el.toFloat() / seconds).coerceIn(0f, 1f))
-                        kotlinx.coroutines.delay(2000)
-                    }
-                    ping = try { a.ping(s.address, 10) } catch (e: Exception) { null }
-                }
-                val prof = profiles.value.firstOrNull { it.name == s.profile }
-                // Bytes carried by the PPPoE interface since this session connected (reset on reconnect).
-                val session = if (s.online) try { a.pppCounters()[s.username] } catch (e: Exception) { null } else null
-                val dish = dishes.value.firstOrNull { it.user == s.username }
-                val sector = sectors.value.firstOrNull { it.num == s.info.sector }
-                report.value = ReportState(false, 1f, buildReportAr(s, prof, downs, ups, ping, session, dish, sector, seconds))
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                report.value = ReportState(false, 0f, error = e.message ?: tr("Request failed"))
-            }
+    suspend fun serverTraffic(user:String):org.json.JSONObject? {
+        val conn=activeConn() ?: return null
+        val token=session.token ?: return null
+        val host=conn.tunnelHost
+        val serial=if(host.isNullOrBlank()) api()?.identity()?.serial else null
+        return withContext(Dispatchers.IO) {
+            val rows=ServerApi.routers(token)
+            val row=(0 until rows.length()).map { rows.getJSONObject(it) }.singleOrNull { if(host.isNullOrBlank()) !serial.isNullOrBlank() && it.optString("serial").equals(serial,true) else it.optString("tunnel_ip")==host }
+            if(row==null) null else ServerApi.traffic(token,row.getInt("id"),user)
         }
     }
 
-    private fun buildReportAr(
-        s: Subscriber, prof: Profile?, downs: List<Long>, ups: List<Long>, ping: PingResult?,
-        session: Pair<Long, Long>?, dish: DishWatch?, sector: Sector?, seconds: Int
-    ): String {
-        val sb = StringBuilder()
-        sb.append("مرحباً ").append(s.label).append("،\n")
-        sb.append("هذا تقرير عن اشتراكك في الإنترنت:\n\n")
-        sb.append("• الحساب: ").append(s.username).append("\n")
-        val rate = prof?.rateLimit.orEmpty()
-        sb.append("• الباقة: ").append(s.profile)
-        if (rate.isNotBlank()) sb.append(" (").append(rate).append(")")
-        sb.append("\n")
-        if (s.online) {
-            val up = rosSeconds(s.uptime)
-            sb.append("• الحالة: متصل")
-            if (up > 0) sb.append(" منذ ").append(durationAr(up))
-            sb.append("\n")
-        } else {
-            val off = secondsSince(s.lastLoggedOut)
-            sb.append("• الحالة: غير متصل")
-            if (off != null) sb.append(" منذ ").append(durationAr(off))
-            sb.append("\n")
-            disconnectHint(s.lastReason)?.let { sb.append("• سبب آخر انقطاع: ").append(it.second).append("\n") }
-        }
-        if (downs.isNotEmpty()) {
-            sb.append("\nقياس السرعة الفعلية لمدة ").append(durationAr(seconds.toLong())).append(":\n")
-            sb.append("• متوسط التحميل: ").append(mbps(downs.average().toLong())).append(" ميغابت/ث\n")
-            sb.append("• أعلى تحميل: ").append(mbps(downs.max())).append(" ميغابت/ث\n")
-            sb.append("• متوسط الرفع: ").append(mbps(ups.average().toLong())).append(" ميغابت/ث\n")
-            sb.append("• أعلى رفع: ").append(mbps(ups.max())).append(" ميغابت/ث\n")
-        }
-        if (ping != null) {
-            sb.append("\nجودة الخط:\n")
-            if (ping.avgMs == null) sb.append("• لا يوجد رد على الاختبار\n")
-            else {
-                sb.append("• زمن الاستجابة: ").append(String.format(java.util.Locale.US, "%.1f", ping.avgMs)).append(" ms\n")
-                sb.append("• فقد الحزم: ").append(ping.lossPercent).append("%\n")
-            }
-        }
-        if (session != null) {
-            val up = rosSeconds(s.uptime)
-            sb.append("\nالاستهلاك منذ اتصال الحساب")
-            if (up > 0) sb.append(" (منذ ").append(durationAr(up)).append(")")
-            sb.append(":\n• تحميل: ").append(formatBytes(session.first)).append("\n• رفع: ").append(formatBytes(session.second)).append("\n")
-        }
-        val findings = mutableListOf<String>()
-        if (sector != null && sector.isDown) findings += "السكتر الذي تتصل به متوقف حالياً وسنعالج العطل."
-        if (dish != null && dish.isDown) findings += "جهاز الاستقبال (الصحن) لا يستجيب، تأكد من وصل الكهرباء والكبل."
-        if (ping != null && ping.lossPercent >= 5) findings += "هناك فقد في الحزم قد يسبب بطئاً أو تقطعاً."
-        if (downs.isNotEmpty() && prof != null) {
-            val limit = prof.rateLimit.substringAfter("/", "").substringBefore(" ")
-            val cap = parseRateBps(limit)
-            if (cap > 0 && downs.max() >= cap * 0.85) findings += "استهلاكك وصل إلى حد باقتك، السرعة طبيعية ضمن الباقة."
-        }
-        if (findings.isEmpty() && s.online) findings += "لا توجد مشكلة ظاهرة من جهتنا، يرجى إعادة تشغيل الراوتر لديك وتجربة جهاز آخر."
-        if (findings.isNotEmpty()) {
-            sb.append("\nالملاحظات:\n")
-            findings.forEach { sb.append("• ").append(it).append("\n") }
-        }
-        return sb.toString().trim()
+    val collectPpp=MutableStateFlow<Boolean?>(null)
+    fun readCollector() { collectPpp.value=null; val a=api()?:return
+        viewModelScope.launch { collectPpp.value=runCatching { a.trafficEnabled() }.getOrNull() }
     }
+    fun setCollector(on:Boolean)=exec(tr("Settings updated")) { a ->
+        a.enableTraffic(on)
+        collectPpp.value=a.trafficEnabled()
+    }
+    fun repairNow()=exec(tr("Settings updated")) { a ->
+        val token=session.token ?: error(tr("Sign in again"))
+        val rows=withContext(Dispatchers.IO){ServerApi.routers(token)}
+        val host=activeConn()?.tunnelHost
+        val row=(0 until rows.length()).map{rows.getJSONObject(it)}.singleOrNull{ !host.isNullOrBlank() && it.optString("tunnel_ip")==host }
+            ?: error("Run the router setup wizard")
+        val serial=a.identity().serial
+        check(!serial.isNullOrBlank() && row.optString("serial").equals(serial,true)) { "Verify router identity in setup" }
+        val specs=withContext(Dispatchers.IO){ServerApi.schedulerSpecs(token,row.getInt("id"))}
+        val before=a.inspectSetup(specs)
+        check(before.tunnelThere && before.token!=null) { "Run the router setup wizard" }
+        check(a.matchesHubIdentity(row.optString("public_key"))) { "Verify WireGuard identity in setup" }
+        a.ensureHubRoute(requireNotNull(host))
+        a.ensureTunnelRule(if(a.connection().useHttps) a.connection().port else com.ispmanager.app.data.RouterSetup.REST_PORT,com.ispmanager.app.data.RouterSetup.TUNNEL_NET,com.ispmanager.app.data.RouterSetup.TUNNEL_IF)
+        a.repairSchedulers(before.problems,before.token)
+        a.ensureTempSweeper()
+        a.migrateTags()
+        collectPpp.value=a.trafficEnabled()
+        check(a.inspectSetup(specs).healthy) { "Check router scheduler permissions" }
+    }
+
+    fun runReport(s: Subscriber) {
+        val a=api() ?: return
+        reportJob?.cancel()
+        report.value=ReportState(true,0f)
+        reportJob=viewModelScope.launch {
+            try {
+                val sector=sectors.value.firstOrNull { it.num==s.info.sector }
+                val traffic=async { kotlinx.coroutines.withTimeoutOrNull(7500L) { runCatching { serverTraffic(s.username) }.getOrNull() } }
+                val wan=async { runCatching {
+                    val name=appPrefs.wanPort.ifBlank { a.defaultRouteInterface().orEmpty() }
+                    if(name.isBlank()) null else a.trafficNow(listOf(name))[name]?.let {
+                        val cap=capacity().toDoubleOrNull()?:0.0
+                        name+" ↓ "+bps(it.first)+" ↑ "+bps(it.second)+(if(cap>0) " • "+(100*it.first/(cap*1e6)).toInt()+"% من سعة التحميل" else " • السعة غير محددة")
+                    }
+                }.getOrNull() }
+                val checks=listOf("الإنترنت" to "8.8.8.8","البوابة" to "",
+                    "السكتر" to sector?.host.orEmpty(),"الصحن" to s.info.dishIp,
+                    "الحساب" to if(s.online) s.address else "").map { (label,ip) ->
+                    async {
+                        val addr=if(label=="البوابة") runCatching{a.defaultGateway()}.getOrNull().orEmpty() else ip
+                        val ping=if(addr.isBlank()) null else runCatching { a.ping(addr,5) }.getOrNull()
+                        Triple(label,addr,ping)
+                    }
+                }.awaitAll()
+                val rates=profiles.value.firstOrNull{it.name==s.profile}?.rateLimit.orEmpty().substringBefore(' ').split('/')
+                val upCap=parseRateBps(rates.first())
+                val downCap=parseRateBps(rates.last())
+                val data=traffic.await()
+                val line=wan.await()
+                val findings=mutableListOf<String>()
+                if(!s.online) findings+="الحساب غير متصل حالياً."
+                val client=StringBuilder("📡 تقرير فحص الإنترنت\n")
+                if(s.info.name.isNotBlank() && !s.info.name.any { it=='.' || it==':' }) client.appendLine(s.info.name)
+                val owner=StringBuilder("الحساب "+s.username+" • "+s.label+"\nالسكتر "+(sector?.name?:"—")+"\nWAN "+(line?:"غير متاح")+"\n")
+                fun both(msg:String){client.appendLine(msg);owner.appendLine(msg)}
+                both(java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")))
+                both(if(s.online) "الحساب متصل منذ "+s.uptime else "الحساب غير متصل")
+                if(downCap>0 && upCap>0) both("الباقة ↓ "+bps(downCap)+" ↑ "+bps(upCap))
+                owner.appendLine("البروفايل "+s.profile)
+                for((label,ip,p) in checks){
+                    val summary=when {
+                        p==null || p.sent==0 -> "⚪ قياس غير متاح"
+                        p.received==0 -> "🔴 لم يستجب للفحص"
+                        p.lossPercent>0 -> "🟠 فقدان "+p.lossPercent+"%"
+                        else -> "🟢 استجابة طبيعية"
+                    }
+                    client.appendLine(label+" • "+summary)
+                    owner.appendLine(label+" "+ip+" "+summary+" "+(p?.avgMs?.toInt()?.toString()?:"—")+" ms • "+(p?.lossPercent?.toString()?:"—")+"%")
+                    if(p!=null && p.sent>0 && p.lossPercent>0) findings+="تحقق من اتصال "+label+"، قد يكون هناك فقد أو حجب لطلبات الفحص."
+                }
+                if(data!=null && !data.optBoolean("stale") && data.optInt("count")>0){
+                    val d=data.getJSONObject("down")
+                    val u=data.getJSONObject("up")
+                    both("آخر "+data.getInt("seconds")+" ثانية من القياسات المتاحة")
+                    both("المتوسط ↓ "+bps(d.getLong("avg"))+" ↑ "+bps(u.getLong("avg")))
+                    owner.appendLine("الذروة ↓ "+bps(d.getLong("peak"))+" ↑ "+bps(u.getLong("peak")))
+                    if(downCap>0 && d.getLong("avg")>downCap) findings+="متوسط التحميل أعلى من سرعة الباقة."
+                    if(upCap>0 && u.getLong("avg")>upCap) findings+="متوسط الرفع أعلى من سرعة الباقة."
+                } else both("لا توجد قياسات ترافيك حديثة كافية.")
+                if(data!=null){
+                    val rows=data.getJSONArray("days")
+                    val dates=(0 until rows.length()).map {rows.getJSONObject(it)}
+                    val today=data.getString("today")
+                    for((title,key) in listOf("اليوم" to today,"الشهر ضمن آخر 30 يوماً" to today.take(7))){
+                        val days=dates.filter { it.getString("date").startsWith(key) }
+                        if(days.isNotEmpty()) owner.appendLine(title+" ↓ "+formatBytes(days.sumOf{it.getLong("down")})+" ↑ "+formatBytes(days.sumOf{it.getLong("up")})+" • الانقطاعات المرصودة "+days.sumOf{it.optInt("drops")}+" • فترات ناقصة "+days.sumOf{it.optInt("gaps")})
+                    }
+                }
+                both(if(findings.isEmpty()) "لا يظهر عطل مؤكد من القياسات المتاحة." else findings.joinToString("\n"))
+                report.value=ReportState(false,1f,client.toString(),owner=owner.toString())
+            } catch(e:kotlinx.coroutines.CancellationException){ throw e }
+            catch(e:Exception){report.value=ReportState(false,0f,error=e.message?:tr("Request failed"))}
+        }
+    }
+
+    private fun bps(value:Long)=com.ispmanager.app.service.wanRate(value)
 
     /** "8M" -> 8_000_000; "512k" -> 512_000. Returns 0 when it cannot be read. */
     private fun parseRateBps(t: String): Long {
@@ -537,6 +554,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- open speed ----------------------------------------------------------------
 
+    fun timedFree(s:Subscriber,minutes:Int)=exec(tr("Settings updated")){ a ->
+        a.timedSpeed(s.username,s.address,minutes)
+        freeQueues.value=a.listFreeQueues()
+    }
+    fun refreshQueues() { val a=api()?:return
+        viewModelScope.launch { runCatching {freeQueues.value=a.listFreeQueues()} }
+    }
     fun freeAll() = freeQueues.value.firstOrNull { it.name == "free-all" }
     fun freeOf(user: String) = freeQueues.value.firstOrNull { it.name == "free-u-$user" }
 
@@ -1443,7 +1467,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- connection checks on the main screen ---------------------------------
 
     /** One check: average time and packet loss, or why it could not be read. */
-    class MonitorReading(val avgMs: Double?, val lossPercent: Int?, val error: String? = null)
+    class MonitorReading(val avgMs: Double?, val lossPercent: Int?, val error: String? = null,val service:String?=null)
 
     val monitor = MutableStateFlow<Map<String, MonitorReading>>(emptyMap())
 
@@ -1485,6 +1509,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val readings = kotlinx.coroutines.coroutineScope {
             targets.map { (key, address) ->
                 async {
+                    if(key=="server") return@async key to withContext(Dispatchers.IO) {
+                        val start=System.nanoTime()
+                        try {
+                            val state=ServerApi.health()
+                            MonitorReading((System.nanoTime()-start)/1e6,0,service=state)
+                        } catch(e:com.ispmanager.app.data.ServerException) {
+                            MonitorReading(null,100,service=when {
+                                e.message=="database unavailable" -> "Database unavailable"
+                                e.code>0 -> "Service unavailable"
+                                else -> "Unreachable"
+                            })
+                        }
+                    }
                     key to try {
                         val r = a.ping(address, 4)
                         MonitorReading(r.avgMs, r.lossPercent)
@@ -1540,6 +1577,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ?: try { a.listPorts().firstOrNull { it.type == "ether" && it.running }?.name } catch (e: Exception) { null }
     }
 
+    fun capacity()=application.getSharedPreferences("line_mbps",0).getString(activeId.value.orEmpty(),"").orEmpty()
+    fun setCapacity(value:String) { application.getSharedPreferences("line_mbps",0).edit().putString(activeId.value.orEmpty(),value).apply() }
     fun chosenWan(): String = appPrefs.wanPort
 
     fun setWanPort(name: String) {

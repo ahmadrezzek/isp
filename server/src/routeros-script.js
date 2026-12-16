@@ -150,13 +150,33 @@ function spliceToken(src) {
  * there is one place to change them. `policy` is what the scheduler needs and nothing more: the app's limited
  * user can only create schedulers whose policy it holds itself.
  */
-export function schedulerSpecs(baseUrl, routerId) {
+function trafficSource(id, hub, port) {
+  const url = 'http://' + safeIp(hub) + ':' + safeNumber(port) + '/routers/' + safeNumber(id) + '/traffic'
+  const send = last => '/tool fetch url="' + url + '" http-method=post http-max-redirect-count=0 output=none http-data=($stamp . "|" . $part . "|' + last + '\\n" . $buf)'
+  return [
+    ':if ([:len [/interface wireguard find where name="wg-isp" and running=yes]] = 0) do={:return}',
+    ':if ([:len [/ip route find where dst-address="10.99.0.0/16" and gateway="wg-isp" and active=yes]] = 0) do={:return}',
+    ':local stamp [:tostr [:timestamp]]',
+    ':local part 0', ':local buf ""',
+    ':foreach item in=[/interface print stats as-value where type="pppoe-in" and running=yes] do={',
+    ':local nm ($item->"name")',
+    ':if (([:pick $nm 0 7] = "<pppoe-") && ([:pick $nm ([:len $nm] - 1) [:len $nm]] = ">")) do={',
+    ':local un [:pick $nm 7 ([:len $nm] - 1)]',
+    ':local row (($item->"tx-byte") . "|" . ($item->"rx-byte") . "|" . ($item->".id") . "|" . $un . "\\n")',
+    ':if (([:len $buf] + [:len $row]) > 3800) do={',
+    send(0), ':set part ($part + 1)', ':set buf ""', '}',
+    ':set buf ($buf . $row)', '}', '}', send(1)
+  ].join('\n')
+}
+
+export function schedulerSpecs(baseUrl, routerId, hub='10.99.0.1', port=8080) {
   const base = safeUrl(baseUrl);
   const rid = safeNumber(routerId);
   return [
     { name: 'aramtek-heartbeat', interval: '1m', policy: 'read,write,test', onEvent: heartbeatSource(base, rid) },
     { name: 'aramtek-backup', interval: BACKUP_POLL, policy: 'ftp,read,write,test,sensitive', onEvent: backupSource(base, rid) },
     { name: 'aramtek-backup-bin', interval: BACKUP_BINARY_POLL, policy: 'ftp,read,write,test,sensitive', onEvent: backupBinarySource(base, rid) },
+    { name: 'aramtek-traffic', interval: '10s', policy:'read,write,test', onEvent:trafficSource(rid,hub,port) },
   ];
 }
 
@@ -164,7 +184,7 @@ export function schedulerSpecs(baseUrl, routerId) {
 // Must match the hub's WireGuard network (10.99.0.0/16).
 const TUNNEL_NET = '10.99.0.0/16';
 
-export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endpoint, endpointPort, serverTunnelIp, tunnelIp, baseUrl }) {
+export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endpoint, endpointPort, serverTunnelIp, tunnelIp, baseUrl, trafficPort=8080 }) {
   const base = safeUrl(baseUrl);
   const rid = safeNumber(routerId);
   const tok = safeToken(enrollToken);
@@ -198,14 +218,14 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
     '/interface wireguard',
     ':if ([:len [find name="wg-isp"]] > 0) do={remove [find name="wg-isp"]}',
     '# --- fresh setup ----------------------------------------------------------------------------',
-    'add name="wg-isp" listen-port=13231 comment="ARAM-TEK"',
+    'add name="wg-isp" listen-port=13231 comment="ARAM-TEK - Management Tunnel"',
     ':local pub [/interface wireguard get [find name="wg-isp"] public-key]',
     '/interface wireguard peers',
-    `add interface="wg-isp" public-key="${serverKey}" endpoint-address=${ep} endpoint-port=${port} allowed-address=${TUNNEL_NET} persistent-keepalive=25s comment="aramtek-server"`,
+    `add interface="wg-isp" public-key="${serverKey}" endpoint-address=${ep} endpoint-port=${port} allowed-address=${TUNNEL_NET} persistent-keepalive=25s comment="ARAM-TEK - Management Tunnel"`,
     '/ip address',
-    `add address=${ownTunnel}/32 interface="wg-isp" comment="aramtek"`,
+    `add address=${ownTunnel}/32 interface="wg-isp" comment="ARAM-TEK - Management Tunnel"`,
     ':if ([:len [/ip route find where comment="ARAM-TEK return"]] > 0) do={/ip route remove [/ip route find where comment="ARAM-TEK return"]}',
-    `:if ([:len [/ip route find where dst-address="${TUNNEL_NET}" and gateway="wg-isp"]] = 0) do={/ip route add dst-address=${TUNNEL_NET} gateway=wg-isp comment="ARAM-TEK return"}`,
+    `:if ([:len [/ip route find where dst-address="${TUNNEL_NET}" and gateway="wg-isp"]] = 0) do={/ip route add dst-address=${TUNNEL_NET} gateway=wg-isp comment="ARAM-TEK - Management Tunnel - Return"}`,
     // The server's answer is saved to a file and read back. "output=user as-value" returns an EMPTY data field when
     // the script is run over REST (the setup wizard does that; seen on 7.24: "It said: []"), and a file works the same
     // in a terminal, a scheduler and REST. The file holds the router token for a moment, so it is removed at once.
@@ -223,12 +243,18 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
     ':if ([:len $rtoken] = 0) do={:do {:local j [:deserialize from=json value=$raw]; :set rtoken ($j->"router_token")} on-error={}}',
     ':if ([:len $rtoken] = 0) do={:local shown [:tostr $raw]; :if ([:len $shown] > 160) do={:set shown [:pick $shown 0 160]}; :error ("enrollment failed: the server answer had no router token. It said: [" . $shown . "]. Check the router clock and that the enrollment script is a fresh one.")}',
     '/system scheduler',
+    ':if ([:len [find name="aramtek-traffic"]] = 0) do={',
+    `add name="aramtek-traffic" interval=10s policy=read,write,test comment="ARAM-TEK - PPP Traffic Statistics" on-event="${rsEscape(trafficSource(rid,hubTunnel,trafficPort)).replaceAll('\n','\\n')}"`,
+    '}',
     `:local ev ${evExpr}`,
     'add name="aramtek-heartbeat" interval=1m on-event=$ev',
     `:local evb ${evbExpr}`,
     `add name="aramtek-backup" interval=${BACKUP_POLL} on-event=$evb`,
     `:local evbb ${evbBinExpr}`,
     `add name="aramtek-backup-bin" interval=${BACKUP_BINARY_POLL} on-event=$evbb`,
+    'set [find name="aramtek-heartbeat"] comment="ARAM-TEK - Server Heartbeat"',
+    'set [find name="aramtek-backup"] comment="ARAM-TEK - Automatic Backup"',
+    'set [find name="aramtek-backup-bin"] comment="ARAM-TEK - Automatic Backup - Binary"',
     `:put "ARAM-TEK: enrolled fresh. Heartbeat runs every minute; the configuration is backed up to the server when it changes (checked every ${BACKUP_POLL}) and a full binary backup is sent once a day."`,
     '',
   ].join('\n');

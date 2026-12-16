@@ -31,6 +31,8 @@ internal fun HotspotDirectoryTab(vm: AppViewModel, sessions: Boolean) {
     val owner = LocalLifecycleOwner.current
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     key(conn, outside, sessions) {
+        var selected by remember { mutableStateOf(setOf<String>()) }
+        var menu by remember { mutableStateOf(emptyList<HsEntry>()) }
         var rows by remember { mutableStateOf<List<HsEntry>>(emptyList()) }
         var error by remember { mutableStateOf<String?>(null) }
         var refresh by remember { mutableStateOf(0) }
@@ -45,6 +47,7 @@ internal fun HotspotDirectoryTab(vm: AppViewModel, sessions: Boolean) {
             }
             val api = RouterApi(conn)
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var last=0L
                 do {
                     busy = true
                     try {
@@ -52,7 +55,17 @@ internal fun HotspotDirectoryTab(vm: AppViewModel, sessions: Boolean) {
                             rows = emptyList()
                             error = tr("Waiting for the secure tunnel")
                         } else {
-                            rows = api.hotspotDirectoryRows(sessions)
+                            val next=api.hotspotDirectoryRows(sessions)
+                            val now=android.os.SystemClock.elapsedRealtime()
+                            val previous=rows.associateBy{it.id}
+                            rows=if(!sessions || last==0L || now<=last) next else next.map { r ->
+                                val old=previous[r.id]
+                                if(old==null || old.name!=r.name || r.downloaded<old.downloaded || r.uploaded<old.uploaded) r
+                                else r.copy(rate="↓ "+com.ispmanager.app.service.wanRate((r.downloaded-old.downloaded)*8000/(now-last))+
+                                    " ↑ "+com.ispmanager.app.service.wanRate((r.uploaded-old.uploaded)*8000/(now-last)))
+                            }
+                            last=now
+                            selected=selected.intersect(rows.map{it.id}.toSet())
                             error = null
                         }
                     } catch (e: CancellationException) { throw e }
@@ -66,6 +79,8 @@ internal fun HotspotDirectoryTab(vm: AppViewModel, sessions: Boolean) {
             rows.filter { it.matches(query) && (filter == "All" || filter == it.status ||
                 (filter == "Other accounts" && !it.managed)) }
         }
+        if(menu.isNotEmpty() && conn!=null) HsActions(vm,remember(conn){RouterApi(conn)},menu,sessions,outside,
+            done={menu=emptyList();selected=emptySet();refresh++},close={menu=emptyList()})
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tr(if (sessions) "Online sessions" else "Card list") + "  ${visible.size} / ${rows.size}", modifier = Modifier.weight(1f))
@@ -81,6 +96,10 @@ internal fun HotspotDirectoryTab(vm: AppViewModel, sessions: Boolean) {
                     }
                 }
             }
+            if(!sessions && selected.isNotEmpty()) Row {
+                TextButton(onClick={menu=rows.filter {it.id in selected}}){Text(tr("Manage")+" ("+selected.size+")")}
+                TextButton(onClick={selected=emptySet()}){Text("Clear")}
+            }
             error?.let { Text(it, color = Ui.Bad, fontSize = 13.sp) }
             if (visible.isEmpty() && !busy && error == null) Text("No matching records.",color = Ui.Muted)
             key(query,filter) {
@@ -88,9 +107,14 @@ internal fun HotspotDirectoryTab(vm: AppViewModel, sessions: Boolean) {
                     items(visible) { r ->
                         SectionCard {
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                if(!sessions) androidx.compose.material3.Checkbox(checked=r.id in selected,onCheckedChange={
+                                    selected=if(it) selected+r.id else selected-r.id
+                                })
                                 Text(r.name, modifier=Modifier.weight(1f))
                                 Text(tr(r.status), color = if (r.status in listOf("Disabled","Expired")) Ui.Bad else Ui.Good, fontSize=13.sp)
                             }
+                            if(r.rate.isNotEmpty()) Text(r.rate,color=Ui.Good)
+                            TextButton(onClick={menu=listOf(r)}) {Text("Manage")}
                             if (r.profile.isNotBlank()) KeyValue("Profile", r.profile)
                             if (r.batch.isNotBlank()) KeyValue("Batch",r.batch)
                             if (r.validity.isNotBlank()) KeyValue("Validity",r.validity)

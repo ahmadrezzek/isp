@@ -148,9 +148,16 @@ describe('script generation', () => {
   test('the scheduler specs the app repairs from are exactly what the enrollment script stores', () => {
     const s = buildEnrollScript(ARGS);
     const specs = schedulerSpecs('https://aramtek.tech', 7);
-    assert.deepEqual(specs.map((x) => x.name), ['aramtek-heartbeat', 'aramtek-backup', 'aramtek-backup-bin']);
+    assert.deepEqual(specs.map((x) => x.name), ['aramtek-heartbeat', 'aramtek-backup', 'aramtek-backup-bin', 'aramtek-traffic']);
     const expr = { 'aramtek-heartbeat': 'ev', 'aramtek-backup': 'evb', 'aramtek-backup-bin': 'evbb' };
     for (const x of specs) {
+      if(x.name==='aramtek-traffic'){
+        assert.equal(x.interval,'10s')
+        assert.ok(x.onEvent.includes('http://10.99.0.1:8080/routers/7/traffic'))
+        assert.ok(s.includes(rsEscape(x.onEvent).replaceAll('\n','\\n')))
+        assert.ok(!x.onEvent.includes('$RTOKEN'))
+        continue
+      }
       assert.equal((x.onEvent.match(/\$RTOKEN/g) ?? []).length, 1, `${x.name}: one token placeholder`);
       assert.equal(storedScript(s, expr[x.name]), x.onEvent.replace('$RTOKEN', TOKEN), `${x.name}: same text as the enrollment script`);
       assert.match(s, new RegExp(`^add name="${x.name}" interval=${x.interval} on-event=\\$${expr[x.name]}$`, 'm'), `${x.name}: same interval`);
@@ -299,9 +306,9 @@ describe('enrollment and heartbeat over HTTP', () => {
     const r = await call('GET', `/routers/${routerId}/schedulers`, undefined, { Authorization: `Bearer ${clientToken}` });
     assert.equal(r.status, 200, r.text);
     assert.equal(r.body.token_placeholder, '$RTOKEN');
-    assert.deepEqual(r.body.schedulers.map((x) => x.name), ['aramtek-heartbeat', 'aramtek-backup', 'aramtek-backup-bin']);
+    assert.deepEqual(r.body.schedulers.map((x) => x.name), ['aramtek-heartbeat', 'aramtek-backup', 'aramtek-backup-bin', 'aramtek-traffic']);
     for (const x of r.body.schedulers) {
-      assert.equal((x.on_event.match(/\$RTOKEN/g) ?? []).length, 1, `${x.name}: placeholder once`);
+      assert.equal((x.on_event.match(/\$RTOKEN/g) ?? []).length, x.name==='aramtek-traffic'?0:1, `${x.name}: placeholder once`);
       assert.ok(x.interval && x.policy, `${x.name}: interval and policy given`);
       assert.ok(x.on_event.includes(`/routers/${routerId}/`), `${x.name}: points at this router`);
     }
@@ -328,6 +335,18 @@ describe('enrollment and heartbeat over HTTP', () => {
     const r = await call('POST', `/routers/${routerId}/ping`, { public_key: 'PUBKEYROUTER0000000000000000000000000001=' }, { Authorization: `Bearer ${enrollToken}` });
     assert.equal(r.status, 401);
   });
+
+  test('PPP traffic ignores spoofed forwarding headers and protects owner reports',async()=>{
+    const path='/routers/'+routerId+'/traffic'
+    assert.equal((await call('POST',path,{}, {'X-Forwarded-For':'10.99.0.2'})).status,403)
+    assert.equal((await call('GET',path+'?user=joe')).status,401)
+    const headers={Authorization:'Bearer '+clientToken}
+    const report=await call('GET',path+'?user=joe',undefined,headers)
+    assert.equal(report.status,200)
+    assert.equal(report.body.stale,true)
+    assert.equal((await call('GET','/routers/999999/traffic?user=joe',undefined,headers)).status,404)
+    assert.equal((await call('GET','/health')).body.database,'ok')
+  })
 
   test('heartbeats with the long-term token store CPU and memory', async () => {
     const r = await call('POST', `/routers/${routerId}/heartbeat`, { cpu: 12, mem_free: 500000, mem_total: 1000000 }, { Authorization: `Bearer ${globalThis.routerToken}` });

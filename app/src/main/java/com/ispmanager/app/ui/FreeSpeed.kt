@@ -147,31 +147,20 @@ fun FreeSubCard(vm: AppViewModel, s: Subscriber) {
     val q = queues.firstOrNull { it.name == "free-u-" + s.username }
     val active = q != null && !q.disabled
     val target = s.address.takeIf { it.isNotBlank() }?.let { "$it/32" }
-    val stale = active && target != null && !q!!.target.startsWith(s.address)
-
-    SectionCard("Open speed for this subscriber") {
-        Text(
-            when {
-                active -> tr("On for %s. He gets the full speed.", q!!.target)
-                else -> tr("Off. He uses the limit of his package.")
-            },
-            color = if (active) Ui.Good else Ui.Muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp
-        )
-        if (stale) Text("He reconnected with a new address. Update the queue.", color = Ui.Warn, fontSize = 12.sp)
-        Text("Adds a simple queue on his account address with max limit 1G at the top of the list.", color = Ui.Muted, fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            if (!active || stale) {
-                IconAction(Icons.Filled.Speed, if (stale) "Update address" else "Open speed", Modifier.weight(1f), enabled = target != null, tint = Ui.Good) {
-                    vm.saveFree("free-u-" + s.username, target!!, "0s-1d,sun,mon,tue,wed,thu,fri,sat", true, tr("Open speed is on"))
-                }
-            }
-            if (q != null) {
-                if (active) IconAction(Icons.Filled.StopCircle, "Stop", Modifier.weight(1f), tint = Ui.Warn) {
-                    vm.saveFree(q.name, q.target, q.time, false, tr("Stopped"))
-                }
-                IconAction(Icons.Filled.Delete, "Remove", Modifier.weight(1f), tint = Ui.Bad) { vm.removeFree(q) }
-            }
-        }
-        if (target == null && q == null) Text("The subscriber must be online to open his speed.", color = Ui.Muted, fontSize = 12.sp)
+    var choose by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(active,s.username) {
+        while(active) { kotlinx.coroutines.delay(30000); vm.refreshQueues() }
     }
+    androidx.compose.material3.OutlinedButton(modifier=Modifier.fillMaxWidth(),enabled=active || target!=null,
+        onClick={ if(active && q!=null) vm.removeFree(q) else choose=true }){
+        Text(if(active) "Restore package speed" else "Open speed")
+    }
+    if(choose) androidx.compose.material3.AlertDialog(onDismissRequest={choose=false},title={Text("Open speed")},
+        text={ androidx.compose.foundation.layout.Column {
+            for(m in listOf(5,15,30,60,0)) androidx.compose.material3.TextButton(onClick={
+                choose=false
+                if(m>0) vm.timedFree(s,m)
+                else if(target!=null) vm.saveFree("free-u-"+s.username,target,"0s-1d,sun,mon,tue,wed,thu,fri,sat",true,tr("Open speed is on"))
+            }) { Text(if(m==0) tr("Until stopped") else tr("%s minutes",m)) }
+        } },confirmButton={androidx.compose.material3.TextButton(onClick={choose=false}){Text("Cancel")}})
 }

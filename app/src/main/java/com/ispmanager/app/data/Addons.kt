@@ -57,9 +57,9 @@ object Addons {
     const val PORN = "porn"
     const val TTL = "hotspot-ttl"
 
-    const val DNS_TCP = "Force DNS to local router (TCP)"
-    const val DNS_UDP = "Force DNS to local router (UDP)"
-    const val TTL_COMMENT = "BLOCK: Hotspot sharing (TTL)"
+    const val DNS_TCP = "ARAM-TEK - Force DNS TCP"
+    const val DNS_UDP = "ARAM-TEK - Force DNS UDP"
+    const val TTL_COMMENT = "ARAM-TEK - Prevent Hotspot Sharing"
     const val FALLBACK_DNS_SERVERS = "8.8.8.8,8.8.4.4"
 
     val ids = listOf(WHATSAPP, PUBG, SPEED_FREE, SPEED_BLOCK, PORN)
@@ -163,11 +163,10 @@ object Addons {
     const val CACHE_SIZE_KIB = 10000L
     const val MAX_QUERIES = 1000L
 
-    /** The rule that sends every customer's DNS question to the router itself. [wan] is how the traffic from the internet is left out. */
-    fun forceDnsRule(protocol: String, wan: String): List<Pair<String, String>> {
-        require(protocol in setOf("udp", "tcp") && wan.isNotBlank() && !wan.startsWith("!"))
+    fun forceDnsRule(protocol: String): List<Pair<String, String>> {
+        require(protocol in setOf("udp", "tcp"))
         return listOf("chain" to "dstnat", "action" to "redirect", "protocol" to protocol,
-            "dst-port" to "53", "in-interface" to "!$wan")
+            "dst-port" to "53", "to-ports" to "53", "src-address-list" to "ARAMTEK-DNS-CLIENTS")
     }
 
     fun gatewayInterface(immediate: String, gateway: String): String? {

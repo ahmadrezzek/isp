@@ -41,6 +41,12 @@ object ServerApi {
         return data
     }
 
+    fun health():String {
+        val data=call("GET","/health")
+        return if(data.optString("status")=="ok" && data.optString("database")=="ok") "Healthy" else "Unknown"
+    }
+    fun traffic(token:String,id:Int,user:String)=call("GET","/routers/$id/traffic?user="+java.net.URLEncoder.encode(user,"UTF-8"),token=token)
+
     fun publicKey(): String = call("GET", "/licence/public-key").getString("public_key")
 
     /** Returns the session token. Throws ServerException (403 "account pending activation" while waiting). */

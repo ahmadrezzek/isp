@@ -92,6 +92,15 @@ object CardCodec {
         return validity.removeSuffix("d") + "@nobind.com"
     }
 
+    fun changePeriod(old:String,input:String,extend:Boolean):String {
+        val v=input.trim().lowercase().let { if(it.lastOrNull()?.isDigit()==true) it+"d" else it }
+        encode(v)
+        require(v.dropLast(1).toInt() in 1..36500)
+        if(!extend) return v
+        val hours=(rosSeconds(old)+rosSeconds(v))/3600
+        return if(old.endsWith("d") && v.endsWith("d")) (hours/24).toString()+"d" else hours.toString()+"h"
+    }
+
     fun metadata(batch: String, price: String) = "<aram=" + batch + "_" + encodePrice(price) + ">"
 
     /** The price is free text in any currency, so it is written as hex to stay a valid e-mail address. */

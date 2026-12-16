@@ -27,7 +27,6 @@ import com.ispmanager.app.data.Monitor
 import com.ispmanager.app.data.MonitorPrefs
 import com.ispmanager.app.data.RouterApi
 import com.ispmanager.app.data.Snapshot
-import com.ispmanager.app.data.UsageStore
 import com.ispmanager.app.data.WidgetState
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -47,6 +46,7 @@ import kotlinx.coroutines.launch
  */
 class MonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val overlay by lazy { WanOverlay(this) }
     private var speedJob: Job? = null
     private var job: Job? = null
 
@@ -68,7 +68,7 @@ class MonitorService : Service() {
         val settings = MonitorPrefs(this)
         if (!settings.enabled) { job?.cancel(); job = null }
         else if (job?.isActive != true) job = scope.launch { loop() }
-        if (!settings.liveWan) { speedJob?.cancel(); speedJob = null }
+        if (!settings.liveWan) { speedJob?.cancel(); speedJob = null; overlay.update(null) }
         else if (speedJob?.isActive != true) speedJob = scope.launch { speedLoop() }
         if (!settings.enabled && !settings.liveWan) { stopSelf(); return START_NOT_STICKY }
         if (!settings.liveWan) updateOngoing(tr("Background alerts"))
@@ -76,6 +76,7 @@ class MonitorService : Service() {
     }
 
     override fun onDestroy() {
+        overlay.release()
         scope.cancel()
         super.onDestroy()
     }
@@ -87,8 +88,6 @@ class MonitorService : Service() {
         var prevConnId: String? = null
         var failures = 0
         var unreachableSent = false
-        val usage = UsageStore(this)
-        var prevCounters: Map<String, Pair<Long, Long>>? = null
         var lastSectorRead = 0L
 
         while (kotlin.coroutines.coroutineContext.isActive && prefs.enabled) {
@@ -107,7 +106,6 @@ class MonitorService : Service() {
             } else {
                 if (conn.id != prevConnId) {
                     prev = null
-                    prevCounters = null
                     prevConnId = conn.id
                 }
                 try {
@@ -120,7 +118,6 @@ class MonitorService : Service() {
                     val total = snap.subs.size
                     WidgetState(this).save(snap.activeNames.distinct().size, total, snap.sectors.count { it.isDown })
                     StatusWidget.refresh(this)
-                    prevCounters = sampleUsage(api, usage, prevCounters)
                     maybeBackup(api)
                     maybeSalesReports(api)
                     if (System.currentTimeMillis() - lastSectorRead > 120_000L && !readingSectors) {
@@ -168,29 +165,6 @@ class MonitorService : Service() {
             } catch (e: Exception) {
                 // The radio may be unreachable from this network; try again next round.
             }
-        }
-    }
-
-    /** Adds the bytes each subscriber moved since the previous check to today's usage. */
-    private suspend fun sampleUsage(
-        api: RouterApi, usage: UsageStore, before: Map<String, Pair<Long, Long>>?
-    ): Map<String, Pair<Long, Long>>? {
-        return try {
-            val now = api.pppCounters()
-            if (before != null) {
-                val deltas = mutableMapOf<String, Pair<Long, Long>>()
-                for ((u, c) in now) {
-                    val p = before[u]
-                    // A counter that went down means a new session started: count it from zero.
-                    val d = if (p == null || c.first < p.first) c.first else c.first - p.first
-                    val up = if (p == null || c.second < p.second) c.second else c.second - p.second
-                    if (d > 0 || up > 0) deltas[u] = d to up
-                }
-                usage.add(deltas)
-            }
-            now
-        } catch (e: Exception) {
-            before
         }
     }
 
@@ -287,6 +261,7 @@ class MonitorService : Service() {
         var port = ""
         var expires = 0L
         while (kotlin.coroutines.coroutineContext.isActive && settings.liveWan) {
+            var visible:Pair<Long,Long>?=null
             val note = try {
                 val outside = app.outsideNetwork
                 val store = connections
@@ -313,12 +288,14 @@ class MonitorService : Service() {
                     }
                     val rate = if (name.isBlank()) null else client.trafficNow(listOf(name))[name]
                     if (rate == null) ongoing(tr("WAN port unavailable"))
-                    else speedNote(name, rate.first, rate.second)
+                    else { visible=rate; speedNote(name, rate.first, rate.second) }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (_: Exception) { expires = 0L; ongoing(tr("Cannot reach the router")) }
-            if (kotlin.coroutines.coroutineContext.isActive && settings.liveWan)
+            if (kotlin.coroutines.coroutineContext.isActive && settings.liveWan) {
+                overlay.update(visible)
                 getSystemService(NotificationManager::class.java).notify(ONGOING_ID, note)
+            }
             delay(if (power.isInteractive) 3000L else 15000L)
         }
     }

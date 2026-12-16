@@ -307,6 +307,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
             }
                 }
                 "monitor" -> {
+            CollectorOptions(vm)
             SectionCard("Live WAN speed") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Show download speed in the status bar and both rates in the notification.", modifier = Modifier.weight(1f), fontSize = 14.sp)
@@ -317,6 +318,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
                         else setSpeed(on)
                     })
                 }
+                if(speedOn) WanOptions(vm)
             }
             SectionCard("Background alerts") {
                 Row(verticalAlignment = Alignment.CenterVertically) {

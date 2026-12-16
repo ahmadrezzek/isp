@@ -23,7 +23,9 @@ data class TempOpening(
  * when in doubt it closes.
  */
 object TempOpen {
-    const val PREFIX = "aramtek-temp:"
+    const val PREFIX = "ARAM-TEK - Temporary Device Access: "
+    const val LEGACY = "aramtek-temp:"
+    val prefixes = listOf(PREFIX,LEGACY)
     const val SWEEP = "aramtek-temp-sweep"
     const val MIN_PORT = 20000
     const val MAX_PORT = 29999
@@ -56,8 +58,8 @@ object TempOpen {
      * readable time. The same pattern as the hotspot expiry monitor: the end time is stored with `:tostr` and read with `:totime`.
      */
     fun sweepSource(): String {
-        fun block(path: String) = listOf(
-            ":foreach r in=[$path find where comment~\"^$PREFIX\"] do={",
+        fun block(path: String, prefix:String) = listOf(
+            ":foreach r in=[$path find where comment~\"^$prefix\"] do={",
             ":do {",
             ":local c [$path get \$r comment]",
             ":local f [:find \$c \"until=\"]",
@@ -68,7 +70,24 @@ object TempOpen {
             "} on-error={ :do { $path remove \$r } on-error={} }",
             "}",
         )
-        return (listOf(":local now [:timestamp]") + block("/ip firewall nat") + block("/ip firewall filter")).joinToString("\n")
+        val speed = """:foreach q in=[/queue simple find where name~"^free-[uh]-" and comment~"^ARAM-TEK - Unlimited Speed - .* until="] do={
+:do {
+:local note [/queue simple get ZZq comment]
+:local start [:find ZZnote " until="]
+:local endTime [:totime [:pick ZZnote (ZZstart + 7) [:len ZZnote]]]
+:local qname [/queue simple get ZZq name]
+:local who [:pick ZZqname 7 [:len ZZqname]]
+:local addr [:tostr [/queue simple get ZZq target]]
+:local found false
+:if ([:pick ZZqname 0 7] = "free-u-") do={
+:foreach a in=[/ppp active find where name=ZZwho] do={ :if (([/ppp active get ZZa address] . "/32") = ZZaddr) do={ :set found true } }
+} else={
+:foreach a in=[/ip hotspot active find where user=ZZwho] do={ :if (([/ip hotspot active get ZZa address] . "/32") = ZZaddr) do={ :set found true } }
+}
+:if ((ZZnow >= ZZendTime) || (ZZfound = false)) do={ /queue simple remove ZZq }
+} on-error={ :do { /queue simple remove ZZq } on-error={} }
+}""".replace("ZZ","\$")
+        return (listOf(":local now [:timestamp]") + prefixes.flatMap { block("/ip firewall nat",it) + block("/ip firewall filter",it) } + speed).joinToString("\n")
     }
 
     /** The script that opens one device. [minutes] is turned into an end time by the router itself. */

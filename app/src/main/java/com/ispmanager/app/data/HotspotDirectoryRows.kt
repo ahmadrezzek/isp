@@ -6,7 +6,7 @@ import org.json.JSONObject
 data class HsEntry(
     val name: String, val profile: String, val server: String, val address: String, val mac: String,
     val uptime: String, val remaining: String, val uploaded: Long, val downloaded: Long,
-    val batch: String, val validity: String, val status: String, val managed: Boolean
+    val batch: String, val validity: String, val status: String, val managed: Boolean, val id:String, val rate:String=""
 ) {
     fun matches(query: String) = query.isBlank() ||
         listOf(name, profile, server, address, mac, batch).any { it.contains(query.trim(), ignoreCase = true) }
@@ -31,7 +31,7 @@ data class HsEntry(
                 field("address"), field("mac-address"), uptime,
                 field(if (session) "session-time-left" else "limit-uptime"),
                 o.optLong("bytes-in",0L), o.optLong("bytes-out",0L),
-                details?.second.orEmpty(),details?.first.orEmpty(),status,managed)
+                details?.second.orEmpty(),details?.first.orEmpty(),status,managed,field(".id"))
         }
     }
 }

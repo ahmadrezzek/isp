@@ -63,6 +63,7 @@ object SetupHealth {
             val id = row?.optString(".id")
             when {
                 row == null -> SchedulerProblem(spec, null, SchedulerIssue.Missing)
+                spec.name=="aramtek-traffic" && row.optBoolean("disabled") -> null
                 row.optString("disabled") == "true" -> SchedulerProblem(spec, id, SchedulerIssue.Disabled)
                 differentInterval(spec.interval, row.optString("interval")) -> SchedulerProblem(spec, id, SchedulerIssue.Interval)
                 // Without the token the code cannot be compared; the report says it cannot be repaired from here.
