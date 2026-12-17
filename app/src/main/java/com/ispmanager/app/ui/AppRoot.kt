@@ -303,7 +303,8 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 Screen.SetupWizard -> SetupWizardScreen(
                     vm,
                     onDone = { go(Screen.Home) },
-                    onManual = { go(Screen.RouterSettings) }
+                    onManual = { go(Screen.RouterSettings) },
+                    onWinBox = { go(Screen.AddRouter) }
                 )
                 Screen.Activity -> ActivityScreen(vm, onBack = { go(Screen.Settings) })
                 Screen.ApiGuide -> ApiGuideScreen(onBack = { go(Screen.Settings) })

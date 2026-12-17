@@ -38,6 +38,7 @@ class SetupInput(
     val serial: String,
     /** The router offers only an unencrypted connection (port 80). The person has agreed to use it once. */
     val allowPlainHttp: Boolean,
+    val policy: SetupPolicy = SetupPolicy(),
 )
 
 /**
@@ -96,12 +97,12 @@ object RouterSetup {
         var lastError = ""
         val tries = listOf(true to REST_PORT, true to 443, false to 80)
         for ((https, port) in tries) {
-            if (!https && !input.allowPlainHttp) continue
+            if (!https && (!input.allowPlainHttp || !privateSetupHost(input.host))) continue
             val conn = RouterConn(
                 id = "setup", name = "", host = input.host.trim(), port = port,
                 username = input.adminUser.trim(), password = input.adminPassword, useHttps = https, certFingerprint = null
             )
-            val api = RouterApi(conn, readSeconds = 120, connectSeconds = 4)
+            val api = RouterApi(conn, readSeconds = 120, connectSeconds = input.policy.timeout.toLong())
             try {
                 api.systemSummary()
                 if (https) return api
@@ -114,13 +115,14 @@ object RouterSetup {
                 lastError = e.message.orEmpty()
             }
         }
+        if (!privateSetupHost(input.host)) throw SetupFailure(tr("HTTPS unavailable. Connect to the private LAN and check www-ssl in WinBox."))
         if (!input.allowPlainHttp) {
                 throw SetupNeeds(
                     SetupNeeds.Kind.PlainHttp,
                     tr("HTTPS was unavailable. Only allow HTTP on a trusted local network. The admin password will be sent without encryption.")
                 )
         }
-        if (plain != null) return RouterApi(plain, readSeconds = 120, connectSeconds = 4)
+        if (plain != null) return RouterApi(plain, readSeconds = 120, connectSeconds = input.policy.timeout.toLong())
         throw SetupFailure(
             tr("Could not reach the router at %s. Check the address, that the phone is on the router's network, and that the web service (IP > Services > www-ssl or www) is on.", input.host.trim()) +
                 if (lastError.isBlank()) "" else "\n$lastError"
@@ -149,6 +151,19 @@ object RouterSetup {
             report(step, StepState.Running, "")
             val adminApi = connect(input)
             val ident = adminApi.identity()
+            if (!versionAtLeast(ident.version,7,13))
+                throw SetupFailure(tr("Linking needs RouterOS 7.13 or newer. This router has %s. Update it first.",ident.version))
+            try {
+                adminApi.call("POST","/tool/fetch",JSONObject()
+                    .put("url","https://aramtek.tech/health").put("output","none").put("check-certificate","yes"))
+            } catch(e:RouterException) {
+                throw SetupFailure(when {
+                    e.code==401 || e.code==403 -> tr("Check fetch permissions in WinBox (403).")
+                    setupReason(e.message.orEmpty())=="dns" -> tr("DNS failed. Check IP > DNS and resolve aramtek.tech from the router, then retry.")
+                    setupReason(e.message.orEmpty())=="certificate" -> tr("Check the router clock and trusted certificates.")
+                    else -> tr("Cannot reach the health endpoint from the router. Check HTTPS, routing and fetch permissions.")
+                })
+            }
             report(step, StepState.Done, "${ident.model} · v${ident.version}")
 
             val serial = (ident.serial ?: input.serial.trim()).uppercase(Locale.ROOT)
@@ -268,6 +283,11 @@ object RouterSetup {
                 session.saveBaseline(serial,JSONObject(it).put("port",restPort.toString()).toString())
             }
             val routerFingerprint = within(tr("Could not make the router's certificate")) { adminApi.ensureCertificate(CERT) }
+            val pin=routerFingerprint?.takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
+                ?.chunked(2)?.joinToString(":")?.uppercase(Locale.US)
+                ?: throw SetupFailure(tr("Missing SHA-256 certificate fingerprint."))
+            if (!ident.serial.isNullOrBlank() && session.knownBoard(pin)?.let { it!=serial }==true)
+                throw SetupFailure(tr("Certificate already known for another router on this phone."))
             within(tr("Could not add the firewall rule for the tunnel")) { adminApi.ensureTunnelRule(restPort, TUNNEL_NET, TUNNEL_IF) }
             try {
                 within(tr("Could not turn on the secure web service")) { adminApi.enableRestOverTls(CERT, restPort) }
@@ -282,29 +302,25 @@ object RouterSetup {
             report(step, StepState.Running, "")
             val finalConn = RouterConn(
                 id = UUID.randomUUID().toString(), name = name, host = input.host.trim(), port = restPort,
-                username = APP_USER, password = appPassword, useHttps = true, certFingerprint = null, tunnelHost = tunnelIp
+                username = APP_USER, password = appPassword, useHttps = true, certFingerprint = pin, tunnelHost = tunnelIp
             )
             var seen: String? = null
             var lastError = ""
             var tries = 0
-            while (seen == null && tries < 8) {
+            while (seen == null && tries < input.policy.retries) {
+                tries++
                 val api = RouterApi(finalConn, readSeconds = 30, connectSeconds = 6)
                 try {
                     api.systemSummary()
                     seen = api.seenFingerprint
                 } catch (e: RouterException) {
                     lastError = e.message.orEmpty()
-                    tries++
                     delay(1500)
                 }
             }
             if (seen == null) throw SetupFailure(tr("The app's user could not connect on port %s: %s", restPort, lastError))
-            val sameCert = routerFingerprint == null || seen.replace(":", "").equals(routerFingerprint, ignoreCase = true)
-            if (sameCert) {
-                report(step, StepState.Done, if (routerFingerprint == null) tr("Connected") else tr("Connected, certificate verified"))
-            } else {
-                report(step, StepState.Warning, tr("Connected, but the certificate does not match the one the router reports. Run the setup again on a network you trust."))
-            }
+            if (!pin.equals(seen,ignoreCase=true)) throw SetupFailure(tr("Router certificate mismatch."))
+            report(step, StepState.Done, tr("Connected, certificate verified"))
             if(!ident.serial.isNullOrBlank()) session.rememberBoard(seen,serial)
             return finalConn.copy(certFingerprint = seen)
         } catch (e: SetupNeeds) {

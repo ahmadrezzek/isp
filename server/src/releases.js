@@ -136,7 +136,7 @@ const publicRow = (r) => ({
   activated_at: r.activated_at,
 });
 
-export function createReleases(db, cfg) {
+export function createReleases(db, cfg, analytics) {
   const fileOf = (sha) => join(cfg.apkDir, `${sha}.apk`);
   const activeRow = () => db.prepare("SELECT * FROM app_releases WHERE status = 'active'").get();
 
@@ -184,8 +184,10 @@ export function createReleases(db, cfg) {
 
     // Count a download when it starts from the beginning, so a resumed transfer is not counted twice.
     if (start === 0) db.prepare('UPDATE app_releases SET downloads = downloads + 1 WHERE id = ?').run(rel.id);
+    const completed = start === 0 && analytics?.download(req, rel, end === st.size-1 && st.size === rel.size);
     try {
       await pipeline(createReadStream(path, { start, end }), res);
+      if (completed && res.writableFinished) completed();
     } catch { /* the phone dropped the connection; it can resume with a Range request */ }
   }
 

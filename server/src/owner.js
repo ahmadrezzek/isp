@@ -69,7 +69,7 @@ export function createOwner(db, cfg, email, password) {
   return { secret, uri: otpauthUri(secret, e) };
 }
 
-export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push } = {}) {
+export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter } = {}) {
   const limiter = new Limiter(cfg.loginPerMinute, 60_000);
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
 
@@ -168,6 +168,20 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
     if (!s) return fail(res, 401, 'sign in required'), true;
     const actor = `owner:${s.email}`;
 
+    if(parts.length===3 && parts[2]==='setup-center'){
+      res.setHeader('Cache-Control','private, no-store');
+      if(method==='GET')return send(res,200,setupCenter.report()),true;
+      if(method!=='POST'||!/^application\/json/i.test(req.headers['content-type']||''))return fail(res,415,'JSON required'),true;
+      const policy=setupCenter.publish(await readJson(req,1024));
+      if(!policy)return fail(res,409,'تحقق من القيم وحدّث الصفحة'),true;
+      audit(null,actor,'setup.publish',String(policy.revision));
+      return send(res,200,policy),true;
+    }
+    if (method==='GET' && parts.length===3 && parts[2]==='analytics') {
+      res.setHeader('Cache-Control','private, no-store');
+      send(res,200,analytics.report());
+      return true;
+    }
     if(parts[2]==='push'){
       if(method==='GET')return send(res,200,push.status()),true;
       if(method!=='POST'||!/^application\/json/i.test(req.headers['content-type']||''))return fail(res,415,'JSON required'),true;

@@ -45,6 +45,9 @@ import com.ispmanager.app.data.RouterLifecycle
 import com.ispmanager.app.data.RemovalPlan
 import com.ispmanager.app.data.RouterConn
 import com.ispmanager.app.data.RouterSetup
+import com.ispmanager.app.data.ServerApi
+import com.ispmanager.app.data.SetupPolicy
+import com.ispmanager.app.data.setupReason
 import com.ispmanager.app.data.SetupFailure
 import com.ispmanager.app.data.SetupInput
 import com.ispmanager.app.data.SetupNeeds
@@ -78,7 +81,7 @@ private fun guessRouterAddress(context: Context): String {
  * memory only while this screen is open; it is never saved.
  */
 @Composable
-fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit) {
+fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit, onWinBox: () -> Unit = onManual) {
     val context = LocalContext.current
     val session = remember { Session(context) }
     val scope = rememberCoroutineScope()
@@ -97,6 +100,14 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
     val notes = remember { mutableStateMapOf<SetupStep, String>() }
 
     var mode by remember { mutableStateOf(0) }
+    var policy by remember { mutableStateOf(SetupPolicy()) }
+    var share by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val token=session.token ?: return@LaunchedEffect
+        policy=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { ServerApi.setupPolicy(token) }.getOrDefault(SetupPolicy())
+        }
+    }
     val modes=listOf("New installation","Update and repair","Remove ARAM-TEK completely")
     var plan by remember { mutableStateOf<RemovalPlan?>(null) }
     var confirmation by remember { mutableStateOf("") }
@@ -142,11 +153,26 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     }
                     return@launch
                 }
+                val activePolicy=policy
+                val operation=mode
+                val diagnosticToken=session.token?.takeIf { share && activePolicy.revision>0 }
+                val attempt=java.util.UUID.randomUUID().toString().replace("-","")
+                var sequence=0
+                var previous:kotlinx.coroutines.Job?=null
                 val conn: RouterConn = RouterSetup.run(
-                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp), session, repair=mode==1
+                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp,activePolicy), session, repair=operation==1
                 ) { step, state, note ->
                     states[step] = state
                     notes[step] = note
+                    if(diagnosticToken!=null){
+                        val reason=if(state==StepState.Failed) setupReason(note) else "none"
+                        val seq=++sequence
+                        val prior=previous
+                        previous=scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            prior?.join()
+                            runCatching { ServerApi.setupEvent(diagnosticToken,attempt,seq,activePolicy.revision,operation,step,state,reason) }
+                        }
+                    }
                 }
                 // Only now is anything kept on the phone, and only the limited user's login.
                 // Running the wizard again for the same router replaces its saved connection instead of adding a second one.
@@ -194,7 +220,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
             if(mode!=2) Text("The policy permission includes user management. Keep this group exclusive to ispapp.", color = Ui.Warn, fontSize = 13.sp)
             SectionCard {
                 OutlinedTextField(
-                    host, { host = normalizeDigits(it).trim() }, label = { Text("Router address") },
+                    host, { host = normalizeDigits(it).trim(); allowHttp=false; needsHttp=false }, label = { Text("Router address") },
                     singleLine = true, enabled = !running, textStyle = numberStyle(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth()
                 )
@@ -262,6 +288,14 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     (if(unlink) tr("Delete server record and backups") else tr("Server unchanged")),
                     confirm=tr("Remove"),danger=true,onConfirm={confirmDelete=false;start(true)},onDismiss={confirmDelete=false})
             }
+            if(mode!=2){
+                Text(if(policy.revision==0) tr("Using local setup defaults") else
+                    tr("Setup #%s · connect timeout %s s · final attempts %s",policy.revision,policy.timeout,policy.retries))
+                if(policy.revision>0) Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                    Checkbox(checked=share,onCheckedChange={share=it},enabled=!running)
+                    Text(tr("Share setup stages and error categories with support under my account for 30 days. No passwords."))
+                }
+            }
             if(progress.isNotBlank()) Text(progress)
             Button(onClick = { start() }, enabled = !running, modifier = Modifier.fillMaxWidth()) {
                 Text(if(mode==2) "Scan without changes" else if (states.isEmpty()) modes[mode] else "Try again")
@@ -281,6 +315,9 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
             if(mode==2) Text(result) else Text("The router is ready. The app talks to it with its own limited user.", color = Ui.Good, fontSize = 14.sp)
             Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
         } else {
+            if(mode==0) TextButton(onClick=onWinBox,enabled=!running,modifier=Modifier.fillMaxWidth()){
+                Text(tr("New installation via WinBox script"))
+            }
             TextButton(onClick = onManual, enabled = !running, modifier = Modifier.fillMaxWidth()) {
                 Text("I prefer to enter the connection by hand")
             }

@@ -41,6 +41,17 @@ object ServerApi {
         return data
     }
 
+    fun setupPolicy(token:String):SetupPolicy {
+        val p=call("GET","/setup/policy",token=token)
+        return SetupPolicy(p.getInt("revision"),p.getInt("timeout"),p.getInt("retries"))
+    }
+
+    fun setupEvent(token:String, run:String, seq:Int, revision:Int, mode:Int, step:SetupStep, state:StepState, reason:String) {
+        call("POST","/setup/events",JSONObject().put("run",run).put("seq",seq)
+            .put("revision",revision).put("mode",mode).put("stage",step.name)
+            .put("state",state.name).put("reason",reason),token)
+    }
+
     fun health():String {
         val data=call("GET","/health")
         return if(data.optString("status")=="ok" && data.optString("database")=="ok") "Healthy" else "Unknown"

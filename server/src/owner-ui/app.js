@@ -67,13 +67,83 @@
 
   // ---- tabs -----------------------------------------------------------------------
   // 'account' (one client's file) is opened from the accounts list, so the Accounts button stays marked.
+  let setupBusy=false;
+  async function loadSetup(reset=false){
+    if(setupBusy)return;
+    setupBusy=true;
+    try{
+      const d=await api('GET','/setup-center');
+      const form=$('#setup-controls');
+      if(reset||!form.childElementCount){
+        const select=(values,chosen)=>{
+          const n=el('select');
+          for(const v of values)n.append(el('option',{value:v,text:v}));
+          n.value=chosen;
+          return n;
+        };
+        const timeout=select([4,6,10,15],d.policy.timeout);
+        const retries=select([2,4,6,8],d.policy.retries);
+        const publish=el('button',{text:'نشر الإعدادات'});
+        const history=el('select');
+        for(const p of d.history)history.append(el('option',{value:p.revision,text:'#'+p.revision+' · '+p.timeout+' ث · '+p.retries+' محاولات'}));
+        history.onchange=()=>{
+          const p=d.history.find(x=>x.revision===Number(history.value));
+          timeout.value=p.timeout;
+          retries.value=p.retries;
+        };
+        publish.onclick=async()=>{
+          if(!confirm('تطبيق القيم على المحاولات الجديدة في التطبيقات المتوافقة؟'))return;
+          publish.disabled=true;
+          try{
+            await api('POST','/setup-center',{revision:d.policy.revision,timeout:Number(timeout.value),retries:Number(retries.value)});
+            say('تم النشر');
+            form.replaceChildren();
+            await loadSetup(true);
+          }catch(e){say(e.message,true);}
+          finally{publish.disabled=false;}
+        };
+        form.replaceChildren(el('label',{},'نسخ إعدادات إصدار سابق ',history),
+          el('label',{},'مهلة الاتصال الأول بالثواني ',timeout),
+          el('label',{},'محاولات التحقق النهائي ',retries),publish);
+      }
+      const names={Connect:'الاتصال والفحص الأولي',User:'مستخدم التطبيق',Link:'الربط',Access:'الوصول الآمن',Check:'التحقق النهائي',
+        Running:'بدأت',Done:'اكتملت',Failed:'توقفت',Warning:'تحذير',none:'',dns:'حل اسم الخادم',reach:'الاتصال',permission:'بيانات الدخول أو الصلاحيات',certificate:'الشهادة',version:'إصدار النظام',input:'بانتظار إدخال',other:'سبب غير محدد'};
+      const runs=new Map();
+      for(const e of d.events){
+        const k=e.account+'/'+e.run;
+        if(!runs.has(k))runs.set(k,[]);
+        runs.get(k).push(e);
+      }
+      const line=e=>[names[e.stage],names[e.state],names[e.reason]].filter(Boolean).join(' · ');
+      const root=$('#setup-list');
+      const open=new Set(Array.from(root.querySelectorAll('details[open]'),x=>x.dataset.run));
+      const cards=[];
+      for(const [key,steps] of runs){
+        const e=steps.at(-1);
+        const result=e.stage==='Check'&&e.state==='Done'?'نجحت':e.state==='Failed'?'توقفت':'آخر تحديث';
+        const card=el('details',{class:'card','data-run':key},el('summary',{text:
+          'حساب '+e.account+' · '+(e.mode?'إصلاح':'تثبيت')+' · إصدار '+e.revision+' · '+result+' · '+line(e)+' · '+new Date(e.stamp).toLocaleString('ar')}));
+        card.open=open.has(key);
+        for(const x of steps)card.append(el('p',{text:x.seq+' — '+line(x)}));
+        cards.push(card);
+      }
+      root.replaceChildren(el('p',{text:'الإصدار النشط '+d.policy.revision+' · آخر المحاولات المشتركة ('+runs.size+' من 50 كحد أقصى)'}),...cards);
+    }catch(e){say(e.message,true);}
+    finally{setupBusy=false;}
+  }
+  setInterval(()=>{
+    const tab=$('#tab-setup');
+    if(!document.hidden && tab?.getClientRects().length)loadSetup();
+  },10000);
   function showTab(tab) {
     document.querySelectorAll('nav button').forEach((x) => {
       if (x.dataset.tab === (tab === 'account' ? 'accounts' : tab)) x.setAttribute('aria-current', 'page');
       else x.removeAttribute('aria-current');
     });
-    for (const name of ['accounts', 'account', 'audit', 'routers', 'releases', 'prices','support']) $(`#tab-${name}`).classList.toggle('hidden', tab !== name);
+    for (const name of ['accounts', 'account', 'audit', 'routers', 'releases', 'prices','support','analytics','setup']) $(`#tab-${name}`).classList.toggle('hidden', tab !== name);
     $('#backupPanel').classList.add('hidden');
+    if (tab === 'setup') loadSetup(true);
+    if (tab === 'analytics') loadAnalytics();
     if (tab === 'releases') loadReleases();
     if (tab === 'audit') loadAudit();
     if (tab === 'routers') loadRouters();
@@ -554,6 +624,54 @@
       )));
     } catch (err) { say(err.message, true); }
   }
+
+  async function loadAnalytics() {
+    const box=$('#statsBody');
+    const fmt=n=>Number(n||0).toLocaleString('en-US');
+    const card=(title,...kids)=>el('div',{class:'card'},el('h2',{text:title}),...kids);
+    const grid=(...kids)=>el('div',{class:'statsGrid'},...kids);
+    const note=text=>el('p',{class:'muted',text});
+    const table=(headers,rows)=>el('div',{class:'statsScroll'},el('table',{},
+      el('thead',{},el('tr',{},...headers.map(text=>el('th',{text})))),
+      el('tbody',{},...rows.map(row=>el('tr',{},...row.map(text=>el('td',{text,dir:'auto'})))))));
+    $('#statsRefresh').disabled=true;
+    try {
+      const d=await api('GET','/analytics');
+      const sum=(n,k)=>d.days.slice(0,n).reduce((a,b)=>a+b[k],0);
+      const metric=(title,value,caption)=>card(title,el('strong',{text:fmt(value),dir:'ltr'}),note(caption));
+      const labels={direct:'مباشر أو غير معروف',other:'إحالة أخرى','/':'الرئيسية',guide:'الدليل',pricing:'الأسعار',terms:'الشروط',contact:'التواصل',about:'عن التطبيق',refund:'الاسترداد',privacy:'الخصوصية'};
+      const top=(title,items,headers,keys)=>{
+        const rows=Object.entries(items).sort((a,b)=>b[1][keys[0]]-a[1][keys[0]]);
+        return card(title,rows.length?table(headers,rows.map(([k,v])=>[labels[k]||k,...keys.map(x=>fmt(v[x]))])):note('لم تُسجّل بيانات بعد'));
+      };
+      const daily=d.days.map(r=>[r.date,fmt(r.visit),fmt(r.unique),fmt(r.view),fmt(r.start),fmt(r.full)]);
+      const chart=card('آخر ٧ أيام · الزيارات والتنزيلات الكاملة');
+      const peak=Math.max(1,...d.days.slice(0,7).flatMap(r=>[r.visit,r.full]));
+      for(const r of d.days.slice(0,7).reverse()){
+        const bar=(k,label)=>el('div',{class:'statsBar '+k},el('progress',{max:peak,value:r[k],'aria-label':label+' '+r.date}),el('span',{text:fmt(r[k])}));
+        chart.append(el('div',{class:'statsLine'},el('span',{text:r.date.slice(5),dir:'ltr'}),bar('visit','زيارات'),bar('full','تنزيلات')));
+      }
+      const details=el('details',{class:'card'},el('summary',{text:'التفاصيل اليومية • ٣٠ يوماً'}),table(['التاريخ','زيارات','زوار تقديرياً','مشاهدات','بدء APK','كاملة'],daily));
+      box.replaceChildren(
+        note('بتوقيت دمشق · '+d.days[0].date+' · الإحصائيات تبدأ من تفعيل التحديث'),
+        grid(metric('زيارات اليوم',d.days[0].visit,'زوار تقديرياً اليوم: '+fmt(d.days[0].unique)),
+             metric('تنزيلات APK الكاملة اليوم',d.days[0].full,'طلبات بدأت اليوم: '+fmt(d.days[0].start)),
+             metric('نشطون خلال ٥ دقائق',d.active,'تقديري من مشاهدات الصفحات'),
+             metric('إجمالي الزيارات',d.totals.visit,'مشاهدات الصفحات: '+fmt(d.totals.view)),
+             metric('إجمالي التنزيلات الكاملة',d.totals.full,'بدء التنزيل منذ التحديث: '+fmt(d.totals.start)),
+             metric('عدّاد الإصدارات الحالي',d.legacy,'كل مرات البدء للإصدارات المحفوظة، بما فيها السابقة')),
+        card('ملخص الفترات',table(['الفترة','زيارات','مشاهدات','بدء APK','كاملة'],[1,7,30].map((n,i)=>[['اليوم','آخر ٧ أيام','آخر ٣٠ يوماً'][i],...['visit','view','start','full'].map(k=>fmt(sum(n,k)))]))),
+        chart,details,
+        top('الإصدارات • ٣٠ يوماً',d.versions,['الإصدار','مرات البدء','كاملة'],['start','full']),
+        grid(top('مصادر الزيارة • ٣٠ يوماً',d.sources,['المصدر','زيارات','كاملة'],['visit','sourceFull']),
+             top('صفحات الموقع • ٣٠ يوماً',Object.fromEntries(Object.entries(d.pages).map(([k,n])=>[k,{n}])),['الصفحة','مشاهدات'],['n'])),
+        card('كيف تُحسب الأرقام؟',note('تبدأ زيارة جديدة بعد ٣٠ دقيقة من الخمول أو عند منتصف الليل. تتأثر تقديرات الزوار بالشبكات المشتركة وتبدّل العنوان وإعادة تشغيل الخدمة. تُستبعد المعاينات والروبوتات المعروفة من العدادات الجديدة.'),
+             note('التنزيل الكامل يعني انتهاء الخادم من إرسال الملف في استجابة واحدة. لا يثبت حفظ الملف أو تثبيته. لا تُجمع أجزاء الاستكمال. يُنسب التنزيل إلى يوم البدء.'),
+             note('لتمييز المجموعات استخدم رابطاً مثل https://aramtek.tech/?ref=whatsapp1 وغيّر الرقم حتى 999. يُنسب التنزيل لمصدر بداية الزيارة.')));
+    } catch(e){box.replaceChildren(note(e.message));}
+    finally { $('#statsRefresh').disabled=false; }
+  }
+  $('#statsRefresh').onclick=loadAnalytics;
 
   // ---- app releases ------------------------------------------------------------------
   let releaseMaxBytes = 100 * 1024 * 1024;

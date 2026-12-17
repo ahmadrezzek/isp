@@ -281,6 +281,21 @@ describe('publishing and downloading', () => {
     assert.equal(list.body.releases[0].downloads, 1);
   });
 
+  test('site analytics require owner and exclude HEAD, resumed ranges, invalid ranges and health', async () => {
+    assert.equal((await api('GET','/owner/api/analytics',{auth:false})).status,401);
+    const before=(await api('GET','/owner/api/analytics')).body.totals.view||0;
+    await api('GET','/health');
+    await api('GET','/?ref=whatsapp2',{headers:{'user-agent':'browser B'}});
+    await api('GET','/pricing');
+    await api('GET','/guide',{headers:{'user-agent':'WhatsApp/2.1'}});
+    const result=await api('GET','/owner/api/analytics');
+    assert.equal(result.status,200);
+    assert.equal(result.body.totals.start,1);
+    assert.equal(result.body.totals.full,1);
+    assert.equal(result.body.totals.view-before,2);
+    assert.equal(result.body.sources.whatsapp2.visit,1);
+  });
+
   test('latest.json describes the live release', async () => {
     const r = await api('GET', '/download/latest.json', { auth: false });
     assert.equal(r.status, 200);

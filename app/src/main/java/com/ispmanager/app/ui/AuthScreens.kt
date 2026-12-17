@@ -169,7 +169,7 @@ fun AccountGate(content: @Composable () -> Unit) {
                 }
                 Box(Modifier.weight(1f)) {
                     if(manual) AddRouterScreen(onDone=retry)
-                    else SetupWizardScreen(vm,onDone=retry,onManual={manual=true})
+                    else SetupWizardScreen(vm,onDone=retry,onManual={manual=true},onWinBox={manual=true})
                     session.token?.let {SupportCorner(it,true)}
                 }
             }

@@ -3,6 +3,18 @@ package com.ispmanager.app.data
 /** Arabic texts. The key is the English text used in the code; %s placeholders keep their order. */
 object ArabicStrings {
     val map: Map<String, String> = mapOf(
+        "New installation via WinBox script" to "تثبيت جديد بسكربت WinBox",
+        "HTTPS unavailable. Connect to the private LAN and check www-ssl in WinBox." to "تعذر اتصال HTTPS. اتصل بالشبكة المحلية واستخدم عنوان الراوتر الداخلي وتحقق من www-ssl في WinBox.",
+        "Check fetch permissions in WinBox (403)." to "تحقق من صلاحيات Fetch في WinBox ‏(403).",
+        "DNS failed. Check IP > DNS and resolve aramtek.tech from the router, then retry." to "تعذر حل اسم الخادم. راجع IP > DNS في WinBox وتأكد أن الراوتر يستطيع حل اسم aramtek.tech ثم أعد المحاولة.",
+        "Check the router clock and trusted certificates." to "تحقق من ساعة الراوتر والشهادات الموثوقة.",
+        "Cannot reach the health endpoint from the router. Check HTTPS, routing and fetch permissions." to "تعذر الوصول إلى خدمة الفحص من الراوتر. تحقق من HTTPS والتوجيه وصلاحيات Fetch.",
+        "Missing SHA-256 certificate fingerprint." to "تعذر قراءة بصمة SHA-256 لشهادة الراوتر.",
+        "Certificate already known for another router on this phone." to "هذه الشهادة مرتبطة براوتر آخر على هذا الهاتف.",
+        "Router certificate mismatch." to "بصمة شهادة الراوتر غير مطابقة.",
+        "Using local setup defaults" to "تُستخدم إعدادات الاتصال الافتراضية على الهاتف",
+        "Setup #%s · connect timeout %s s · final attempts %s" to "الإعدادات رقم %s · مهلة الاتصال بالثواني %s · محاولات التحقق النهائي %s",
+        "Share setup stages and error categories with support under my account for 30 days. No passwords." to "أوافق على مشاركة مراحل الإعداد وفئات الأخطاء المرتبطة بحسابي مع الدعم لمدة 30 يومًا دون كلمات مرور.",
         "Automatic connection" to "اتصال تلقائي",
         "Local network only" to "الشبكة المحلية فقط",
         "VPN only" to "عبر VPN فقط",

@@ -34,7 +34,7 @@ function siteLinks(cfg, releases, lang = DEFAULT_LANG) {
 // Public pages made of one fragment per language (web-ui/pages/<name>.<lang>.html).
 const CONTENT_PAGES = { '': 'landing', guide:'guide', pricing: 'pricing', about: 'about', contact: 'contact', privacy: 'privacy', terms: 'terms', refund: 'refund' };
 
-export function createWebRoutes(db, cfg, releases) {
+export function createWebRoutes(db, cfg, releases, analytics) {
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
   function pageHeaders(lang, remember) {
     const h = { ...htmlHeaders(), 'Content-Language': lang, Vary: 'Cookie' };
@@ -63,6 +63,7 @@ export function createWebRoutes(db, cfg, releases) {
     const { lang, remember } = langFor(req);
     const name = CONTENT_PAGES[route];
     const body = render(readFileSync(join(UI, 'pages', `${name}.${lang}.html`), 'utf8'), lang, contentVars(name, lang));
+    res.once("finish", () => { if (res.statusCode === 200) analytics?.page(req, route); });
     sendPage(res, lang, remember, buildPage({
       lang, path: route ? `/${route}` : '/', body,
       title: t(lang, `page.${name}.title`), description: t(lang, `page.${name}.desc`),

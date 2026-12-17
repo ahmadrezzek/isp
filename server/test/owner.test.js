@@ -212,6 +212,25 @@ describe('routers and client activity', () => {
     assert.equal(add.status, 201, add.text);
   });
 
+  test('setup policy is owner-only and diagnostics are bounded and scoped',async()=>{
+    const phone={Authorization:'Bearer '+clientToken},staff={Cookie:ownerCookie};
+    const path='/owner/api/setup-center';
+    const policy={timeout:6,retries:4,revision:1};
+    assert.equal((await call('POST',path,policy,phone)).status,401);
+    assert.equal((await call('GET','/setup/policy')).status,401);
+    assert.equal((await call('POST',path,{...policy,timeout:100},staff)).status,409);
+    assert.equal((await call('POST',path,policy,staff)).status,200);
+    assert.equal((await call('POST',path,policy,staff)).status,409);
+    assert.equal((await call('GET','/setup/policy',undefined,phone)).body.revision,2);
+    const event={run:'a'.repeat(32),seq:2,mode:0,revision:2,state:'Failed',stage:'Connect',reason:'dns',account:999,password:'private'};
+    assert.equal((await call('POST','/setup/events',event)).status,401);
+    assert.equal((await call('POST','/setup/events',{...event,reason:'secret'},phone)).status,400);
+    for(const seq of [2,1,2])assert.equal((await call('POST','/setup/events',{...event,seq},phone)).status,200);
+    const rows=(await call('GET',path,undefined,staff)).body.events;
+    assert.deepEqual(rows.map(x=>x.seq),[1,2]);
+    assert.equal(rows[0].account,clientAccountId);
+    assert.equal(rows[0].password,undefined);
+  });
   test('push registration, private send, replies and revocation',async()=>{
     const phone={Authorization:'Bearer '+clientToken},staff={Cookie:ownerCookie};
     const device={token:'A'.repeat(80),binding:'1'.repeat(36),build:2};

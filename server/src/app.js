@@ -40,6 +40,8 @@ import { hashPassword, verifyPassword, sha256, token, nowIso, normalizeEmail, no
 import { createOwnerRoutes } from './owner.js';
 import { createWebRoutes } from './web.js';
 import { createVpnAccess } from './vpn.js';
+import { createSetupCenter } from './setup-center.js';
+import { createAnalytics } from './analytics.js';
 import { createReleases } from './releases.js';
 import {pushService} from './push.js';
 import { createRouterBackups } from './router-backups.js';
@@ -138,14 +140,16 @@ export function createApp(db, cfg, wgAdapter) {
   const keys = loadSigningKeys(cfg.licenceKeyPath);
   // Rate limiters are per app instance, so each server (and each test server) keeps its own counts.
   const loginLimiter = new Limiter(cfg.loginPerMinute, 60_000);
-  const releases = createReleases(db, cfg);
+  const setupCenter=createSetupCenter(db);
+  const analytics = createAnalytics(db);
+  const releases = createReleases(db, cfg, analytics);
   const clientActions = createClientActions(db, cfg);
   const routerBackups = createRouterBackups(db, cfg, { clientActions });
   const vpnAccess = createVpnAccess(db, cfg, wgAdapter);
   const removal = removals(db);
   const push=pushService(db,cfg,releases.active);
-  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push });
-  const webRoutes = createWebRoutes(db, cfg, releases);
+  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter });
+  const webRoutes = createWebRoutes(db, cfg, releases, analytics);
 
   // Constant-time check of the owner's admin key.
   const adminAuthorised = (req) => {
@@ -309,6 +313,16 @@ export function createApp(db, cfg, wgAdapter) {
         return ok(res, { token: raw });
       }
 
+      if(parts[0]==='setup' && parts.length===2){
+        if(!authenticate(req,db))return err(res,401,'unauthorised');
+        res.setHeader('Cache-Control','private, no-store');
+        if(method==='GET'&&parts[1]==='policy')return ok(res,setupCenter.current());
+        if(method==='POST'&&parts[1]==='events'){
+          const status=setupCenter.record(req.account.id,await readBody(req,1024));
+          return status===200?ok(res,{ok:true}):err(res,status,'invalid or excessive setup events');
+        }
+        return err(res,404,'not found');
+      }
       if(parts[0]==='push-device'&&parts.length===1){
         if(!authenticate(req,db))return err(res,401,'unauthorised');
         if(method==='DELETE')db.prepare('DELETE FROM push_devices WHERE device=?').run(req.device.id);
