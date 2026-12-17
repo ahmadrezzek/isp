@@ -495,7 +495,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val name=appPrefs.wanPort.ifBlank { a.defaultRouteInterface().orEmpty() }
                     if(name.isBlank()) null else a.trafficNow(listOf(name))[name]?.let {
                         val cap=capacity().toDoubleOrNull()?:0.0
-                        name+"\n"+TrafficText.rates(it.first,it.second,true)+"\n"+(if(cap>0) (100*it.first/(cap*1e6)).toInt()+"% من سعة التحميل" else "السعة غير محددة")
+                        name+"\n"+TrafficText.rates(it.first,it.second,true)+"\n"+(if(cap>0) (100*it.first/(cap*1e6)).toInt().toString()+"% من سعة التحميل" else "السعة غير محددة")
                     }
                 }.getOrNull() }
                 val checks=listOf("الإنترنت" to "8.8.8.8","البوابة" to "",
