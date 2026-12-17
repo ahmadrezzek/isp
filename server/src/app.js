@@ -34,7 +34,10 @@ import { trafficStore } from './traffic.js';
 
 import { validKey } from './ubuntu.js';
 import { createServer } from 'node:http';
-import { timingSafeEqual } from 'node:crypto';
+import { enrollmentGuards } from './enrollment-guards.js';
+import { render as renderEnrollment } from './script-editor.js';
+import { createVersions } from './script-versions.js';
+import { sign, timingSafeEqual } from 'node:crypto';
 import { loadSigningKeys, signLicence } from './licence.js';
 import { hashPassword, verifyPassword, sha256, token, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, tunnelIpFor } from './util.js';
 import { createOwnerRoutes } from './owner.js';
@@ -140,6 +143,8 @@ export function createApp(db, cfg, wgAdapter) {
   const keys = loadSigningKeys(cfg.licenceKeyPath);
   // Rate limiters are per app instance, so each server (and each test server) keeps its own counts.
   const loginLimiter = new Limiter(cfg.loginPerMinute, 60_000);
+  const versions=createVersions(db);
+  const guards=enrollmentGuards(db);
   const setupCenter=createSetupCenter(db);
   const analytics = createAnalytics(db);
   const releases = createReleases(db, cfg, analytics);
@@ -148,7 +153,7 @@ export function createApp(db, cfg, wgAdapter) {
   const vpnAccess = createVpnAccess(db, cfg, wgAdapter);
   const removal = removals(db);
   const push=pushService(db,cfg,releases.active);
-  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter });
+  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions });
   const webRoutes = createWebRoutes(db, cfg, releases, analytics);
 
   // Constant-time check of the owner's admin key.
@@ -316,7 +321,7 @@ export function createApp(db, cfg, wgAdapter) {
       if(parts[0]==='setup' && parts.length===2){
         if(!authenticate(req,db))return err(res,401,'unauthorised');
         res.setHeader('Cache-Control','private, no-store');
-        if(method==='GET'&&parts[1]==='policy')return ok(res,setupCenter.current());
+        if(method==='GET'&&parts[1]==='policy')return ok(res,{...setupCenter.current(),signed_enrollment:1,tls_binding:1});
         if(method==='POST'&&parts[1]==='events'){
           const status=setupCenter.record(req.account.id,await readBody(req,1024));
           return status===200?ok(res,{ok:true}):err(res,status,'invalid or excessive setup events');
@@ -493,6 +498,11 @@ export function createApp(db, cfg, wgAdapter) {
         const routerId = Number(parts[1]);
         if (!Number.isInteger(routerId) || routerId < 1) return err(res, 400, 'invalid router id');
 
+        if(method==='POST' && parts.length===3 && parts[2]==='tls-binding'){
+          if(!authenticate(req,db))return err(res,401,'unauthorised');
+          const status=guards.check(req.account.id,routerId,await readBody(req,1024));
+          return status===200?ok(res,{verified:true}):err(res,status,'router identity or certificate conflict');
+        }
         if(method==='POST' && parts.length===3 && parts[2]==='removal-grant') {
           if(!authenticate(req,db)) return err(res,401,'unauthorised');
           const body=await readBody(req);
@@ -617,16 +627,22 @@ export function createApp(db, cfg, wgAdapter) {
           const raw = token(32);
           const expires = new Date(Date.now() + cfg.enrollTokenHours * 3600_000).toISOString();
           db.prepare('UPDATE routers SET enroll_hash = ?, enroll_expires = ? WHERE id = ?').run(sha256(raw), expires, routerId);
-          audit(req.account.id, req.account.email, 'router.script', router.serial ?? router.name);
-          const script = buildEnrollScript({
-            routerId, enrollToken: raw,
+          const schedule=versions.issue(router,sha256(raw));
+          audit(req.account.id,req.account.email,'router.script','router '+routerId+' v'+schedule.id);
+          const script = renderEnrollment(buildEnrollScript({
+            schedule,routerId, enrollToken: raw,
             serverPublicKey: cfg.wgServerPublicKey,
             endpoint: cfg.wgEndpoint, endpointPort: cfg.wgPort,
             serverTunnelIp: cfg.wgServerAddress,
             tunnelIp: router.tunnel_ip,
             trafficPort: cfg.port,
             baseUrl: cfg.publicUrl,
-          });
+          }),schedule.editorPlan);
+          const nonce=req.headers['x-aram-challenge'];
+          if(typeof nonce==='string' && /^[0-9a-f]{32}$/.test(nonce)){
+            const message=['ARAM-TEK/enroll/v1',routerId,nonce,sha256(script)].join('\n');
+            res.setHeader('X-Aram-Signature',sign(null,Buffer.from(message),keys.privateKey).toString('base64url'));
+          }
           res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(script) });
           res.end(script);
           return;
@@ -644,7 +660,7 @@ export function createApp(db, cfg, wgAdapter) {
           }
           return ok(res, {
             token_placeholder: '$RTOKEN',
-            schedulers: schedulerSpecs(cfg.publicUrl, routerId, cfg.wgServerAddress, cfg.port).map((x) => ({
+            schedulers: schedulerSpecs(cfg.publicUrl, routerId, cfg.wgServerAddress, cfg.port, versions.active(routerId)).map((x) => ({
               name: x.name, interval: x.interval, policy: x.policy, on_event: x.onEvent,
             })),
           });
@@ -705,6 +721,7 @@ export function createApp(db, cfg, wgAdapter) {
           if(!db.prepare('SELECT 1 FROM routers WHERE id=? AND serial=? AND enroll_hash=?').get(router.id,router.serial,expectedHash)) {
             db.exec('ROLLBACK'); return err(res,409,'enrollment changed');
           }
+          versions.confirm(router.id,sha256(raw));
           slots.activate(db,router,now);
           // The enroll token is single-use: clearing it here means a second run needs a new script.
           db.prepare(`

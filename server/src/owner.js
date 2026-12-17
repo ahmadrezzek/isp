@@ -69,7 +69,7 @@ export function createOwner(db, cfg, email, password) {
   return { secret, uri: otpauthUri(secret, e) };
 }
 
-export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter } = {}) {
+export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions } = {}) {
   const limiter = new Limiter(cfg.loginPerMinute, 60_000);
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
 
@@ -168,6 +168,16 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
     if (!s) return fail(res, 401, 'sign in required'), true;
     const actor = `owner:${s.email}`;
 
+    if(parts.length===3 && parts[2]==='script-versions'){
+      res.setHeader('Cache-Control','private, no-store');
+      if(method==='GET')return send(res,200,versions.report()),true;
+      if(method!=='POST'||!/^application\/json/i.test(req.headers['content-type']||''))return fail(res,415,'JSON required'),true;
+      const b=await readJson(req,150000);
+      const result=versions.change(b);
+      if(!result)return fail(res,409,'تغيّرت الحالة أو القيم غير صالحة. حدّث الصفحة.'),true;
+      if(!result.error&&['pilot','publish','draft','cancel','commitText','saveText'].includes(b.action))audit(null,actor,'script.'+b.action,'v'+(result.saved??result.id)+(b.action==='pilot'?' router '+b.target:''));
+      return send(res,200,result),true;
+    }
     if(parts.length===3 && parts[2]==='setup-center'){
       res.setHeader('Cache-Control','private, no-store');
       if(method==='GET')return send(res,200,setupCenter.report()),true;

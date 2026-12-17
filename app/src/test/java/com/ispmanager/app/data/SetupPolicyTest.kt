@@ -10,6 +10,17 @@ class SetupPolicyTest {
             assertFalse(privateSetupHost(it))
         }
     }
+    @Test fun networkAndPorts(){
+        assertTrue(overlapsManagementAddress("10.99.44.1/24"))
+        assertTrue(overlapsManagementAddress("10.0.0.1/8"))
+        assertFalse(overlapsManagementAddress("192.168.99.1/24"))
+        assertFalse(overlapsManagementAddress("10.98.0.1/16"))
+        assertEquals(listOf(8443,443),setupHttpsPorts(null))
+        assertEquals(listOf(9443),setupHttpsPorts(9443))
+        assertTrue(runCatching { setupHttpsPorts(65536) }.isFailure)
+        assertEquals("network",setupReason("يوجد مسار آخر يستخدم شبكة النفق."))
+        assertEquals("tlsconflict",setupReason("تعارض TLS-ID."))
+    }
     @Test fun bounded(){
         assertTrue(runCatching { SetupPolicy(1,100,0) }.isFailure)
         assertEquals("dns",setupReason("failure: resolving error"))

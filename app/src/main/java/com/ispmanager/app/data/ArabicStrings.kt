@@ -3,6 +3,16 @@ package com.ispmanager.app.data
 /** Arabic texts. The key is the English text used in the code; %s placeholders keep their order. */
 object ArabicStrings {
     val map: Map<String, String> = mapOf(
+        "WireGuard port 13231 is in use. Review the other tunnel in WinBox." to "منفذ WireGuard ‏13231 مستخدم. راجع النفق الآخر في WinBox.",
+        "Check the assigned wg-isp address before repair." to "تحقق من عنوان wg-isp المخصص لهذا الراوتر قبل الإصلاح.",
+        "A local address overlaps 10.99.0.0/16. Review IP > Addresses." to "يتداخل عنوان محلي مع 10.99.0.0/16. راجع IP > Addresses.",
+        "Port %s is busy. Check www-ssl in IP > Services." to "المنفذ %s مشغول. راجع www-ssl في IP > Services.",
+        "TLS-ID conflict. Check the router key and certificate." to "تعارض TLS-ID. تحقق من مفتاح الراوتر وبصمة شهادته.",
+        "Enter a valid HTTPS port (1–65535)." to "أدخل منفذ HTTPS من 1 إلى 65535.",
+        "HTTPS port (auto: 8443, 443)" to "منفذ HTTPS (تلقائي 8443 ثم 443)",
+        "Could not verify the enrollment script. Check the server version." to "تعذر التحقق من توقيع سكربت الربط. تحقّق من إصدار الخادم.",
+        "Confirm router changes" to "تأكيد تغييرات الراوتر",
+        "Setup may create or repair the app user, HTTPS certificate, WireGuard tunnel, monitoring and backup schedules. Existing ARAM-TEK tunnel settings may be replaced. Continue?" to "قد ينشئ المعالج أو يصلح مستخدم التطبيق وشهادة HTTPS ونفق WireGuard وجداول المراقبة والنسخ الاحتياطي، وقد يستبدل إعدادات نفق ARAM-TEK الموجود. هل تريد المتابعة؟",
         "New installation via WinBox script" to "تثبيت جديد بسكربت WinBox",
         "HTTPS unavailable. Connect to the private LAN and check www-ssl in WinBox." to "تعذر اتصال HTTPS. اتصل بالشبكة المحلية واستخدم عنوان الراوتر الداخلي وتحقق من www-ssl في WinBox.",
         "Check fetch permissions in WinBox (403)." to "تحقق من صلاحيات Fetch في WinBox ‏(403).",

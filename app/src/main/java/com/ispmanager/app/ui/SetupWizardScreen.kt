@@ -86,6 +86,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
     val session = remember { Session(context) }
     val scope = rememberCoroutineScope()
     var host by remember { mutableStateOf(guessRouterAddress(context)) }
+    var httpsPort by remember { mutableStateOf("") }
     var adminUser by remember { mutableStateOf("admin") }
     var adminPass by remember { mutableStateOf("") }
     var routerName by remember { mutableStateOf("") }
@@ -114,10 +115,17 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
     var unlink by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
+    var confirmSetup by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var delegation by remember { mutableStateOf("") }
     val grantNames=mapOf("router" to "Authorize router removal", "account" to "Authorize account deletion", "revoke" to "Revoke authorization")
     fun start(applyRemoval:Boolean=false, grant:String="") {
+        val saved=vm.connections.value.filter { it.host==host.trim() && it.useHttps && !it.certFingerprint.isNullOrBlank() }
+            .singleOrNull()
+        val port=if(httpsPort.isBlank() && mode!=0) saved?.port?.takeIf { it in 1..65535 } else httpsPort.toIntOrNull()
+        if(httpsPort.isNotBlank() && (port==null || port !in 1..65535)) {
+            error=tr("Enter a valid HTTPS port (1–65535)."); return
+        }
         if (host.isBlank()) { error = tr("Enter the router address."); return }
         error = null
         needsSerial = false
@@ -128,7 +136,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
         scope.launch {
             try {
                 if (mode==2) {
-                    val api=RouterSetup.connect(SetupInput(host,adminUser,adminPass,routerName,serial,allowHttp))
+                    val api=RouterSetup.connect(SetupInput(host,adminUser,adminPass,routerName,serial,allowHttp,httpsPort=port,savedPin=saved?.certFingerprint,savedPort=saved?.port))
                     if(!applyRemoval) {
                         plan=RouterLifecycle.scan(api,session)
                         confirmation=""; unlink=false
@@ -160,7 +168,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                 var sequence=0
                 var previous:kotlinx.coroutines.Job?=null
                 val conn: RouterConn = RouterSetup.run(
-                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp,activePolicy), session, repair=operation==1
+                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp,activePolicy,port,saved?.certFingerprint,saved?.port), session, repair=operation==1
                 ) { step, state, note ->
                     states[step] = state
                     notes[step] = note
@@ -223,6 +231,11 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     host, { host = normalizeDigits(it).trim(); allowHttp=false; needsHttp=false }, label = { Text("Router address") },
                     singleLine = true, enabled = !running, textStyle = numberStyle(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    httpsPort, { httpsPort=normalizeDigits(it).trim(); allowHttp=false; needsHttp=false; plan=null },
+                    label={Text(tr("HTTPS port (auto: 8443, 443)"))}, singleLine=true, enabled=!running,
+                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),modifier=Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     adminUser, { adminUser = it }, label = { Text("Admin username") },
@@ -297,7 +310,10 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                 }
             }
             if(progress.isNotBlank()) Text(progress)
-            Button(onClick = { start() }, enabled = !running, modifier = Modifier.fillMaxWidth()) {
+            if(confirmSetup) ConfirmDialog(title=tr("Confirm router changes"),
+                text=tr("Setup may create or repair the app user, HTTPS certificate, WireGuard tunnel, monitoring and backup schedules. Existing ARAM-TEK tunnel settings may be replaced. Continue?"),
+                confirm=tr("Confirm"),onConfirm={confirmSetup=false;start()},onDismiss={confirmSetup=false})
+            Button(onClick = { if(mode==2) start() else confirmSetup=true }, enabled = !running, modifier = Modifier.fillMaxWidth()) {
                 Text(if(mode==2) "Scan without changes" else if (states.isEmpty()) modes[mode] else "Try again")
             }
         }

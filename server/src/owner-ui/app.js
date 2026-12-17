@@ -67,6 +67,205 @@
 
   // ---- tabs -----------------------------------------------------------------------
   // 'account' (one client's file) is opened from the accounts list, so the Accounts button stays marked.
+  let editorDirty=false;
+  window.addEventListener('beforeunload',e=>{if(editorDirty){e.preventDefault();e.returnValue='';}});
+  function textEditor(channel,versions,work,pick,dirty){
+    const mount=el('div',{class:'script-edit'});
+    const action=(label,fn,main=false)=>{
+      const button=el('button',{type:'button',text:label,class:main?'':'ghost'});
+      button.onclick=async()=>{
+        button.disabled=true;
+        try{await fn();}catch(e){status.textContent=e.message;}
+        finally{button.disabled=false;}
+      };
+      return button;
+    };
+    const status=el('p',{role:'status',class:'editor-status'});
+    const versionsList=el('select',{'aria-label':'المقارنة مع'});
+    for(const v of versions)versionsList.append(el('option',{value:v.id,text:'الإصدار #'+v.id+(v.id===channel.live?' · منشور':'')}));
+    const choose=el('select',{'aria-label':'المسودات النصية'});
+    choose.append(el('option',{value:'',text:'اختر مسودة محفوظة'}));
+    for(const d of work)choose.append(el('option',{value:d.id,text:'#'+d.id+' · من الإصدار '+d.base+' · '+new Date(d.stamp).toLocaleString('ar')}));
+    const edit=el('textarea',{id:'ros-input',dir:'ltr',spellcheck:'false',autocomplete:'off',autocorrect:'off',autocapitalize:'off',wrap:'off','aria-label':'نص سكربت الربط'});
+    const paint=el('pre',{'aria-hidden':'true'});
+    const gutter=el('pre',{class:'gutter','aria-hidden':'true'});
+    const count=el('span');
+    const output=el('pre',{dir:'ltr',class:'compare'});
+    const stage=el('div',{class:'code-pane',dir:'ltr'},gutter,el('div',{class:'code-stack'},paint,edit));
+    const box=el('div',{hidden:''});
+    let base=0,clean='',original='',approved=null;
+    const request=(name,id=base,params={})=>api('POST','/script-versions',{generation:channel.generation,action:name,id,...params});
+    const reset=()=>!editorDirty||confirm('تجاهل التعديلات غير المحفوظة؟');
+    const sync=()=>{paint.scrollTop=edit.scrollTop;paint.scrollLeft=edit.scrollLeft;gutter.scrollTop=edit.scrollTop;};
+    const draw=()=>{
+      const rows=edit.value.split('\n');
+      gutter.textContent=rows.map((_,i)=>i+1).join('\n')+'\n ';
+      paint.replaceChildren();
+      const re=/(#[^\n]*|"(?:\\.|[^"\\])*"|\$[\w-]+|:[a-zA-Z-]+|\b[\w-]+(?==)|\b(?:add|remove|set|find|get)\b)/g;
+      for(const row of rows) {
+        let from=0;
+        for(const m of row.matchAll(re)){
+          const x=m[0],cls=x[0]==='#'?'remark':x[0]==='"'?'literal':x[0]==='$'?'variable':x[0]===':'?'verb':'prop';
+          paint.append(row.slice(from,m.index),el('span',{class:cls,text:x}));from=m.index+x.length;
+        }
+        paint.append(row.slice(from),'\n');
+      }
+      paint.append(' ');sync();
+      count.textContent='إصدار الأساس #'+base+' · '+rows.length+' سطر · '+new Blob([edit.value]).size+' بايت';
+      editorDirty=edit.value!==clean;
+      approved=null;
+      make.disabled=true;
+      output.hidden=true;
+      status.textContent=editorDirty?'تغييرات غير محفوظة':'';
+    };
+    edit.onscroll=sync;
+    edit.oninput=draw;
+    edit.onkeydown=e=>{
+      if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save.click();}
+    };
+    const load=async id=>{
+      if(!reset())return;
+      const r=await request('source',id);
+      base=id;original=clean=edit.value=r.script;
+      versionsList.value=channel.live;
+      box.hidden=false;draw();edit.scrollTop=edit.scrollLeft=0;
+      status.textContent='تم فتح نسخة آمنة ببيانات وهمية. لا تنفّذ المعاينة على الراوتر.';
+    };
+    const open=action('فتح محرر النصوص',async()=>{
+      if(dirty())return say('احفظ تغييرات القوائم أولاً',true);
+      await load(Number(pick.value));box.scrollIntoView({block:'nearest'});
+    },true);
+    const restore=action('فتح المسودة',async()=>{
+      if(!choose.value||!reset())return;
+      const r=await request('readText',Number(choose.value));
+      const src=await request('source',r.base);
+      original=src.script;base=r.base;box.hidden=false;clean=edit.value=r.body;draw();
+      status.textContent='فُتحت المسودة #'+r.id;
+    });
+    const save=action('حفظ مسودة نصية',async()=>{
+      const text=edit.value,id=base;
+      const r=await request('saveText',id,{text});
+      choose.insertBefore(el('option',{value:r.saved,text:'مسودة #'+r.saved+' · من الإصدار '+id}),choose.options[1]);
+      choose.value=r.saved;
+      if(base===id&&edit.value===text){clean=text;editorDirty=false;}
+      status.textContent='حُفظت المسودة #'+r.saved+' دون نشر';
+    },true);
+    const diff=action('مقارنة',async()=>{
+      const r=await request('preview',Number(versionsList.value));
+      const a=r.script.split('\n'),b=edit.value.split('\n');
+      if(b.length>300)throw Error('الحد الأقصى للمقارنة 300 سطر');
+      const l=Array.from({length:a.length+1},()=>new Uint16Array(b.length+1));
+      for(let i=a.length-1;i>=0;i--)for(let j=b.length-1;j>=0;j--)
+        l[i][j]=a[i]===b[j]?1+l[i+1][j+1]:Math.max(l[i+1][j],l[i][j+1]);
+      let i=0,j=0,plus=0,minus=0;output.replaceChildren();
+      while(i<a.length||j<b.length){
+        if(i<a.length&&j<b.length&&a[i]===b[j]){i++;j++;continue;}
+        if(j===b.length||(i<a.length&&l[i+1][j]>=l[i][j+1])){
+          output.append(el('span',{class:'minus',text:'- '+(i+1)+'  '+a[i++]+'\n'}));minus++;
+        }else{output.append(el('span',{class:'plus',text:'+ '+(j+1)+'  '+b[j++]+'\n'}));plus++;}
+      }
+      output.hidden=false;
+      status.textContent='مضاف '+plus+' · محذوف '+minus;
+      if(!plus&&!minus)output.textContent='لا اختلافات';
+    });
+    const check=action('تحقق ومعاينة',async()=>{
+      const text=edit.value,id=base;
+      const r=await request('validate',id,{text});
+      if(text!==edit.value||id!==base)return;
+      if(r.error){
+        approved=null;make.disabled=true;status.textContent=r.error;
+        if(r.line){
+          const rows=text.split('\n');
+          const start=rows.slice(0,r.line-1).reduce((n,x)=>n+x.length+1,0);
+          edit.focus();edit.setSelectionRange(start,start+(rows[r.line-1]||'').length);
+          edit.scrollTop=Math.max(0,(r.line-4)*22);
+        }
+        return;
+      }
+      approved=text;make.disabled=false;
+      output.hidden=false;output.textContent=r.script;
+      status.textContent='اجتاز فحص القالب. راجع المعاينة النهائية أدناه قبل إنشاء الإصدار. لم يُنفّذ على راوتر.';
+    });
+    const make=action('إنشاء إصدار دون نشر',async()=>{
+      if(approved!==edit.value||!confirm('حفظ إصدار مستقل لعرضه في قائمة التجربة والنشر؟'))return;
+      const text=approved,id=base;
+      const r=await request('commitText',id,{text});
+      if(r.error)throw Error(r.error);
+      if(edit.value!==text||base!==id){status.textContent='أُنشئ إصدار #'+r.id+' للتعديلات السابقة';return;}
+      editorDirty=false;await loadVersions(r.id);say('تم إنشاء الإصدار #'+r.id+' دون نشره');
+    },true);
+    const download=action('تنزيل النص',()=>{
+      const url=URL.createObjectURL(new Blob([edit.value],{type:'text/plain;charset=utf-8'}));
+      el('a',{href:url,download:'ARAM-TEK-draft-'+base+'.txt'}).click();setTimeout(()=>URL.revokeObjectURL(url),5000);
+    });
+    box.append(el('p',{text:'حرّر النص بحرية واحفظه مسودة. للنشر يمكنك تغيير الفترات المدعومة وعدد محاولات قراءة الرد ($tries من 1 إلى 15) وإضافة تعليقات ورسائل :put أو :log info بنص إنجليزي بسيط ووقفات :delay من 1s إلى 5s بمجموع 10 ثوانٍ. أسطر الربط والهوية محمية. لا تلصق أسراراً.'}),
+      count,stage,el('div',{class:'row'},save,download,action('استعادة نص الأساس',()=>{if(confirm('استعادة نص الأساس؟')){edit.value=original;draw();}})),
+      el('div',{class:'row'},versionsList,diff,check,make));
+    mount.append(el('h4',{text:'محرر RouterOS'}),el('div',{class:'row'},open,choose,restore),box,status,output);
+    output.hidden=true;
+    return mount;
+  }
+  async function loadVersions(selected){
+    const root=$('#script-versions');
+    const path='/script-versions';
+    try {
+      const {channel:c,versions,pilots,work}=await api('GET',path);
+      const choice=(pairs,value)=>{
+        const n=el('select');
+        for(const [v,text] of pairs)n.append(el('option',{value:v,text}));
+        if(value!=null)n.value=value;
+        return n;
+      };
+      const pick=choice(versions.map(v=>[v.id,'#'+v.id+' · '+v.poll+' / '+v.binary+' · '+v.beat+' / '+v.keepalive+(c.live===v.id?' · منشور':'')]),selected??c.live);
+      const poll=choice([['15m','15 دقيقة'],['30m','30 دقيقة'],['1h','ساعة'],['2h','ساعتان']]);
+      const binary=choice([['12h','12 ساعة'],['1d','يوم'],['2d','يومان']]);
+      const beat=choice([['30s','30 ثانية'],['1m','دقيقة']]);
+      const keepalive=choice(['15s','20s','25s','30s'].map(x=>[x,x]));
+      const target=choice(pilots.map(v=>[v.id,'#'+v.id+' · '+v.name+' · حساب '+v.account_id]));
+      const source=el('textarea',{readonly:'',dir:'ltr',rows:12,'aria-label':'معاينة السكربت'});
+      source.hidden=true;
+      const load=()=>{
+        const v=versions.find(v=>v.id===Number(pick.value));
+        poll.value=v.poll;binary.value=v.binary;beat.value=v.beat;keepalive.value=v.keepalive;source.hidden=true;
+      };
+      pick.onchange=load;load();
+      const dirty=()=>{
+        const v=versions.find(v=>v.id===Number(pick.value));
+        return poll.value!==v.poll||binary.value!==v.binary||beat.value!==v.beat||keepalive.value!==v.keepalive;
+      };
+      const editor=textEditor(c,versions,work,pick,dirty);
+      const button=(action,text)=>{
+        const n=el('button',{text,type:'button',class:action==='publish'?'':'ghost'});
+        n.onclick=async()=>{
+          if(editorDirty&&action!=='preview')return say('احفظ النص كمسودة أولاً',true);
+          if(!['draft','cancel'].includes(action)&&dirty())return say('احفظ التغييرات كمسودة جديدة أولاً',true);
+          const id=Number(pick.value);
+          if(action==='pilot'&&!target.value)return say('اختر راوترًا لم يُربط بعد',true);
+          if(['pilot','publish','cancel'].includes(action)&&!confirm(text+' · #'+id+'؟ لا يتغير أي راوتر مرتبط.'))return;
+          n.disabled=true;
+          try{
+            const r=await api('POST',path,{action,id,generation:c.generation,poll:poll.value,binary:binary.value,beat:beat.value,keepalive:keepalive.value,target:Number(target.value)});
+            if(action==='preview'){source.value=r.script;source.hidden=false;return;}
+            say(action==='draft'?'حُفظت المسودة رقم '+r.id:'تم تحديث قناة النشر');
+            await loadVersions(r.id);
+          }catch(e){say(e.message,true);}
+          finally{n.disabled=false;}
+        };
+        return n;
+      };
+      root.replaceChildren(el('h3',{text:'سكربت الربط · الإصدار المنشور #'+c.live}),
+        el('p',{text:'خصّص مواعيد النسخ في قالب الربط. لا تتغير الراوترات المرتبطة. النسخة الثنائية الافتراضية يومية، وقد يدمج الخادم النسخ المتقاربة.'}),
+        el('div',{class:'version-fields'},el('label',{},'الإصدار',pick),el('label',{},'فحص تغيّر الإعدادات',poll),
+          el('label',{},'إرسال النسخة الثنائية',binary),
+          el('label',{},'نبض اتصال الراوتر',beat),el('label',{},'WireGuard Keepalive',keepalive)),
+        el('p',{text:'النبض كل 30 ثانية يضاعف عدد طلبات المراقبة مقارنة بالدقيقة. يبقى قياس استهلاك PPP كل 10 ثوانٍ.'}),
+        el('div',{class:'row'},button('draft','حفظ كمسودة جديدة'),button('preview','معاينة ببيانات وهمية'),button('publish','نشر للربط الجديد')),
+        source,editor,el('h4',{text:c.target?'تجربة الإصدار #'+c.pilot+' على الراوتر #'+c.target:'اختبار قبل النشر'}),
+        el('p',{text:'التجربة تخص طلب السكربت التالي لراوتر مسجّل لم يكتمل ربطه. النشر يلغي التجربة. للرجوع اختر إصدارًا سابقًا وانشره. السكربتات الصادرة مسبقًا تبقى صالحة حتى انتهاء رموزها.'}),
+        ...(pilots.length?[target,button('pilot','تخصيص للتجربة')]:[el('p',{text:'لا توجد راوترات مسجّلة بانتظار الربط.'})]),
+        ...(c.target?[button('cancel','إلغاء التجربة')]:[]));
+    }catch(e){say(e.message,true);}
+  }
   let setupBusy=false;
   async function loadSetup(reset=false){
     if(setupBusy)return;
@@ -106,7 +305,24 @@
           el('label',{},'مهلة الاتصال الأول بالثواني ',timeout),
           el('label',{},'محاولات التحقق النهائي ',retries),publish);
       }
-      const names={Connect:'الاتصال والفحص الأولي',User:'مستخدم التطبيق',Link:'الربط',Access:'الوصول الآمن',Check:'التحقق النهائي',
+      const tips={
+        dns:'من الراوتر تحقق من حل اسم aramtek.tech ومن إعدادات IP > DNS واتصال الراوتر بالإنترنت.',
+        network:'راجع IP > Addresses ومسارات main المتداخلة مع 10.99.0.0/16. لا تحذف مسارًا قبل تحديد مالكه.',
+        wgkey:'قارن الرقم التسلسلي والمفتاح العام وعنوان wg-isp مع السجل الصحيح قبل الإصلاح.',
+        wgport:'راجع المنفذ 13231 في قائمة أنفاق WireGuard. لا توقف أنفاق العميل.',
+        certificate:'راجع ساعة الراوتر وصلاحية الشهادة وبصمتها وخدمة www-ssl.',
+        tlsconflict:'تحقق من الرقم التسلسلي ومفتاح النفق. قد تكون الشهادة منسوخة أو تغيّرت بعد إعادة التثبيت.',
+        rest:'راجع www-ssl في IP > Services وأدخل منفذ HTTPS الصحيح من شبكة الإدارة المحلية.',
+        signature:'تحقق من توافق نسخة الخادم مع التطبيق ومفتاح التوقيع. لا تنفذ نصًا غير موثّق.',
+        licence:'راجع الترخيص المخصص للرقم التسلسلي وتاريخ الانتهاء.',
+        existing:'استخدم التحديث والإصلاح بعد مطابقة هوية الراوتر.',
+        permission:'راجع بيانات الحساب وصلاحيات تنفيذ Fetch والإعداد على الراوتر.',
+        version:'تحقق من إصدار RouterOS المتوافق مع المعالج (7.13 فأحدث).',
+        reach:'تحقق من اتصال الهاتف بالراوتر ووصول الراوتر إلى خدمة HTTPS.',
+        input:'أكمل البيانات المطلوبة على الهاتف ثم أعد المحاولة.',
+        other:'اطلب من العميل وصف المرحلة ورسالة الخطأ بعد حجب المعلومات الحساسة.'
+      };
+      const names={network:'تداخل شبكة النفق',wgkey:'هوية النفق',wgport:'منفذ مشغول',tlsconflict:'تعارض هوية الشهادة',rest:'منفذ HTTPS',signature:'توقيع السكربت',existing:'تثبيت موجود',licence:'الترخيص',Connect:'الاتصال والفحص الأولي',User:'مستخدم التطبيق',Link:'الربط',Access:'الوصول الآمن',Check:'التحقق النهائي',
         Running:'بدأت',Done:'اكتملت',Failed:'توقفت',Warning:'تحذير',none:'',dns:'حل اسم الخادم',reach:'الاتصال',permission:'بيانات الدخول أو الصلاحيات',certificate:'الشهادة',version:'إصدار النظام',input:'بانتظار إدخال',other:'سبب غير محدد'};
       const runs=new Map();
       for(const e of d.events){
@@ -118,16 +334,24 @@
       const root=$('#setup-list');
       const open=new Set(Array.from(root.querySelectorAll('details[open]'),x=>x.dataset.run));
       const cards=[];
+      let success=0,failed=0,pending=0;
       for(const [key,steps] of runs){
         const e=steps.at(-1);
+        if(e.stage==='Check'&&e.state==='Done')success++;
+        else if(e.state==='Failed'&&e.reason!=='input')failed++;
+        else pending++;
         const result=e.stage==='Check'&&e.state==='Done'?'نجحت':e.state==='Failed'?'توقفت':'آخر تحديث';
         const card=el('details',{class:'card','data-run':key},el('summary',{text:
           'حساب '+e.account+' · '+(e.mode?'إصلاح':'تثبيت')+' · إصدار '+e.revision+' · '+result+' · '+line(e)+' · '+new Date(e.stamp).toLocaleString('ar')}));
         card.open=open.has(key);
+        if(e.state==='Failed')card.append(el('p',{class:'setup-tip',text:tips[e.reason]||tips.other}));
         for(const x of steps)card.append(el('p',{text:x.seq+' — '+line(x)}));
         cards.push(card);
       }
-      root.replaceChildren(el('p',{text:'الإصدار النشط '+d.policy.revision+' · آخر المحاولات المشتركة ('+runs.size+' من 50 كحد أقصى)'}),...cards);
+      const summary=el('div',{class:'version-fields'});
+      for(const [label,value] of [['نجحت',success],['أخفقت',failed],['غير مكتملة',pending],['نسبة النجاح للمحاولات المكتملة',success+failed?Math.round(100*success/(success+failed))+'%':'—']])
+        summary.append(el('div',{class:'card'},el('strong',{text:String(value)}),el('div',{text:label})));
+      root.replaceChildren(summary,el('p',{text:'الإصدار النشط '+d.policy.revision+' · آخر المحاولات المشتركة ('+runs.size+' من 50 كحد أقصى)'}),...cards);
     }catch(e){say(e.message,true);}
     finally{setupBusy=false;}
   }
@@ -142,7 +366,7 @@
     });
     for (const name of ['accounts', 'account', 'audit', 'routers', 'releases', 'prices','support','analytics','setup']) $(`#tab-${name}`).classList.toggle('hidden', tab !== name);
     $('#backupPanel').classList.add('hidden');
-    if (tab === 'setup') loadSetup(true);
+    if (tab === 'setup') {loadSetup(true);if(!editorDirty)loadVersions();}
     if (tab === 'analytics') loadAnalytics();
     if (tab === 'releases') loadReleases();
     if (tab === 'audit') loadAudit();

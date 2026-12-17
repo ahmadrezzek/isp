@@ -68,6 +68,26 @@ summary{cursor:pointer;font-weight:bold;padding:10px 0}#totals span{background:v
   .statsBar{display:flex;gap:6px;align-items:center;min-width:0}.statsBar progress{flex:1;min-width:0;height:10px}
   .statsBar.full progress{accent-color:#e49725}.statsBar span{min-width:2em}
   #statsBody summary{cursor:pointer;font-weight:bold}
+  #setup-controls,.version-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:16px;align-items:end}
+  #tab-setup select{display:block;padding:10px;border:1px solid var(--line);border-radius:9px;font:inherit;max-width:100%;margin:6px 0}
+  #tab-setup label select{width:100%}#script-versions button{margin:6px}#script-versions textarea[hidden]{display:none}
+  #setup-list strong{font-size:1.6rem;color:#08777d}#setup-list summary{cursor:pointer;line-height:1.9}
+  #setup-list .setup-tip{background:#fff6de;color:#67400c;padding:12px;border-radius:10px}
+  #script-versions label{min-width:0}#script-versions select{box-sizing:border-box}
+  .script-edit{border-block:1px solid var(--line);margin:18px 0;padding:10px 0;min-width:0}
+  .script-edit [hidden]{display:none!important}.script-edit h4{margin:5px 0}.script-edit button:disabled{opacity:.48;cursor:default}
+  .code-pane{display:grid;grid-template-columns:52px minmax(0,1fr);margin:10px 0;background:#0e1c30;border-radius:12px;overflow:hidden;height:clamp(300px,54vh,610px)}
+  .code-stack{position:relative;min-width:0;height:100%}
+  .code-pane pre,#ros-input{font:14px/22px Consolas,"Liberation Mono",monospace;letter-spacing:normal;text-align:left;white-space:pre;overflow:auto;tab-size:4;direction:ltr;margin:0;outline:none;padding:12px;border:0;border-radius:0;unicode-bidi:isolate;overflow-wrap:normal;word-break:normal;font-variant-ligatures:none}
+  .code-stack pre,#ros-input{position:absolute;inset:0;height:100%;width:100%;background:transparent;resize:none;overflow:scroll}
+  .code-stack pre{color:#ebf0f7;pointer-events:none}.code-pane .gutter{background:#172b42;text-align:right;overflow:hidden;color:#9ab4ce;padding-bottom:60px}
+  #ros-input{color:transparent;caret-color:white}#ros-input::selection{background:#3586c880;color:#fff}
+  .code-pane:focus-within{box-shadow:0 0 0 3px #18aba5}
+  .remark{color:#9aacc0}.literal{color:#a6e4b5}.variable{color:#ffd37e}.verb{color:#e6a6f9}.prop{color:#79d7fa}
+  .compare{background:#101e31;color:#eaf2fb;white-space:pre;max-height:360px;overflow:auto;padding:15px;border-radius:10px;font:14px/22px monospace;text-align:left}
+  .compare .minus{color:#ff9c9c}.compare .plus{color:#90f6bf}.editor-status{font-weight:600;overflow-wrap:anywhere}
+  .script-edit .row>*{max-width:100%}
+  @media (forced-colors:active){.code-stack pre{visibility:hidden}#ros-input{color:CanvasText}}
 </style>
 </head>
 <body>
@@ -164,8 +184,9 @@ summary{cursor:pointer;font-weight:bold;padding:10px 0}#totals span{background:v
       <h2>الإعداد التلقائي</h2>
       <p>تسري القيم عند فتح المعالج مجددًا. لاستعادة إعدادات سابقة اختر إصدارًا ثم انشره. لا تتغير إعدادات الراوترات المرتبطة تلقائيًا.</p>
       <div class="card" id="setup-controls"></div>
+      <div id="script-versions" class="card"></div>
       <h3>سجل التشخيص الاختياري</h3>
-      <p>يتحدث كل 10 ثوانٍ. اضغط على المحاولة لعرض مراحلها. قد يتوقف وصول التحديثات عند انقطاع الاتصال.</p>
+      <p>تُحدّث الأرقام كل 10 ثوانٍ لآخر 50 محاولة شاركها العملاء فقط، وتشمل إعادة المحاولة. اضغط على المحاولة لعرض مراحلها. قد يتوقف وصول التحديثات عند انقطاع الاتصال.</p>
       <div id="setup-list"></div>
     </section>
     <section id="tab-analytics" class="hidden">

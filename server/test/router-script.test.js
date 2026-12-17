@@ -3,6 +3,10 @@
  * Run: node --test test/router-script.test.js
  */
 import { test, describe, before, after } from 'node:test';
+import {verify,createHash} from 'node:crypto';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import { loadConfig } from '../src/config.js';
 import { openDb } from '../src/db.js';
@@ -21,7 +25,7 @@ async function call(method, path, body, headers = {}) {
   const text = await res.text();
   let json = {};
   try { json = JSON.parse(text); } catch { /* script */ }
-  return { status: res.status, body: json, text };
+  return { status: res.status, body: json, text, headers:res.headers };
 }
 
 describe('script generation', () => {
@@ -257,9 +261,11 @@ describe('script generation', () => {
 });
 
 describe('enrollment and heartbeat over HTTP', () => {
+  const backupRoot=mkdtempSync(join(tmpdir(),'aram-router-'));
+  after(()=>rmSync(backupRoot,{recursive:true,force:true}));
   before(async () => {
     const cfg = loadConfig({}, {
-      masterKey: 'd'.repeat(64), dbPath: ':memory:', minPassword: 8, licenceKeyPath: ':memory:',
+      routerBackupDir:backupRoot, masterKey: 'd'.repeat(64), dbPath: ':memory:', minPassword: 8, licenceKeyPath: ':memory:',
       loginPerMinute: 1000, publicUrl: 'https://aramtek.tech', wgServerPublicKey: SERVER_KEY,
       wgEndpoint: '149.50.231.168', wgPort: 51820,
     });
@@ -280,6 +286,17 @@ describe('enrollment and heartbeat over HTTP', () => {
   });
   after(() => new Promise((resolve) => server.close(resolve)));
 
+  test('enrollment response signed over exact body, challenge and router',async()=>{
+    const nonce='a'.repeat(32);
+    const r=await call('GET','/routers/'+routerId+'/script',undefined,{Authorization:'Bearer '+clientToken,'X-Aram-Challenge':nonce});
+    const pem=(await call('GET','/licence/public-key')).body.public_key;
+    const sig=Buffer.from(r.headers.get('x-aram-signature'),'base64url');
+    const valid=(id,n,s)=>verify(null,Buffer.from(['ARAM-TEK/enroll/v1',id,n,createHash('sha256').update(s).digest('hex')].join('\n')),pem,sig);
+    assert.ok(valid(routerId,nonce,r.text));
+    assert.ok(!valid(routerId+1,nonce,r.text));
+    assert.ok(!valid(routerId,'b'.repeat(32),r.text));
+    assert.ok(!valid(routerId,nonce,r.text+'x'));
+  });
   let enrollToken;
   test('the client gets a script with a fresh enroll token', async () => {
     const r = await call('GET', `/routers/${routerId}/script`, undefined, { Authorization: `Bearer ${clientToken}` });

@@ -141,6 +141,13 @@ function backupBinarySource(baseUrl, routerId) {
 
 /** How often the router offers its export. The server keeps a copy only when it is worth keeping. */
 const BACKUP_POLL = '30m';
+function checked(v){
+  v=v??{poll:BACKUP_POLL,binary:BACKUP_BINARY_POLL};
+  const beat=v.beat??'1m',keepalive=v.keepalive??'25s';
+  if(!['30s','1m'].includes(beat)||!['15s','20s','25s','30s'].includes(keepalive))throw Error('invalid network schedule');
+  if(!['15m','30m','1h','2h'].includes(v.poll)||!['12h','1d','2d'].includes(v.binary))throw Error('invalid schedule');
+  return {...v,beat,keepalive};
+}
 /** The binary backup is offered once a day. */
 const BACKUP_BINARY_POLL = '1d';
 
@@ -180,13 +187,13 @@ function trafficSource(id, hub, port) {
   ].join('\n')
 }
 
-export function schedulerSpecs(baseUrl, routerId, hub='10.99.0.1', port=8080) {
+export function schedulerSpecs(baseUrl, routerId, hub='10.99.0.1', port=8080, schedule=null) {
   const base = safeUrl(baseUrl);
   const rid = safeNumber(routerId);
   return [
-    { name: 'aramtek-heartbeat', interval: '1m', policy: 'read,write,test', onEvent: heartbeatSource(base, rid) },
-    { name: 'aramtek-backup', interval: BACKUP_POLL, policy: 'ftp,read,write,test,sensitive', onEvent: backupSource(base, rid) },
-    { name: 'aramtek-backup-bin', interval: BACKUP_BINARY_POLL, policy: 'ftp,read,write,test,sensitive', onEvent: backupBinarySource(base, rid) },
+    { name: 'aramtek-heartbeat', interval: checked(schedule).beat, policy: 'read,write,test', onEvent: heartbeatSource(base, rid) },
+    { name: 'aramtek-backup', interval: checked(schedule).poll, policy: 'ftp,read,write,test,sensitive', onEvent: backupSource(base, rid) },
+    { name: 'aramtek-backup-bin', interval: checked(schedule).binary, policy: 'ftp,read,write,test,sensitive', onEvent: backupBinarySource(base, rid) },
     { name: 'aramtek-traffic', interval: '10s', policy:'read,write,test', onEvent:trafficSource(rid,hub,port) },
   ];
 }
@@ -195,7 +202,7 @@ export function schedulerSpecs(baseUrl, routerId, hub='10.99.0.1', port=8080) {
 // Must match the hub's WireGuard network (10.99.0.0/16).
 const TUNNEL_NET = '10.99.0.0/16';
 
-export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endpoint, endpointPort, serverTunnelIp, tunnelIp, baseUrl, trafficPort=8080 }) {
+export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endpoint, endpointPort, serverTunnelIp, tunnelIp, baseUrl, trafficPort=8080, schedule=null }) {
   const base = safeUrl(baseUrl);
   const rid = safeNumber(routerId);
   const tok = safeToken(enrollToken);
@@ -212,7 +219,7 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
 
   return [
     '# ARAM-TEK enrollment for this router. Paste the whole block into a terminal on the router.',
-    '# Always safe to re-run: it first removes any previous ARAM-TEK setup on this router (scheduler,',
+    '# Warning: running this script removes any previous ARAM-TEK setup on this router (scheduler,',
     '# tunnel address, peer, wg-isp interface), then builds everything fresh with a new key pair.',
     `:local base "${base}"`,
     `:local rid ${rid}`,
@@ -232,7 +239,7 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
     'add name="wg-isp" listen-port=13231 comment="ARAM-TEK - Management Tunnel"',
     ':local pub [/interface wireguard get [find name="wg-isp"] public-key]',
     '/interface wireguard peers',
-    `add interface="wg-isp" public-key="${serverKey}" endpoint-address=${ep} endpoint-port=${port} allowed-address=${TUNNEL_NET} persistent-keepalive=25s comment="ARAM-TEK - Management Tunnel"`,
+    `add interface="wg-isp" public-key="${serverKey}" endpoint-address=${ep} endpoint-port=${port} allowed-address=${TUNNEL_NET} persistent-keepalive=${checked(schedule).keepalive} comment="ARAM-TEK - Management Tunnel"`,
     '/ip address',
     `add address=${ownTunnel}/32 interface="wg-isp" comment="ARAM-TEK - Management Tunnel"`,
     ':if ([:len [/ip route find where comment="ARAM-TEK return"]] > 0) do={/ip route remove [/ip route find where comment="ARAM-TEK return"]}',
@@ -258,15 +265,15 @@ export function buildEnrollScript({ routerId, enrollToken, serverPublicKey, endp
     `add name="aramtek-traffic" interval=10s policy=read,write,test comment="ARAM-TEK - PPP Traffic Statistics" on-event="${rsEscape(trafficSource(rid,hubTunnel,trafficPort)).replaceAll('\n','\\n')}"`,
     '}',
     `:local ev ${evExpr}`,
-    'add name="aramtek-heartbeat" interval=1m on-event=$ev',
+    `add name="aramtek-heartbeat" interval=${checked(schedule).beat} on-event=$ev`,
     `:local evb ${evbExpr}`,
-    `add name="aramtek-backup" interval=${BACKUP_POLL} on-event=$evb`,
+    `add name="aramtek-backup" interval=${checked(schedule).poll} on-event=$evb`,
     `:local evbb ${evbBinExpr}`,
-    `add name="aramtek-backup-bin" interval=${BACKUP_BINARY_POLL} on-event=$evbb`,
+    `add name="aramtek-backup-bin" interval=${checked(schedule).binary} on-event=$evbb`,
     'set [find name="aramtek-heartbeat"] comment="ARAM-TEK - Server Heartbeat"',
     'set [find name="aramtek-backup"] comment="ARAM-TEK - Automatic Backup"',
     'set [find name="aramtek-backup-bin"] comment="ARAM-TEK - Automatic Backup - Binary"',
-    `:put "ARAM-TEK: enrolled fresh. Heartbeat runs every minute; the configuration is backed up to the server when it changes (checked every ${BACKUP_POLL}) and a full binary backup is sent once a day."`,
+    `:put "ARAM-TEK: enrolled fresh. Heartbeat runs every ${checked(schedule).beat}; the configuration is backed up to the server when it changes (checked every ${checked(schedule).poll}) and a full binary backup is sent every ${checked(schedule).binary}."`,
     '',
   ].join('\n');
 }

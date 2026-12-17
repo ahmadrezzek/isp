@@ -41,6 +41,23 @@ object ServerApi {
         return data
     }
 
+    fun checkCertificate(token:String,id:Int,key:String,pin:String,checkOnly:Boolean) {
+        try {
+            val result=call("POST","/routers/$id/tls-binding",JSONObject()
+                .put("fingerprint",pin.replace(":","").lowercase(java.util.Locale.ROOT))
+                .put("key",key).put("checkOnly",checkOnly),token)
+            if(!result.optBoolean("verified")) throw ServerException(tr("TLS-ID conflict. Check the router key and certificate."))
+        } catch(e:ServerException) {
+            if(e.code==409) throw ServerException(tr("TLS-ID conflict. Check the router key and certificate."))
+            throw e
+        }
+    }
+
+    fun requireSignedEnrollment(token:String,pem:String?) {
+        val capabilities=call("GET","/setup/policy",token=token)
+        if(pem.isNullOrBlank() || capabilities.optInt("signed_enrollment")!=1 || capabilities.optInt("tls_binding")!=1)
+            throw ServerException(tr("Could not verify the enrollment script. Check the server version."))
+    }
     fun setupPolicy(token:String):SetupPolicy {
         val p=call("GET","/setup/policy",token=token)
         return SetupPolicy(p.getInt("revision"),p.getInt("timeout"),p.getInt("retries"))
@@ -126,8 +143,10 @@ object ServerApi {
     }
 
     /** Enrollment script for one router. Paste it into the router's terminal. Valid for a limited time. */
-    fun routerScript(token: String, routerId: Int): String {
-        val req = Request.Builder().url(BuildConfig.SERVER_URL + "/routers/$routerId/script")
+    fun routerScript(token: String, routerId: Int, pem:String?): String {
+        if(pem.isNullOrBlank()) throw ServerException(tr("Sign in again"))
+        val challenge=java.util.UUID.randomUUID().toString().replace("-","")
+        val req = Request.Builder().url(BuildConfig.SERVER_URL + "/routers/$routerId/script").header("X-Aram-Challenge",challenge)
             .header("Authorization", "Bearer $token").get().build()
         val res = try { http.newCall(req).execute() } catch (e: IOException) {
             throw ServerException("could not reach the server")
@@ -139,6 +158,8 @@ object ServerApi {
             val msg = try { JSONObject(text).optString("error", "HTTP ${res.code}") } catch (_: Exception) { "HTTP ${res.code}" }
             throw ServerException(msg, res.code)
         }
+        if(!LicenceCheck.verifyEnrollment(text,routerId,challenge,res.header("X-Aram-Signature").orEmpty(),pem))
+            throw ServerException(tr("Could not verify the enrollment script. Check the server version."))
         return text
     }
 

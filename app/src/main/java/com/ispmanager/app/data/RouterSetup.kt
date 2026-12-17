@@ -39,6 +39,9 @@ class SetupInput(
     /** The router offers only an unencrypted connection (port 80). The person has agreed to use it once. */
     val allowPlainHttp: Boolean,
     val policy: SetupPolicy = SetupPolicy(),
+    val httpsPort:Int?=null,
+    val savedPin:String?=null,
+    val savedPort:Int?=null,
 )
 
 /**
@@ -95,12 +98,13 @@ object RouterSetup {
     internal suspend fun connect(input: SetupInput): RouterApi {
         var plain: RouterConn? = null
         var lastError = ""
-        val tries = listOf(true to REST_PORT, true to 443, false to 80)
+        val tries = setupHttpsPorts(input.httpsPort).map { true to it } + (false to 80)
         for ((https, port) in tries) {
             if (!https && (!input.allowPlainHttp || !privateSetupHost(input.host))) continue
+            val known=if (https && port==input.savedPort) input.savedPin else null
             val conn = RouterConn(
                 id = "setup", name = "", host = input.host.trim(), port = port,
-                username = input.adminUser.trim(), password = input.adminPassword, useHttps = https, certFingerprint = null
+                username = input.adminUser.trim(), password = input.adminPassword, useHttps = https, certFingerprint = known
             )
             val api = RouterApi(conn, readSeconds = 120, connectSeconds = input.policy.timeout.toLong())
             try {
@@ -108,6 +112,8 @@ object RouterSetup {
                 if (https) return api
                 plain = conn
             } catch (e: RouterException) {
+                if(known!=null && api.seenFingerprint?.equals(known,ignoreCase=true)==false)
+                    throw SetupFailure(tr("Router certificate mismatch."))
                 when (e.code) {
                     401 -> throw SetupFailure(tr("Wrong username or password (401)."))
                     403 -> throw SetupFailure(tr("This login has no permission for the setup. Use the admin login of the router."))
@@ -164,7 +170,7 @@ object RouterSetup {
                     else -> tr("Cannot reach the health endpoint from the router. Check HTTPS, routing and fetch permissions.")
                 })
             }
-            report(step, StepState.Done, "${ident.model} · v${ident.version}")
+            report(step, StepState.Done, "${ident.model} · v${ident.version} · REST ${adminApi.connection().port}")
 
             val serial = (ident.serial ?: input.serial.trim()).uppercase(Locale.ROOT)
             if (serial.isBlank()) {
@@ -177,8 +183,19 @@ object RouterSetup {
             if(row?.optString("licence_state") in listOf("expired","disabled"))
                 throw SetupFailure(tr("Renew the licence for this router"))
             if (!repair && row!=null) throw SetupFailure(tr("Existing installation found. Choose repair."))
+            io { ServerApi.requireSignedEnrollment(token,session.publicKeyPem) }
+            val restPort=RouterLifecycle.checkNetwork(adminApi,row?.let { text(it,"public_key") }.orEmpty(),
+                row?.let { text(it,"tunnel_ip") }.orEmpty())
             RouterLifecycle.prepare(adminApi,session,serial,repair)
             val routerId = row?.optInt("id") ?: io { ServerApi.addRouter(token, serial, name) }
+            val routerFingerprint = within(tr("Could not make the router's certificate")) { adminApi.ensureCertificate(CERT) }
+            val pin=routerFingerprint?.takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
+                ?.chunked(2)?.joinToString(":")?.uppercase(Locale.US)
+                ?: throw SetupFailure(tr("Missing SHA-256 certificate fingerprint."))
+            if (!ident.serial.isNullOrBlank() && session.knownBoard(pin)?.let { it!=serial }==true)
+                throw SetupFailure(tr("Certificate already known for another router on this phone."))
+            val oldKey=row?.let { text(it,"public_key") }.orEmpty()
+            io { ServerApi.checkCertificate(token,routerId,oldKey,pin,true) }
             // 2. A limited user for the app. Its password is random and kept only in the app's encrypted storage.
             step = SetupStep.User
             report(step, StepState.Running, "")
@@ -195,7 +212,7 @@ object RouterSetup {
                 RouterApi(limited, 30, 6).ensureTempSweeper()
             }
             report(step, StepState.Done, APP_USER)
-            val restPort = if (adminConn.useHttps) adminConn.port else REST_PORT
+
 
             // 3. Link the router to the account on the server and enrol it (this creates the tunnel interface).
             step = SetupStep.Link
@@ -233,7 +250,7 @@ object RouterSetup {
                 if (!versionAtLeast(ident.version, 7, 13)) {
                     throw SetupFailure(tr("Linking needs RouterOS 7.13 or newer. This router has %s. Update it first.", ident.version))
                 }
-                val script = io { ServerApi.routerScript(token, routerId) }
+                val script = io { ServerApi.routerScript(token, routerId, session.publicKeyPem) }
                 try {
                     adminApi.runTemporaryScript("aramtek-enroll", script)
                 } catch (e: RouterException) {
@@ -282,12 +299,6 @@ object RouterSetup {
             if(!repair) session.baseline(serial)?.let {
                 session.saveBaseline(serial,JSONObject(it).put("port",restPort.toString()).toString())
             }
-            val routerFingerprint = within(tr("Could not make the router's certificate")) { adminApi.ensureCertificate(CERT) }
-            val pin=routerFingerprint?.takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
-                ?.chunked(2)?.joinToString(":")?.uppercase(Locale.US)
-                ?: throw SetupFailure(tr("Missing SHA-256 certificate fingerprint."))
-            if (!ident.serial.isNullOrBlank() && session.knownBoard(pin)?.let { it!=serial }==true)
-                throw SetupFailure(tr("Certificate already known for another router on this phone."))
             within(tr("Could not add the firewall rule for the tunnel")) { adminApi.ensureTunnelRule(restPort, TUNNEL_NET, TUNNEL_IF) }
             try {
                 within(tr("Could not turn on the secure web service")) { adminApi.enableRestOverTls(CERT, restPort) }
@@ -320,6 +331,8 @@ object RouterSetup {
             }
             if (seen == null) throw SetupFailure(tr("The app's user could not connect on port %s: %s", restPort, lastError))
             if (!pin.equals(seen,ignoreCase=true)) throw SetupFailure(tr("Router certificate mismatch."))
+            val finalKey=row?.let { text(it,"public_key") }.orEmpty()
+            io { ServerApi.checkCertificate(token,routerId,finalKey,pin,false) }
             report(step, StepState.Done, tr("Connected, certificate verified"))
             if(!ident.serial.isNullOrBlank()) session.rememberBoard(seen,serial)
             return finalConn.copy(certFingerprint = seen)

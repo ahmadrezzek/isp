@@ -21,6 +21,17 @@ object LicenceCheck {
         return der.copyOfRange(der.size - 32, der.size)
     }
 
+    fun verifyEnrollment(script:String,routerId:Int,challenge:String,signature:String,pem:String):Boolean =
+        runCatching {
+            val hash=java.security.MessageDigest.getInstance("SHA-256")
+                .digest(script.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(java.util.Locale.ROOT,it) }
+            val bytes="ARAM-TEK/enroll/v1\n$routerId\n$challenge\n$hash".toByteArray(Charsets.UTF_8)
+            val verifier=Ed25519Signer()
+            verifier.init(false, Ed25519PublicKeyParameters(rawKey(pem),0))
+            verifier.update(bytes,0,bytes.size)
+            verifier.verifySignature(Base64.getUrlDecoder().decode(signature))
+        }.getOrDefault(false)
+
     /** Returns the payload if the signature is valid, otherwise null. */
     fun verify(token: String, pem: String): JSONObject? {
         val dot = token.indexOf('.')

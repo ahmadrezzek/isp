@@ -59,8 +59,8 @@ fun AddRouterScreen(onDone: () -> Unit) {
         busy = true
         scope.launch {
             try {
-                val id = withContext(Dispatchers.IO) { ServerApi.addRouter(token, serial.trim(), name.trim()) }
-                script = withContext(Dispatchers.IO) { ServerApi.routerScript(token, id) }
+                val id = withContext(Dispatchers.IO) { ServerApi.requireSignedEnrollment(token,session.publicKeyPem); ServerApi.addRouter(token, serial.trim(), name.trim()) }
+                script = withContext(Dispatchers.IO) { ServerApi.routerScript(token, id, session.publicKeyPem) }
             } catch (e: ServerException) {
                 error = tr(e.message ?: "Could not reach the server")
             } finally {
@@ -137,7 +137,7 @@ fun RouterScriptScreen(routerId: Int, onBack: () -> Unit) {
         script = null
         scope.launch {
             try {
-                script = withContext(Dispatchers.IO) { ServerApi.routerScript(token, routerId) }
+                script = withContext(Dispatchers.IO) { ServerApi.routerScript(token, routerId, session.publicKeyPem) }
             } catch (e: ServerException) {
                 error = tr(e.message ?: "Could not reach the server")
             } finally {

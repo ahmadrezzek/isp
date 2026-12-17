@@ -83,6 +83,36 @@ internal object RouterLifecycle {
                 throw SetupFailure("wg-isp: $path — "+tr("Review manually"))
         }
     }
+    suspend fun checkNetwork(api:RouterApi,expectedKey:String,expectedIp:String):Int {
+        val tunnels=api.rows("/interface/wireguard","name,listen-port,public-key")
+        val local=tunnels.firstOrNull { it.v("name")==wg }
+        if(local!=null && expectedKey.isNotBlank() && local.v("public-key")!=expectedKey)
+            throw SetupFailure(tr("WireGuard public key mismatch"))
+        if(tunnels.any { it.v("name")!=wg && it.v("listen-port")=="13231" })
+            throw SetupFailure(tr("WireGuard port 13231 is in use. Review the other tunnel in WinBox."))
+        for(row in api.rows("/ip/address","address,interface,disabled")){
+            if(row.optBoolean("disabled"))continue
+            val address=row.v("address")
+            if(row.v("interface")==wg){
+                if(expectedIp.isNotBlank() && address!="$expectedIp/32")
+                    throw SetupFailure(tr("Check the assigned wg-isp address before repair."))
+            } else if(overlapsManagementAddress(address))
+                throw SetupFailure(tr("A local address overlaps 10.99.0.0/16. Review IP > Addresses."))
+        }
+        val services=api.rows("/ip/service","name,port,disabled,proto,certificate,dynamic")
+        val ssl=services.firstOrNull { it.v("name")=="www-ssl" && !it.optBoolean("dynamic") }
+            ?: throw SetupFailure(tr("The router has no secure web service (www-ssl)."))
+        val current=ssl.v("port").toIntOrNull()
+        val port=when {
+            api.connection().useHttps -> api.connection().port
+            current!=null && current in 1..65535 && current!=443 -> current
+            else -> RouterSetup.REST_PORT
+        }
+        if(!api.connection().useHttps && services.any {
+            it.v("name")!="www-ssl" && !it.optBoolean("disabled") && it.v("proto")!="udp" && it.v("port")==port.toString()
+        })throw SetupFailure(tr("Port %s is busy. Check www-ssl in IP > Services.",port))
+        return port
+    }
     suspend fun prepare(api:RouterApi,session:Session,serial:String,repair:Boolean) {
         if(api.connection().username=="ispapp") throw SetupFailure(tr("Use local admin access"))
         checkTunnel(api)

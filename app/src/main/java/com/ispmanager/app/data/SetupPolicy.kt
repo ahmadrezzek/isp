@@ -16,6 +16,14 @@ internal fun privateSetupHost(host:String):Boolean {
 internal fun setupReason(note:String):String {
     val msg=note.lowercase()
     return when {
+        "13231" in msg -> "wgport"
+        "10.99.0.0/16" in msg || "مسار آخر" in msg || "another route" in msg -> "network"
+        "public key mismatch" in msg || "مفتاح النفق" in msg || "wg-isp" in msg -> "wgkey"
+        "tls-id" in msg || "another router on this phone" in msg || "براوتر آخر" in msg -> "tlsconflict"
+        "enrollment script" in msg || "توقيع سكربت" in msg -> "signature"
+        "www-ssl" in msg -> "rest"
+        "existing installation" in msg || "تثبيت سابق" in msg -> "existing"
+        "licence" in msg || "ترخيص" in msg -> "licence"
         "dns" in msg || "resolving" in msg -> "dns"
         "certificate" in msg || "شهاد" in msg -> "certificate"
         "7.13" in msg -> "version"
@@ -25,3 +33,16 @@ internal fun setupReason(note:String):String {
         else -> "other"
     }
 }
+
+// Compare only the shared prefix. A default route is not an interface address.
+internal fun overlapsManagementAddress(cidr:String):Boolean {
+    val prefix=cidr.substringAfter('/',"32").toIntOrNull() ?: return false
+    if(prefix !in 1..32)return false
+    val octets=cidr.substringBefore('/').split('.').map { it.toIntOrNull() ?: return false }
+    if(octets.size!=4 || octets.any { it !in 0..255 })return false
+    val shift=16-minOf(prefix,16)
+    return ((octets[0]*256+octets[1]) shr shift)==((10*256+99) shr shift)
+}
+
+internal fun setupHttpsPorts(custom:Int?):List<Int> =
+    if(custom==null) listOf(8443,443) else listOf(custom.also { require(it in 1..65535) })
