@@ -1,5 +1,7 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.TrafficText
+
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CellTower
@@ -35,7 +37,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import kotlinx.coroutines.delay
 import com.ispmanager.app.data.tr
-import com.ispmanager.app.data.formatBps
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.Alignment
@@ -163,8 +164,10 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                     val last = traffic.lastOrNull()
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Live traffic", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        Text("↓ " + formatBps(last?.first ?: 0L), color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Text("   ↑ " + formatBps(last?.second ?: 0L), color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Column {
+                            Text(TrafficText.speed(last?.first ?: 0L, false), color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(TrafficText.speed(last?.second ?: 0L, true), color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
                     }
                     Sparkline(
                         down = traffic.map { it.first }, up = traffic.map { it.second },
@@ -458,15 +461,15 @@ private fun CloudUsage(vm: AppViewModel,user:String) {
                 Triple(date,r?.optLong("down")?:0L,r?.optLong("up")?:0L)
             }
             val month=days.filter { it.first.month==today.month }
-            KeyValue("Last 30 days","↓ "+formatBytes(days.sumOf{it.second})+" ↑ "+formatBytes(days.sumOf{it.third}))
+            KeyValue("Last 30 days",TrafficText.usage(days.sumOf{it.second},days.sumOf{it.third}))
             UsageBars(days,Modifier.fillMaxWidth().height(70.dp))
-            KeyValue("This month",if(rows.keys.none{it.startsWith(today.toString().take(7))}) "—" else "↓ "+formatBytes(month.sumOf{it.second})+" ↑ "+formatBytes(month.sumOf{it.third}))
+            KeyValue("This month",if(rows.keys.none{it.startsWith(today.toString().take(7))}) "—" else TrafficText.usage(month.sumOf{it.second},month.sumOf{it.third}))
             if(snapshot.optBoolean("stale")) Text("No recent readings",color=Ui.Warn)
             var show by remember { mutableStateOf(false) }
             TextButton(onClick={show=!show}){ Text("Daily details") }
             if(show) for((date,d,u) in days.reversed()) {
                 val r=rows[date.toString()]
-                KeyValue(date.toString(),if(r==null) "—" else "↓ "+formatBytes(d)+" ↑ "+formatBytes(u)+(if(r.optInt("gaps")>0) " *" else ""))
+                KeyValue(date.toString(),if(r==null) "—" else TrafficText.usage(d,u)+(if(r.optInt("gaps")>0) " *" else ""))
             }
             if(show) Text("* Incomplete readings",color=Ui.Muted)
         }

@@ -19,9 +19,11 @@ export function parsePlans(raw) {
       const usd = p?.usd;
       if (!Number.isInteger(months) || months < 1 || months > 60) return [];
       if (typeof usd !== 'number' || !Number.isFinite(usd) || usd <= 0 || usd > 100000) return [];
-      plans.push({ months, usd });
+      const routers=p.routers??1;
+      if(!Number.isInteger(routers)||routers<1||routers>100)return [];
+      plans.push(routers===1?{months,usd}:{months,usd,routers});
     }
-    if (new Set(plans.map((p) => p.months)).size !== plans.length) return [];
+    if (new Set(plans.map((p) => p.months*101+(p.routers??1))).size !== plans.length) return [];
     return plans.sort((a, b) => a.months - b.months);
   } catch {
     return [];
@@ -41,7 +43,7 @@ export function loadConfig(env = process.env, overrides = {}) {
     adminKey: env.ADMIN_KEY || '',
     minPassword: num(env.MIN_PASSWORD, 8),
     maxDevices: num(env.MAX_DEVICES, 3),
-    trialDays: num(env.TRIAL_DAYS, 14),
+    trialDays: 3,
     trialMaxRouters: num(env.TRIAL_MAX_ROUTERS, 1),
     graceDays: num(env.GRACE_DAYS, 3),
     enrollTokenHours: num(env.ENROLL_TOKEN_HOURS, 24),
@@ -71,7 +73,7 @@ export function loadConfig(env = process.env, overrides = {}) {
     licenceKeyPath: env.LICENCE_KEY_PATH || './data/licence-signing.pem',
     // Public site: download link for the Android app and the owner's WhatsApp number (digits, with country code).
     apkUrl: env.APK_URL || '',
-    ownerWhatsapp: (env.OWNER_WHATSAPP || '').replace(/\D/g, ''),
+    ownerWhatsapp: '963937017967',
     // Public contact e-mail (optional) and the plans and refund window shown on the website.
     contactEmail: EMAIL.test(env.CONTACT_EMAIL || '') ? env.CONTACT_EMAIL : '',
     plans: parsePlans(env.PLANS),

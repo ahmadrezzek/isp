@@ -1,5 +1,7 @@
 package com.ispmanager.app.service
 
+import com.ispmanager.app.data.TrafficText
+
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -39,7 +41,7 @@ internal class WanOverlay(private val context: Context) {
                 return@post
             }
             val label=view ?: TextView(context).apply {
-                textDirection=android.view.View.TEXT_DIRECTION_LTR
+                textDirection=android.view.View.TEXT_DIRECTION_FIRST_STRONG
                 setPadding(14,5,14,5)
                 var dx=0f
                 var dy=0f
@@ -63,7 +65,7 @@ internal class WanOverlay(private val context: Context) {
                 cornerRadius=18f
                 setColor(Color.argb(prefs.getInt("opacity",160),12,20,32))
             }
-            label.text="↓ "+wanRate(rate.first)+(if(prefs.getBoolean("both",true)) "\n↑ "+wanRate(rate.second) else "")
+            label.text=if(prefs.getBoolean("both",true)) TrafficText.rates(rate.first,rate.second) else TrafficText.speed(rate.first,false)
             if(view==null) runCatching { windows.addView(label,params); view=label }
         }
     }

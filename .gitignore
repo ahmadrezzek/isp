@@ -19,3 +19,7 @@ server/data/
 *.keystore
 *.p12
 keystore.properties
+
+**/google-services.json
+**/*firebase-adminsdk*.json
+**/firebase.json

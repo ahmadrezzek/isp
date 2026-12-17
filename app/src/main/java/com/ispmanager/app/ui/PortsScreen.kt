@@ -1,5 +1,7 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.TrafficText
+
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,7 +30,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.ispmanager.app.data.Monitor
 import com.ispmanager.app.data.Port
-import com.ispmanager.app.data.formatBps
 import kotlinx.coroutines.delay
 
 @Composable
@@ -124,9 +125,9 @@ private fun PortCard(p: Port, samples: List<Pair<Long, Long>>) {
                 Text(tr("Linked at %s. Check the cable or the device on this port.", p.rate), color = Ui.Warn, fontSize = 12.sp)
             }
             if (p.running && !p.disabled) {
-                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    Text("↓ ${formatBps(p.rxBps)}", color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Text("↑ ${formatBps(p.txBps)}", color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(TrafficText.speed(p.rxBps, false), color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(TrafficText.speed(p.txBps, true), color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     p.fullDuplex?.let {
                         Text(if (it) "Full duplex" else "Half duplex", color = if (it) Ui.Muted else Ui.Bad, fontSize = 12.sp)
                     }

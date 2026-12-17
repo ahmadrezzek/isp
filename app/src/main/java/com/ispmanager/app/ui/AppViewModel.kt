@@ -1,5 +1,7 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.TrafficText
+
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -493,7 +495,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val name=appPrefs.wanPort.ifBlank { a.defaultRouteInterface().orEmpty() }
                     if(name.isBlank()) null else a.trafficNow(listOf(name))[name]?.let {
                         val cap=capacity().toDoubleOrNull()?:0.0
-                        name+" ↓ "+bps(it.first)+" ↑ "+bps(it.second)+(if(cap>0) " • "+(100*it.first/(cap*1e6)).toInt()+"% من سعة التحميل" else " • السعة غير محددة")
+                        name+"\n"+TrafficText.rates(it.first,it.second,true)+"\n"+(if(cap>0) (100*it.first/(cap*1e6)).toInt()+"% من سعة التحميل" else "السعة غير محددة")
                     }
                 }.getOrNull() }
                 val checks=listOf("الإنترنت" to "8.8.8.8","البوابة" to "",
@@ -518,7 +520,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 fun both(msg:String){client.appendLine(msg);owner.appendLine(msg)}
                 both(java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")))
                 both(if(s.online) "الحساب متصل منذ "+s.uptime else "الحساب غير متصل")
-                if(downCap>0 && upCap>0) both("الباقة ↓ "+bps(downCap)+" ↑ "+bps(upCap))
+                if(downCap>0 && upCap>0) both("الباقة\n"+TrafficText.rates(downCap,upCap,true))
                 owner.appendLine("البروفايل "+s.profile)
                 for((label,ip,p) in checks){
                     val summary=when {
@@ -535,8 +537,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val d=data.getJSONObject("down")
                     val u=data.getJSONObject("up")
                     both("آخر "+data.getInt("seconds")+" ثانية من القياسات المتاحة")
-                    both("المتوسط ↓ "+bps(d.getLong("avg"))+" ↑ "+bps(u.getLong("avg")))
-                    owner.appendLine("الذروة ↓ "+bps(d.getLong("peak"))+" ↑ "+bps(u.getLong("peak")))
+                    both("المتوسط\n"+TrafficText.rates(d.getLong("avg"),u.getLong("avg"),true))
+                    owner.appendLine("الذروة\n"+TrafficText.rates(d.getLong("peak"),u.getLong("peak"),true))
                     if(downCap>0 && d.getLong("avg")>downCap) findings+="متوسط التحميل أعلى من سرعة الباقة."
                     if(upCap>0 && u.getLong("avg")>upCap) findings+="متوسط الرفع أعلى من سرعة الباقة."
                 } else both("لا توجد قياسات ترافيك حديثة كافية.")
@@ -546,7 +548,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val today=data.getString("today")
                     for((title,key) in listOf("اليوم" to today,"الشهر ضمن آخر 30 يوماً" to today.take(7))){
                         val days=dates.filter { it.getString("date").startsWith(key) }
-                        if(days.isNotEmpty()) owner.appendLine(title+" ↓ "+formatBytes(days.sumOf{it.getLong("down")})+" ↑ "+formatBytes(days.sumOf{it.getLong("up")})+" • الانقطاعات المرصودة "+days.sumOf{it.optInt("drops")}+" • فترات ناقصة "+days.sumOf{it.optInt("gaps")})
+                        if(days.isNotEmpty()) owner.appendLine(title+"\n"+TrafficText.usage(days.sumOf{it.getLong("down")},days.sumOf{it.getLong("up")},true)+"\nالانقطاعات المرصودة "+days.sumOf{it.optInt("drops")}+" • فترات ناقصة "+days.sumOf{it.optInt("gaps")})
                     }
                 }
                 both(if(findings.isEmpty()) "لا يظهر عطل مؤكد من القياسات المتاحة." else findings.joinToString("\n"))
@@ -556,7 +558,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun bps(value:Long)=com.ispmanager.app.service.wanRate(value)
+
 
     /** "8M" -> 8_000_000; "512k" -> 512_000. Returns 0 when it cannot be read. */
     private fun parseRateBps(t: String): Long {

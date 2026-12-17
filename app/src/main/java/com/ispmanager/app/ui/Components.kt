@@ -255,14 +255,6 @@ fun UsageBars(days: List<Triple<java.time.LocalDate, Long, Long>>, modifier: Mod
     }
 }
 
-fun formatBytes(b: Long): String = when {
-    b >= 1_000_000_000_000L -> String.format(java.util.Locale.US, "%.2f TB", b / 1e12)
-    b >= 1_000_000_000L -> String.format(java.util.Locale.US, "%.1f GB", b / 1e9)
-    b >= 1_000_000L -> String.format(java.util.Locale.US, "%.0f MB", b / 1e6)
-    b >= 1_000L -> String.format(java.util.Locale.US, "%.0f KB", b / 1e3)
-    else -> "$b B"
-}
-
 @Composable
 fun Pill(text: String, fg: Color, bg: Color) {
     Surface(color = bg, shape = RoundedCornerShape(50)) {

@@ -41,6 +41,7 @@ import { createOwnerRoutes } from './owner.js';
 import { createWebRoutes } from './web.js';
 import { createVpnAccess } from './vpn.js';
 import { createReleases } from './releases.js';
+import {pushService} from './push.js';
 import { createRouterBackups } from './router-backups.js';
 import { createClientActions, ActionError } from './client-actions.js';
 import { removals } from './removal.js';
@@ -142,7 +143,8 @@ export function createApp(db, cfg, wgAdapter) {
   const routerBackups = createRouterBackups(db, cfg, { clientActions });
   const vpnAccess = createVpnAccess(db, cfg, wgAdapter);
   const removal = removals(db);
-  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal });
+  const push=pushService(db,cfg,releases.active);
+  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push });
   const webRoutes = createWebRoutes(db, cfg, releases);
 
   // Constant-time check of the owner's admin key.
@@ -224,9 +226,10 @@ export function createApp(db, cfg, wgAdapter) {
         const accountId = Number(parts[2]);
         if (!db.prepare('SELECT id FROM accounts WHERE id = ?').get(accountId)) return err(res, 404, 'account not found');
         const body = await readBody(req);
-        const plan = cleanName(body.plan ?? 'trial', 20);
-        const days = body.days === undefined ? (body.plan==="trial" ? cfg.trialDays : 30) : Number(body.days);
+        const plan = body.plan==='trial'?'demo3':cleanName(body.plan ?? 'paid', 20);
+        const days=plan==='demo3'?3:Number(body.days??30);
         if (!Number.isInteger(days) || days < 0 || days > 3650) return err(res, 400, 'days must be an integer from 0 to 3650');
+        if(plan==='demo3'&&!db.prepare('INSERT OR IGNORE INTO demo_used VALUES(?)').run(accountId).changes)return err(res,409,'trial already used');
         const issued=slots.issue(db,accountId,days,plan);
         audit(accountId, 'owner', 'licence.create', `+${days}d`);
         vpnAccess.syncSoon(accountId);
@@ -306,6 +309,25 @@ export function createApp(db, cfg, wgAdapter) {
         return ok(res, { token: raw });
       }
 
+      if(parts[0]==='push-device'&&parts.length===1){
+        if(!authenticate(req,db))return err(res,401,'unauthorised');
+        if(method==='DELETE')db.prepare('DELETE FROM push_devices WHERE device=?').run(req.device.id);
+        else if(method!=='POST'||!push.register(req.device.id,await readBody(req)))return err(res,400,'invalid registration');
+        return ok(res,{ok:true});
+      }
+      if(parts[0]==='support' && parts.length===1){
+        if(!authenticate(req,db))return err(res,401,'unauthorised');
+        const id=req.account.id;
+        if(method==='POST'){
+          const body=String((await readBody(req)).body??'').trim();
+          if(!body||body.length>1500)return err(res,400,'invalid message');
+          if(db.prepare('SELECT count(*) n FROM support_chat WHERE account_id=? AND staff=0 AND stamp>?').get(id,Date.now()-60000).n>=12)return err(res,429,'try later');
+          db.prepare('INSERT INTO support_chat(account_id,staff,body,stamp) VALUES(?,0,?,?)').run(id,body,Date.now());
+        }else if(method!=='GET')return err(res,405,'method');
+        const waiting=db.prepare('SELECT min(stamp) t FROM support_chat WHERE account_id=? AND id>coalesce((SELECT max(id) FROM support_chat WHERE account_id=? AND staff=1),0)').get(id,id).t;
+        return ok(res,{notice:db.prepare('SELECT body,stamp FROM bulletin WHERE id=1').get(),whatsapp:waiting!=null&&Date.now()-waiting>=1800000,
+          messages:req.url.includes('chat=1')?db.prepare('SELECT staff,body,stamp FROM support_chat WHERE account_id=? ORDER BY id DESC LIMIT 60').all(id).reverse():[]});
+      }
       // ---- revoke device -----------------------------------------------------------
       if (method === 'DELETE' && parts[0] === 'auth' && parts[1] === 'device') {
         if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
@@ -491,7 +513,7 @@ export function createApp(db, cfg, wgAdapter) {
           if(local!==cfg.wgServerAddress || !db.prepare(`SELECT r.id FROM routers r JOIN accounts a ON a.id=r.account_id
             JOIN licences l ON l.account_id=a.id AND l.serial=r.serial
             WHERE r.id=? AND r.tunnel_ip=? AND r.public_key IS NOT NULL AND a.disabled=0
-            AND l.status='active' AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday(l.starts_at) AND julianday(l.expires_at)+3>julianday('now')`).get(routerId,remote)) return err(res,403,'tunnel required')
+            AND l.status='active' AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday(l.starts_at) AND julianday(l.expires_at)+(CASE WHEN l.plan='demo3' THEN 0 ELSE 3 END)>julianday('now')`).get(routerId,remote)) return err(res,403,'tunnel required')
           let size=0
           const chunks=[]
           for await(const chunk of req){size+=chunk.length;if(size>4096)return err(res,413,'large batch');chunks.push(chunk)}
@@ -691,6 +713,7 @@ export function createApp(db, cfg, wgAdapter) {
           const body = await readBody(req);
           if(slots.eligible(db,router)?.status!=='active') return err(res,403,'licence expired');
           const num = (v, max) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.min(Math.round(Number(v)), max) : null);
+          push.watch(router,body.watch);
           const cpu = num(body.cpu, 100);
           // RouterOS reports memory in bytes; stored in kilobytes.
           const toKb = (bytes) => { const n = num(bytes, 2 ** 40); return n === null ? null : Math.round(n / 1024); };
@@ -713,8 +736,11 @@ export function createApp(db, cfg, wgAdapter) {
   }
 
   const server = createServer(handle);
+  const dispatch=setInterval(()=>push.flush().catch(()=>console.error('Push dispatch failed')),5000);
+  dispatch.unref();
+  server.once('close',()=>clearInterval(dispatch));
   slots.expireSessions(db);
-  const sweep=setInterval(()=>{try{slots.expireSessions(db)}catch(e){console.error(e.message)}},30000);
+  const sweep=setInterval(()=>{try{slots.expireSessions(db);push.scan()}catch(e){console.error(e.message)}},30000);
   sweep.unref();
   server.once('close',()=>clearInterval(sweep));
   server.once('close',()=>{try{traffic.close()}catch(e){console.error('Failed to flush PPP usage',e.message)}});

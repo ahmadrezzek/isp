@@ -339,6 +339,16 @@ describe('binary backups', () => {
     assert.deepEqual([again.status, again.body.stored, again.body.why], [200, false, 'unchanged']);
   });
 
+  test('restore tickets require original account, original serial and tunnel',async()=>{
+    const path='/routers/'+routerB.id+'/backups/'+id;
+    assert.equal((await call('POST',path+'/prepare',{headers:clientAuth(routerA)})).status,404);
+    const r=await call('POST',path+'/prepare',{headers:clientAuth(routerB)});
+    assert.equal(r.status,200,r.text);
+    assert.equal((await call('GET',path+'/restore',{headers:{'X-Restore':r.body.ticket}})).status,403);
+    db.prepare("UPDATE backup_origin SET serial='wrong' WHERE copy=?").run(id);
+    assert.equal((await call('POST',path+'/prepare',{headers:clientAuth(routerB)})).status,409);
+    db.prepare('UPDATE backup_origin SET serial=? WHERE copy=?').run(r.body.serial,id);
+  });
   test('it downloads as the same bytes with a .backup name, and cannot be compared', async () => {
     const res = await call('GET', `/routers/${routerB.id}/backups/${id}`, { headers: clientAuth(routerB), raw: true });
     assert.equal(res.status, 200);

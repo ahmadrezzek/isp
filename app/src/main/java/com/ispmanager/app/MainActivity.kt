@@ -24,6 +24,7 @@ import java.io.File
 
 class MainActivity : FragmentActivity() {
     companion object {
+        val supportRequested=mutableStateOf(false)
         const val PICK_FILE = 4711
         const val VPN_PERMISSION = 4712
         /** Called with the chosen file, or null when the person backed out. */
@@ -76,8 +77,14 @@ class MainActivity : FragmentActivity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        if(intent.action=="com.ispmanager.app.SUPPORT") supportRequested.value=true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if(savedInstanceState==null && intent?.action=="com.ispmanager.app.SUPPORT") supportRequested.value=true
         val crashFile = File(filesDir, "last-crash.txt")
         val previous = try { if (crashFile.exists()) crashFile.readText() else null } catch (e: Exception) { null }
         val old = Thread.getDefaultUncaughtExceptionHandler()

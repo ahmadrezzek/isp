@@ -76,11 +76,15 @@ fun AccountGate(content: @Composable () -> Unit) {
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var warning by remember { mutableStateOf("") }
     var exiting by remember { mutableStateOf(false) }
+    if(com.ispmanager.app.BuildConfig.HAS_FIREBASE && (state==GateState.Granted || state==GateState.SetupOnly)) {
+        session.token?.let { PushRegistration(it) }
+    }
     val logout:()->Unit={
         if(!exiting) {
             exiting=true
             state=GateState.Checking
             warning=""
+            com.ispmanager.app.service.PushReceiver.reset(context)
             MonitorService.stop(context)
             (context as? androidx.fragment.app.FragmentActivity)?.viewModelStore?.clear()
             scope.launch {
@@ -158,12 +162,13 @@ fun AccountGate(content: @Composable () -> Unit) {
                 Box(Modifier.weight(1f)) {
                     if(manual) AddRouterScreen(onDone=retry)
                     else SetupWizardScreen(vm,onDone=retry,onManual={manual=true})
+                    session.token?.let {SupportCorner(it,true)}
                 }
             }
         }
         GateState.Expired -> Unit
         GateState.Granted -> {
-            androidx.compose.runtime.CompositionLocalProvider(LocalLogout provides logout) { content() }
+            androidx.compose.runtime.CompositionLocalProvider(LocalLogout provides logout, LocalSupport provides (session.token to warning.isEmpty())) { content() }
             if(warning.isNotEmpty()) androidx.compose.material3.AlertDialog(
                 onDismissRequest={warning=""},
                 title={Text(tr("Licence renewal required"))},
@@ -277,7 +282,7 @@ private fun AuthScreen(session: Session, onSignedIn: () -> Unit, onPending: (Str
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("ARAM-TEK", style = MaterialTheme.typography.headlineMedium)
+        Text("aram-tek", style = MaterialTheme.typography.headlineMedium)
         Text(if (signup) tr("Create account") else tr("Sign in"), style = MaterialTheme.typography.titleMedium)
         if (signup) {
             OutlinedTextField(fullName, { fullName = it }, label = { Text(tr("Full name")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -297,6 +302,8 @@ private fun AuthScreen(session: Session, onSignedIn: () -> Unit, onPending: (Str
         TextButton(onClick = { signup = !signup; error = null }) {
             Text(if (signup) tr("Already have an account? Sign in") else tr("No account? Create one"))
         }
+        TextButton(onClick={runCatching { context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://wa.me/"+BuildConfig.OWNER_WHATSAPP))) }}){Text("WhatsApp +963937017967")}
+        Text("Powered by ARAM tek team",style=MaterialTheme.typography.bodySmall)
         if (busy) CircularProgressIndicator()
     }
 }

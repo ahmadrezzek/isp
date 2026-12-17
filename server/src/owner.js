@@ -69,7 +69,7 @@ export function createOwner(db, cfg, email, password) {
   return { secret, uri: otpauthUri(secret, e) };
 }
 
-export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal } = {}) {
+export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push } = {}) {
   const limiter = new Limiter(cfg.loginPerMinute, 60_000);
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
 
@@ -168,6 +168,34 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
     if (!s) return fail(res, 401, 'sign in required'), true;
     const actor = `owner:${s.email}`;
 
+    if(parts[2]==='push'){
+      if(method==='GET')return send(res,200,push.status()),true;
+      if(method!=='POST'||!/^application\/json/i.test(req.headers['content-type']||''))return fail(res,415,'JSON required'),true;
+      const id=Number(parts[3]),text=String((await readJson(req)).body??'').trim();
+      if(!text||text.length>600||!db.prepare('SELECT 1 FROM accounts WHERE id=? AND disabled=0').get(id))return fail(res,400,'تحقق من الحساب ونص الإشعار'),true;
+      const count=push.queue(id,'direct',text);
+      if(!count)return fail(res,409,'تحقق من إعداد Firebase وتسجيل هاتف العميل'),true;
+      audit(id,actor,'push.direct',String(count));
+      return send(res,200,{count}),true;
+    }
+    if(parts[2]==='support'){
+      const id=Number(parts[3]);
+      if(parts[3]!==undefined&&!db.prepare('SELECT id FROM accounts WHERE id=?').get(id))return fail(res,404,'unknown account'),true;
+      if(method==='POST'){
+        if(!/^application\/json/i.test(req.headers['content-type']||''))return fail(res,415,'JSON required'),true;
+        const body=String((await readJson(req)).body??'').trim();
+        if(body.length>1500||(!body&&id))return fail(res,400,'invalid message'),true;
+        if(id)db.prepare('INSERT INTO support_chat(account_id,staff,body,stamp) VALUES(?,1,?,?)').run(id,body,Date.now());
+        else db.prepare('INSERT OR REPLACE INTO bulletin VALUES(1,?,?)').run(body,Date.now());
+        if(id)push.queue(id,'support','رد فريق الدعم على محادثتك. افتح قسم الدعم لقراءة الرد.');
+        else if(body)push.queue(null,'announcement',body);
+        audit(id||null,actor,id?'support.reply':'bulletin.update',null);
+      }else if(method!=='GET')return fail(res,405,'method'),true;
+      return send(res,200,id?{messages:db.prepare('SELECT staff,body,stamp FROM support_chat WHERE account_id=? ORDER BY id DESC LIMIT 60').all(id).reverse()}:{
+        notice:db.prepare('SELECT body FROM bulletin WHERE id=1').get()?.body??'',
+        threads:db.prepare('SELECT a.id,a.email,a.network_name,c.staff FROM support_chat c JOIN accounts a ON a.id=c.account_id WHERE c.id=(SELECT max(id) FROM support_chat WHERE account_id=a.id) ORDER BY c.staff,c.id DESC').all()
+      }),true;
+    }
     if(parts[2]==='prices' && parts.length===3) {
       if(method==='GET') return send(res,200,{plans:publicPlans(db,cfg)}),true;
       if(method==='POST') {
@@ -352,8 +380,17 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const body = await readJson(req);
       const days = Number(body.days ?? 30);
       if (!Number.isInteger(days) || days < 0 || days > 3650) return fail(res, 400, 'days must be 0 to 3650'), true;
-      const issued=slots.issue(db,accountId,days);
-        audit(accountId, actor, 'licence.create', `+${days}d`);
+      const demo=body.demo===true,n=demo?1:body.routers??1;
+      if(!Number.isInteger(n)||n<1||n>100)return fail(res,400,'invalid router count'),true;
+      if(demo&&db.prepare('SELECT 1 FROM demo_used WHERE account_id=?').get(accountId))return fail(res,409,'تم منح التجربة لهذا الحساب'),true;
+      let issued;
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        if(demo)db.prepare('INSERT INTO demo_used VALUES(?)').run(accountId);
+        for(let i=0;i<n;i++)issued=slots.issue(db,accountId,demo?3:days,demo?'demo3':'paid');
+        db.exec('COMMIT');
+      }catch(e){db.exec('ROLLBACK');throw e}
+        audit(accountId, actor, 'licence.create', `${n} × +${demo?3:days}d`);
       vpnAccess?.syncSoon(accountId);
       send(res, 200, issued);
       return true;

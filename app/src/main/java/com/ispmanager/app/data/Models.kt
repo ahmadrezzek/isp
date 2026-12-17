@@ -1,7 +1,6 @@
 package com.ispmanager.app.data
 
 import java.time.LocalDate
-import java.util.Locale
 
 data class RouterConn(
     val id: String,
@@ -189,13 +188,6 @@ data class RouterFile(val name: String, val sizeBytes: Long, val created: String
  * text can be shown in whichever language is selected (see EventText.kt).
  */
 data class AlertEvent(val time: Long, val kind: String, val args: List<String>)
-
-fun formatBps(bps: Long): String = when {
-    bps >= 1_000_000_000L -> String.format(Locale.US, "%.2f Gbps", bps / 1e9)
-    bps >= 1_000_000L -> String.format(Locale.US, "%.1f Mbps", bps / 1e6)
-    bps >= 1_000L -> String.format(Locale.US, "%.0f Kbps", bps / 1e3)
-    else -> "$bps bps"
-}
 
 /** Failed logins found in the router log: PPP users (name, count) and router logins (text, count). */
 data class SecurityInfo(val pppFailures: List<Pair<String, Int>>, val routerFailures: List<Pair<String, Int>>)

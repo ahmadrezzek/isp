@@ -1,5 +1,7 @@
 package com.ispmanager.app.service
 
+import com.ispmanager.app.data.TrafficText
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -247,7 +249,7 @@ class MonitorService : Service() {
     private fun ongoing(text: String): Notification =
         NotificationCompat.Builder(this, CHANNEL_MONITOR)
             .setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle("ISP Manager")
+            .setContentTitle("aram-tek")
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -318,12 +320,20 @@ class MonitorService : Service() {
             paint.textSize = size * minOf(1f,94f / paint.measureText(text))
             canvas.drawText(text,48f,y,paint)
         }
-        line(down.substringBefore(' '),58f,48f)
-        line(down.substringAfter(' '),35f,87f)
+        line(down.substringBefore(' ').removeSuffix(".0"),58f,48f)
+        val unit=down.substringAfter(' ')
+        val iconUnit=if(I18n.current==com.ispmanager.app.data.Lang.AR) when(unit){
+            "Gb/s" -> "غيغا"
+            "Mb/s" -> "ميغا"
+            "Kb/s" -> "كيلو"
+            else -> "بت/ث"
+        } else unit
+        line(iconUnit,35f,87f)
         return Notification.Builder(this, CHANNEL_MONITOR)
             .setSmallIcon(android.graphics.drawable.Icon.createWithBitmap(bmp))
             .setOngoing(true).setShowWhen(false).setOnlyAlertOnce(true)
-            .setContentTitle("WAN · $port").setContentText("↓ $down    ↑ " + wanRate(tx))
+            .setContentTitle("WAN · $port").setContentText(TrafficText.rates(rx,tx).replace("\n"," · "))
+            .setStyle(Notification.BigTextStyle().bigText(TrafficText.rates(rx,tx)))
             .setContentIntent(contentIntent()).build()
     }
 

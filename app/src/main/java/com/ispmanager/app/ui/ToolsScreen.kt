@@ -1,5 +1,7 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.TrafficText
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -208,6 +210,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (page == null) {
+                if(com.ispmanager.app.BuildConfig.HAS_FIREBASE) PushSettings()
                 val signOut=LocalLogout.current
                 var confirmExit by remember { mutableStateOf(false) }
                 OutlinedButton(onClick={confirmExit=true},modifier=Modifier.fillMaxWidth()){Text("Sign out",color=Ui.Bad)}
@@ -376,7 +379,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
                 backups.take(6).forEach {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(it.name, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        Text("${it.sizeBytes / 1024} KB", color = Ui.Muted, fontSize = 12.sp)
+                        Text(TrafficText.volume(it.sizeBytes.toLong()), color = Ui.Muted, fontSize = 12.sp)
                     }
                 }
             }

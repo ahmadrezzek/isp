@@ -52,12 +52,23 @@ const safeUrl = (v) => {
  */
 function heartbeatSource(baseUrl, routerId) {
   return [
+    ':local arWatch ""',
+    ':do {',
+    '  :foreach arId in=[/tool netwatch find where disabled=no and status="down"] do={',
+    '    :local arNote [/tool netwatch get $arId comment]',
+    '    :local arKind ""',
+    '    :if ($arNote~"^[Ss][Ee][Cc][Tt][Oo][Rr] ") do={:set arKind "S"}',
+    '    :if ([:pick $arNote 0 6]="Dish |") do={:set arKind "D"}',
+    '    :if ([:len $arKind]>0) do={:set arWatch ($arWatch . $arKind . [:tostr $arId] . ",")}',
+    '  }',
+    '  :if ([:len $arWatch]>28000) do={:set arWatch "unknown"}',
+    '} on-error={:set arWatch "unknown"}',
     ':local c [/system resource get cpu-load]',
     ':local f [/system resource get free-memory]',
     ':local t [/system resource get total-memory]',
     // $RTOKEN is replaced by the literal "<token>" (quoted) once the real token is known, so the
     // stored scheduler script holds a real string literal, not a bare word RouterOS would try to parse.
-    `/tool fetch url="${baseUrl}/routers/${routerId}/heartbeat" http-method=post http-header-field=("Authorization: Bearer " . "$RTOKEN" . ",Content-Type: application/json") http-data=("{\\"cpu\\":" . $c . ",\\"mem_free\\":" . $f . ",\\"mem_total\\":" . $t . "}") output=none check-certificate=yes`,
+    `/tool fetch url="${baseUrl}/routers/${routerId}/heartbeat" http-method=post http-header-field=("Authorization: Bearer " . "$RTOKEN" . ",Content-Type: application/json") http-data=("{\\"cpu\\":" . $c . ",\\"mem_free\\":" . $f . ",\\"mem_total\\":" . $t . ",\\"watch\\":\\"" . $arWatch . "\\"}") output=none check-certificate=yes`,
   ].join('\n');
 }
 

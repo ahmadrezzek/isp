@@ -1,5 +1,7 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.TrafficText
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,7 +53,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.ispmanager.app.data.Lang
 import com.ispmanager.app.data.PayKind
-import com.ispmanager.app.data.formatBps
 import com.ispmanager.app.data.payStatus
 import com.ispmanager.app.data.tr
 import kotlinx.coroutines.delay
@@ -245,8 +246,8 @@ fun DashboardScreen(
                     }
                     val last = wanHistory.lastOrNull()
                     Column(horizontalAlignment = Alignment.End) {
-                        Text("↓ " + formatBps(last?.first ?: 0L), color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("↑ " + formatBps(last?.second ?: 0L), color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(TrafficText.speed(last?.first ?: 0L, false), color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(TrafficText.speed(last?.second ?: 0L, true), color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
                 Sparkline(
@@ -321,8 +322,10 @@ fun DashboardScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(u.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1)
-                            Text("↓ " + formatBps(u.down), color = Ui.Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            Text("   ↑ " + formatBps(u.up), color = Ui.Orange, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Column {
+                                Text(TrafficText.speed(u.down, false), color = Ui.Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(TrafficText.speed(u.up, true), color = Ui.Orange, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }

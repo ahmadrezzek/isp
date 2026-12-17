@@ -1,5 +1,7 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.TrafficText
+
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -61,8 +63,8 @@ internal fun HotspotDirectoryTab(vm: AppViewModel, sessions: Boolean) {
                             rows=if(!sessions || last==0L || now<=last) next else next.map { r ->
                                 val old=previous[r.id]
                                 if(old==null || old.name!=r.name || r.downloaded<old.downloaded || r.uploaded<old.uploaded) r
-                                else r.copy(rate="↓ "+com.ispmanager.app.service.wanRate((r.downloaded-old.downloaded)*8000/(now-last))+
-                                    " ↑ "+com.ispmanager.app.service.wanRate((r.uploaded-old.uploaded)*8000/(now-last)))
+                                else r.copy(rate=TrafficText.rates((r.downloaded-old.downloaded)*8000/(now-last),
+                                    (r.uploaded-old.uploaded)*8000/(now-last)))
                             }
                             last=now
                             selected=selected.intersect(rows.map{it.id}.toSet())
@@ -123,7 +125,7 @@ internal fun HotspotDirectoryTab(vm: AppViewModel, sessions: Boolean) {
                             if (r.mac.isNotBlank()) KeyValue("MAC",r.mac)
                             if (r.uptime.isNotBlank()) KeyValue("Uptime",r.uptime)
                             if (r.remaining.isNotBlank()) KeyValue(if (sessions) "Time left" else "Uptime limit",r.remaining)
-                            Text("↓ " + formatBytes(r.downloaded) + "    ↑ " + formatBytes(r.uploaded), color=Ui.Muted, fontSize=13.sp)
+                            Text(TrafficText.usage(r.downloaded,r.uploaded), color=Ui.Muted, fontSize=13.sp)
                         }
                     }
                 }

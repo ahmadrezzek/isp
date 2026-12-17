@@ -4,11 +4,18 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val hasFirebase=file("google-services.json").isFile
+if(hasFirebase){
+    apply(plugin = "com.google.gms.google-services")
+    apply(plugin = "com.google.firebase.crashlytics")
+}
+
 android {
     namespace = "com.ispmanager.app"
     compileSdk = 35
 
     defaultConfig {
+        buildConfigField("boolean", "HAS_FIREBASE", hasFirebase.toString())
         applicationId = "com.ispmanager.app"
         minSdk = 26
         targetSdk = 35
@@ -18,7 +25,7 @@ android {
         versionName = providers.gradleProperty("versionName").orNull
             ?: ("1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0"))
         buildConfigField("String", "SERVER_URL", "\"https://aramtek.tech\"")
-        buildConfigField("String", "OWNER_WHATSAPP", "\"963998163193\"")
+        buildConfigField("String", "OWNER_WHATSAPP", "\"963937017967\"")
     }
 
     // The release key is never in the repository. CI hands it over through the environment; without it
@@ -60,6 +67,9 @@ android {
 }
 
 dependencies {
+    implementation(platform("com.google.firebase:firebase-bom:33.16.0"))
+    implementation("com.google.firebase:firebase-messaging")
+    implementation("com.google.firebase:firebase-crashlytics")
     implementation(platform("androidx.compose:compose-bom:2024.10.01"))
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")

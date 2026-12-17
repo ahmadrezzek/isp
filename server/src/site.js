@@ -56,7 +56,7 @@ function nav(lang) {
 
 function footer(lang) {
   const link = (href, key) => `<a href="${href}">${esc(t(lang, key))}</a>`;
-  return `<footer class="site muted"><nav aria-label="${esc(t(lang, 'foot.label'))}">${link('/privacy', 'foot.privacy')}${link('/terms', 'foot.terms')}${link('/refund', 'foot.refund')}</nav><span>© ARAM-TEK</span></footer>`;
+  return `<footer class="site muted"><nav aria-label="${esc(t(lang, 'foot.label'))}">${link('/privacy', 'foot.privacy')}${link('/terms', 'foot.terms')}${link('/refund', 'foot.refund')}</nav><span>© ARAM-TEK · Powered by ARAM tek team · <bdi dir="ltr">+963937017967</bdi></span></footer>`;
 }
 
 export function buildPage({lang,path,title,description,body}) {
@@ -76,7 +76,7 @@ ${description ? `<meta name="description" content="${esc(description)}">\n` : ''
 <body>
 <main>
   <header class="top">
-    <a class="brand" id="brand" href="/">ARAM-TEK</a>
+    <a class="brand" id="brand" href="/"><svg width="38" height="38" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="47" fill="#122e54" stroke="#15c5d5" stroke-width="3"/><path d="M23 44 Q50 17 77 44 M32 54 Q50 36 68 54 M42 64 Q50 56 58 64" stroke="#15c5d5" stroke-width="5" stroke-linecap="round" fill="none"/><circle cx="50" cy="73" r="4" fill="white"/><circle cx="86" cy="19" r="5" fill="#fa6257"/></svg> aram-tek</a>
     ${nav(lang)}
     <div class="tools">${langSwitch(lang, path)}</div>
   </header>
@@ -119,16 +119,16 @@ export function plansBlock(plans, lang, waLink = '') {
   if (!plans?.length) {
     return `<section class="card"><h2>${esc(x.none)}</h2><p>${esc(x.noneText)}</p>${waLink}</section>`;
   }
-  const monthly = plans.find((p) => p.months === 1);
+
   const cards = plans.map((p) => {
-    const per = p.usd / p.months;
+    const monthly=plans.find(m=>m.months===1&&(m.routers??1)===(p.routers??1)); const per = p.usd / p.months;
     const save = monthly && p.months > 1 ? Math.round((1 - per / monthly.usd) * 100) : 0;
     return `<article class="plan">
   <h3>${esc(durationLabel(p.months, lang))}</h3>
   <p class="price">${num(money(p.usd))}</p>
   ${p.months > 1 ? `<p class="muted">${num(money(per))} ${esc(x.perMonth)}</p>` : ''}
   ${save >= 1 ? `<p class="ok">${esc(x.save(save))}</p>` : ''}
-  <ul class="feat"><li>${esc(x.licence)}</li><li>${esc(x.features)}</li></ul>
+  <ul class="feat"><li>${p.routers>1 ? (lang==='ar'?'عدد الراوترات المشمولة • ':'Routers included • ')+p.routers : esc(x.licence)}</li><li>${esc(x.features)}</li></ul>
 </article>`;
   }).join('\n');
   return `<section class="plans">${cards}</section>`;

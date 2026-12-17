@@ -38,7 +38,7 @@ before(async () => {
     minPassword: 8,
     licenceKeyPath: ':memory:',
     loginPerMinute: 1000,
-    trialDays: 14,
+    trialDays: 14, pushSender: async()=>"sent",
   });
   db = openDb(':memory:');
   secret = createOwner(db, cfg, OWNER_EMAIL, OWNER_PASS).secret;
@@ -212,6 +212,48 @@ describe('routers and client activity', () => {
     assert.equal(add.status, 201, add.text);
   });
 
+  test('push registration, private send, replies and revocation',async()=>{
+    const phone={Authorization:'Bearer '+clientToken},staff={Cookie:ownerCookie};
+    const device={token:'A'.repeat(80),binding:'1'.repeat(36),build:2};
+    const path='/owner/api/push/'+clientAccountId;
+    assert.equal((await call('POST','/push-device',device)).status,401);
+    assert.equal((await call('POST','/push-device',device,phone)).status,200);
+    assert.equal((await call('POST',path,{body:'private'},phone)).status,401);
+    assert.equal((await call('POST',path,{body:'private'},staff)).body.count,1);
+    assert.equal((await call('POST','/owner/api/push/'+otherAccountId,{body:'test'},staff)).status,409);
+    await call('POST','/owner/api/support',{body:'notice'},staff);
+    await call('POST','/owner/api/support/'+clientAccountId,{body:'hello'},staff);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM push_queue').get().n,3);
+    assert.equal((await call('DELETE','/push-device',undefined,phone)).status,200);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM push_queue').get().n,0);
+    db.exec('DELETE FROM support_chat');
+  });
+  test('notices, isolated account chat, waiting time and reply',async()=>{
+    const staff={Cookie:ownerCookie}, phone={Authorization:'Bearer '+clientToken};
+    assert.equal((await call('GET','/support')).status,401);
+    assert.equal((await call('POST','/owner/api/support',{body:'hello'},phone)).status,401);
+    assert.equal((await call('POST','/owner/api/support',{body:'hello'},staff)).status,200);
+    const path='/support?chat=1';
+    const x=await call('POST',path,{body:'question',account_id:otherAccountId},phone);
+    assert.equal(x.body.notice.body,'hello');assert.equal(x.body.whatsapp,false);
+    assert.equal((await call('GET','/owner/api/support/'+otherAccountId,undefined,staff)).body.messages.length,0);
+    db.prepare('UPDATE support_chat SET stamp=stamp-1800001 WHERE account_id=?').run(clientAccountId);
+    assert.equal((await call('POST',path,{body:'hello again'},phone)).body.whatsapp,true);
+    await call('POST','/owner/api/support/'+clientAccountId,{body:'reply'},staff);
+    const y=await call('GET',path,undefined,phone);
+    assert.equal(y.body.whatsapp,false);assert.equal(y.body.messages.at(-1).body,'reply');
+  });
+  test('three day demo once per account, multi-router offers and grants',async()=>{
+    const staff={Cookie:ownerCookie}, path='/owner/api/accounts/'+otherAccountId+'/licences';
+    const r=await call('POST',path,{demo:true},staff);
+    assert.equal(r.body.pending_days,3);
+    assert.equal((await call('POST',path,{demo:true},staff)).status,409);
+    assert.equal((await call('POST',path,{routers:3,days:30},staff)).status,200);
+    assert.equal(db.prepare('SELECT count(*) n FROM licences WHERE account_id=? AND pending_days=30').get(otherAccountId).n,3);
+    const plans=[{months:1,usd:10},{months:1,routers:3,usd:24}];
+    assert.deepEqual((await call('POST','/owner/api/prices',{plans},staff)).body.plans,plans);
+    assert.match((await call('GET','/pricing?lang=en')).text,/Routers included · 3|Routers included • 3/);
+  });
   test('the owner sees the router, marked offline because it has never reported', async () => {
     const r = await call('GET', '/owner/api/routers', undefined, { Cookie: ownerCookie });
     assert.equal(r.status, 200);

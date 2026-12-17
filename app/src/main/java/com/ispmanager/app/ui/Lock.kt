@@ -43,7 +43,7 @@ fun LockScreen(onUnlocked: () -> Unit) {
     fun prompt() {
         val a = activity ?: return onUnlocked()
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(tr("Unlock ISP Manager"))
+            .setTitle(tr("Unlock aram-tek"))
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
             .build()
         val callback = object : BiometricPrompt.AuthenticationCallback() {
@@ -60,7 +60,7 @@ fun LockScreen(onUnlocked: () -> Unit) {
         verticalArrangement = Arrangement.Center
     ) {
         Icon(Icons.Filled.Lock, contentDescription = null, tint = Ui.Primary, modifier = Modifier.padding(bottom = 16.dp))
-        Text("ISP Manager", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Text("aram-tek", fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Text("Locked", color = Ui.Muted, modifier = Modifier.padding(top = 4.dp, bottom = 20.dp))
         Button(onClick = { prompt() }) { Text("Unlock") }
     }

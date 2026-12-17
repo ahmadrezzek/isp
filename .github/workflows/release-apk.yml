@@ -57,6 +57,16 @@ jobs:
           fi
 
       - uses: actions/checkout@v4
+      - name: Configure Firebase when available
+        env:
+          ANDROID_JSON: ${{ secrets.FIREBASE_ANDROID_JSON }}
+        run: |
+          if [ -n "$ANDROID_JSON" ]; then
+            printf '%s' "$ANDROID_JSON" > app/google-services.json
+            python3 -c 'import json; d=json.load(open("app/google-services.json")); assert "private_key" not in d and any(c["client_info"]["android_client_info"]["package_name"]=="com.ispmanager.app" for c in d["client"])'
+          else
+            echo "::warning::Building without Firebase. Set FIREBASE_ANDROID_JSON for FCM and Crashlytics."
+          fi
 
       - uses: actions/setup-java@v4
         with:

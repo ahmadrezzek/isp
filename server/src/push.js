@@ -1,0 +1,128 @@
+import {readFileSync} from 'node:fs';
+import {sign,randomUUID} from 'node:crypto';
+import {encrypt,decrypt,sha256} from './util.js';
+import {expiredAccount,eligible} from './slots.js';
+
+// HTTP v1. Use fixed Google endpoints, never a URL supplied by an API request.
+export function googleSender(file,request=fetch) {
+  const key=JSON.parse(readFileSync(file,'utf8'));
+  if(key.type!=='service_account'||!key.private_key||!key.client_email||!/^[-a-z0-9]+$/.test(key.project_id))throw Error('invalid FCM credentials');
+  const encode=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
+  const aud='https://oauth2.googleapis.com/token';
+  const post=(url,headers,body)=>request(url,{method:'POST',headers,body,redirect:'error',signal:AbortSignal.timeout(10000)});
+  let bearer,until=0,pending;
+  async function refresh(){
+    const iat=Math.floor(Date.now()/1000);
+    const claims={iss:key.client_email,scope:'https://www.googleapis.com/auth/firebase.messaging',aud,iat,exp:iat+3600};
+    const input=encode({alg:'RS256',typ:'JWT'})+'.'+encode(claims);
+    const assertion=input+'.'+sign('RSA-SHA256',Buffer.from(input),key.private_key).toString('base64url');
+    const r=await post(aud,{'Content-Type':'application/x-www-form-urlencoded'},new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion}));
+    if(!r.ok)throw Error('oauth');
+    const data=await r.json();
+    if(!data.access_token)throw Error('oauth');
+    bearer=data.access_token;until=Date.now()+1000*(data.expires_in-120);
+  }
+  return async(token,data,ttl)=>{
+    if(!bearer||Date.now()>=until)await (pending??=refresh().finally(()=>{pending=null}));
+    const message={token,data,android:{priority:'HIGH',ttl:ttl+'s'}};
+    const r=await post('https://fcm.googleapis.com/v1/projects/'+key.project_id+'/messages:send',
+      {Authorization:'Bearer '+bearer,'Content-Type':'application/json'},JSON.stringify({message}));
+    if(r.ok){await r.text();return 'sent'}
+    if(r.status===401)until=0;
+    const error=(await r.json()).error;
+    if(error?.details?.some(x=>x.errorCode==='UNREGISTERED'))return 'gone';
+    return 'http_'+r.status;
+  };
+}
+
+export function pushService(db,cfg,live,send=cfg.pushSender){
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS push_devices(device INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, hash TEXT UNIQUE, token TEXT, binding TEXT, build INTEGER);
+  CREATE TABLE IF NOT EXISTS push_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,device INTEGER REFERENCES push_devices(device) ON DELETE CASCADE,event TEXT,body TEXT,expires INTEGER,due INTEGER,attempts INTEGER DEFAULT 0, UNIQUE(device,event));
+  CREATE INDEX IF NOT EXISTS push_due ON push_queue(due);
+  CREATE TABLE IF NOT EXISTS push_watch(router INTEGER PRIMARY KEY REFERENCES routers(id) ON DELETE CASCADE, snapshot TEXT);
+  CREATE TRIGGER IF NOT EXISTS push_relogin AFTER UPDATE OF token_hash ON devices BEGIN DELETE FROM push_devices WHERE device=OLD.id; END;
+  CREATE TRIGGER IF NOT EXISTS push_replaced AFTER UPDATE OF serial ON routers BEGIN DELETE FROM push_watch WHERE router=OLD.id; END;`);
+  let busy=false,last='idle';
+  if(!send&&process.env.CREDENTIALS_DIRECTORY&&process.env.ARAM_FCM==='1'){
+    try{send=googleSender(process.env.CREDENTIALS_DIRECTORY+'/firebase.json')}
+    catch{last='credential_error';console.error('FCM credentials unavailable')}
+  }
+  function register(id,{token,binding,build}){
+    if(typeof token!=='string'||!/^[\w:.-]{24,4096}$/.test(token)||typeof binding!=='string'||!/^[-a-f0-9]{36}$/.test(binding)||!Number.isSafeInteger(build)||build<1)return false;
+    const hash=sha256(token);
+    db.prepare('DELETE FROM push_devices WHERE hash=? AND device<>?').run(hash,id);
+    db.prepare('DELETE FROM push_devices WHERE device=? AND binding<>?').run(id,binding);
+    db.prepare('INSERT INTO push_devices VALUES(?,?,?,?,?) ON CONFLICT(device) DO UPDATE SET token=excluded.token,hash=excluded.hash,build=excluded.build')
+      .run(id,hash,encrypt(cfg.masterKey,token),binding,build);
+    return true;
+  }
+  function queue(account,kind,text,event=randomUUID(),maxBuild=null,ttl=86400000){
+    if(!send)return 0;
+    const now=Date.now();
+    const n=db.prepare(`INSERT OR IGNORE INTO push_queue(device,event,body,expires,due)
+      SELECT p.device,?,?,?,? FROM push_devices p JOIN devices d ON d.id=p.device JOIN accounts a ON a.id=d.account_id
+      WHERE a.disabled=0 AND a.activated_at IS NOT NULL AND (? IS NULL OR d.account_id=?) AND (? IS NULL OR p.build<?)`)
+      .run(event,encrypt(cfg.masterKey,JSON.stringify({kind,text:Array.from(text).slice(0,600).join('')})),now+ttl,now,account,account,maxBuild,maxBuild).changes;
+    return n;
+  }
+  function watch(router,snapshot){
+    if(typeof snapshot!=='string'||snapshot.length>30000||!/^([SD][0-9A-Fa-f*]+,)*$/.test(snapshot))return;
+    const prev=new Set((db.prepare('SELECT snapshot FROM push_watch WHERE router=?').get(router.id)?.snapshot||'').split(','));
+    const down=[...new Set(snapshot.split(',').filter(Boolean))].filter(x=>!prev.has(x));
+    for(const [prefix,label] of [['S','السكترات'],['D','صحون المشتركين']]){
+      const n=down.filter(x=>x[0]===prefix).length;
+      if(n)queue(router.account_id,'watch',router.name+' • فقد الاتصال بعدد '+n+' من '+label+'. افتح المراقبة للتحقق.',randomUUID(),null,600000);
+    }
+    db.prepare('INSERT OR REPLACE INTO push_watch VALUES(?,?)').run(router.id,snapshot);
+  }
+  function scan(now=Date.now()){
+    if(!send)return;
+    db.prepare("DELETE FROM push_queue WHERE expires<=? AND event NOT LIKE 'apk:%' AND event NOT LIKE 'router:%'").run(now);
+    const apk=live();
+    db.prepare("DELETE FROM push_queue WHERE event LIKE 'apk:%' AND event<>?").run('apk:'+(apk?.version_code??'none'));
+    db.prepare("DELETE FROM push_queue WHERE event LIKE 'router:%' AND event NOT IN (SELECT 'router:'||id||':'||last_seen FROM routers WHERE last_seen IS NOT NULL AND public_key IS NOT NULL)").run();
+    if(apk)queue(null,'update','إصدار جديد متاح للتنزيل '+apk.version_name,'apk:'+apk.version_code,apk.version_code,30*86400000);
+    for(const l of db.prepare("SELECT * FROM licences WHERE status='active' AND serial IS NOT NULL AND julianday(expires_at) BETWEEN julianday('now') AND julianday('now')+3").all()){
+      const days=Math.ceil((Date.parse(l.expires_at)-now)/86400000);
+      if(days!==1&&(days!==3||l.plan==='demo3'))continue;
+      queue(l.account_id,'licence','ينتهي ترخيص الراوتر '+l.serial+(days===1?' خلال 24 ساعة':' خلال 3 أيام'),'lic:'+l.id+':'+l.expires_at+':'+days,null,4*86400000);
+    }
+    for(const r of db.prepare("SELECT * FROM routers WHERE public_key IS NOT NULL AND last_seen IS NOT NULL AND julianday(last_seen)<=julianday('now')-3.0/1440").all()){
+      if(eligible(db,r)?.status==='active')queue(r.account_id,'router','انقطع اتصال الخادم بالراوتر '+r.name+' منذ 3 دقائق أو أكثر','router:'+r.id+':'+r.last_seen,null,30*86400000);
+    }
+  }
+  async function deliver(row){
+    const current=db.prepare('SELECT p.*,d.account_id,a.disabled FROM push_devices p JOIN devices d ON d.id=p.device JOIN accounts a ON a.id=d.account_id WHERE p.device=?').get(row.device);
+    let status='skipped';
+    if(row.event.startsWith('router:')&&!db.prepare("SELECT 1 FROM routers WHERE id=? AND last_seen=? AND public_key IS NOT NULL").get(Number(row.event.split(':')[1]),row.event.split(':').slice(2).join(':'))) {
+      db.prepare('DELETE FROM push_queue WHERE id=?').run(row.id);
+      return;
+    }
+    if(row.event.startsWith('lic:')&&!db.prepare("SELECT 1 FROM licences WHERE id=? AND expires_at=? AND status='active' AND julianday(expires_at)>julianday('now')").get(Number(row.event.split(':')[1]),row.event.split(':').slice(2,-1).join(':'))) {
+      db.prepare('DELETE FROM push_queue WHERE id=?').run(row.id);
+      return;
+    }
+    if(current&&!current.disabled&&!expiredAccount(db,current.account_id)){
+      try{
+        const data=JSON.parse(decrypt(cfg.masterKey,row.body));
+        status=await send(decrypt(cfg.masterKey,current.token),{...data,binding:current.binding,event:sha256(row.event)},Math.max(1,Math.min(3600,Math.floor((row.expires-Date.now())/1000))));
+      }catch{status='retry'}
+      last=status;
+      if(status==='gone')db.prepare('DELETE FROM push_devices WHERE device=? AND hash=?').run(row.device,current.hash);
+    }
+    if(['sent','skipped','gone'].includes(status)||row.attempts>=6){
+      db.prepare('UPDATE push_queue SET due=NULL,body=NULL WHERE id=?').run(row.id);
+    }else db.prepare('UPDATE push_queue SET attempts=attempts+1,due=? WHERE id=?').run(Date.now()+15000*2**row.attempts,row.id);
+  }
+  async function flush(){
+    if(!send||busy)return;
+    busy=true;
+    try{
+      const now=Date.now();
+      const rows=db.prepare('SELECT * FROM push_queue WHERE due<=? AND expires>? ORDER BY due,id LIMIT 100').all(now,now);
+      for(let i=0;i<rows.length;i+=8)await Promise.all(rows.slice(i,i+8).map(deliver));
+    }finally{busy=false}
+  }
+  return {register,queue,watch,scan,flush,status:()=>({configured:!!send,last,devices:db.prepare('SELECT count(*) n FROM push_devices').get().n})};
+}

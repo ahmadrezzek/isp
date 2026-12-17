@@ -72,22 +72,48 @@
       if (x.dataset.tab === (tab === 'account' ? 'accounts' : tab)) x.setAttribute('aria-current', 'page');
       else x.removeAttribute('aria-current');
     });
-    for (const name of ['accounts', 'account', 'audit', 'routers', 'releases', 'prices']) $(`#tab-${name}`).classList.toggle('hidden', tab !== name);
+    for (const name of ['accounts', 'account', 'audit', 'routers', 'releases', 'prices','support']) $(`#tab-${name}`).classList.toggle('hidden', tab !== name);
     $('#backupPanel').classList.add('hidden');
     if (tab === 'releases') loadReleases();
     if (tab === 'audit') loadAudit();
     if (tab === 'routers') loadRouters();
-    if(tab==='prices') loadPrices();
+    if(tab==='support') refreshSupport(true).catch(e=>say(e.message,true)); if(tab==='prices') loadPrices();
     if (tab === 'accounts') loadAccounts();
   }
   document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
 
   // ---- accounts -------------------------------------------------------------------
+  let selected=0;
+  async function showChat(id){
+    const d=await api('GET','/support/'+id);
+    if(selected!==id)return;
+    const box=$('#messages'),old=box.textContent;
+    box.replaceChildren(...d.messages.map(m=>el('p',{class:m.staff?'staff':'',text:(m.staff?'الدعم':'العميل')+' · '+new Date(m.stamp).toLocaleString('ar')+'\n'+m.body})));
+    if(old!==box.textContent)box.scrollTop=box.scrollHeight;
+  }
+  async function refreshSupport(first=false){
+    const d=await api('GET','/support');
+    if(first){
+      $('#notice').value=d.notice;
+      const p=await api('GET','/push');
+      $('#pushState').textContent=(p.configured?'FCM مهيأ':'FCM غير مهيأ')+' · الهواتف '+p.devices+' · آخر محاولة '+p.last;
+    }
+    $('#threads').replaceChildren(...d.threads.map(t=>{
+      const name=(t.network_name||'')+' · '+t.email;
+      const b=el('button',{class:t.staff?'ghost':'',text:(t.staff?'تم الرد · ':'بانتظار الرد · ')+name});
+      b.onclick=()=>{selected=t.id;$('#reply').value='';$('#conversation').hidden=false;$('#chatName').textContent=name;$('#messages').replaceChildren();showChat(t.id).catch(e=>say(e.message,true))};return b
+    }));
+    if(!d.threads.some(t=>t.id===selected)){selected=0;$('#conversation').hidden=true}
+    if(selected)await showChat(selected);
+  }
+  setInterval(()=>{if(!document.hidden&&!$('#tab-support').classList.contains('hidden'))refreshSupport().catch(()=>{})},8000);
+  $('#publishNotice').onclick=async()=>{if(!confirm('تحديث الإعلان لجميع العملاء؟'))return;try{await api('POST','/support',{body:$('#notice').value});say('تم تحديث الإعلان')}catch(e){say(e.message,true)}};
+  $('#answer').onclick=async()=>{const id=selected;if(!id)return;try{$('#answer').disabled=true;await api('POST','/support/'+id,{body:$('#reply').value});if(selected===id)$('#reply').value='';await refreshSupport()}catch(e){say(e.message,true)}finally{$('#answer').disabled=false}};
   function priceRow(p={}) {
     const rows=$('#priceRows');
     if(rows.children.length>=6) return say('الحد الأقصى ست باقات',true);
     const row=document.createElement('p');
-    for(const [label,val,step,min,max] of [['المدة بالأشهر ',p.months,1,1,60],[' السعر بالدولار ',p.usd,0.01,0.01,100000]]) {
+    for(const [label,val,step,min,max] of [['عدد الراوترات ',p.routers??1,1,1,100],['المدة بالأشهر ',p.months,1,1,60],[' السعر بالدولار ',p.usd,0.01,0.01,100000]]) {
       const input=Object.assign(document.createElement('input'),{type:'number',step,min,max,required:true,value:val??''});
       const field=document.createElement('label'); field.append(label,input);row.append(field);
     }
@@ -102,17 +128,27 @@
   $('#addPrice').onclick=()=>priceRow();
   $('#pricesForm').onsubmit=async e=>{
     e.preventDefault();
-    const plans=Array.from($('#priceRows').children,row=>{const [m,p]=row.querySelectorAll('input');return {months:m.valueAsNumber,usd:p.valueAsNumber}});
+    const plans=Array.from($('#priceRows').children,row=>{const [r,m,p]=row.querySelectorAll('input');return {routers:r.valueAsNumber,months:m.valueAsNumber,usd:p.valueAsNumber}});
     if(!plans.length && !confirm('إخفاء جميع الأسعار؟'))return;
     try{await api('POST','/prices',{plans});say('تم نشر الأسعار');await loadPrices()}catch(e){say(e.message,true)}
   };
+  let offers=[];
+  function filterCustomers(){
+    const q=$('#findCustomer').value.trim().toLowerCase();
+    for(const card of $('#accounts').children)card.hidden=!card.textContent.toLowerCase().includes(q);
+  }
+  $('#findCustomer').oninput=filterCustomers;
   async function loadAccounts() {
     try {
       const rows = await api('GET', '/accounts');
+      offers=(await api('GET','/prices')).plans;
+      const all=rows.flatMap(a=>a.licences);
+      $('#totals').replaceChildren(...['الحسابات '+rows.length,'بانتظار التفعيل '+rows.filter(a=>!a.activated_at).length,'تراخيص نشطة '+all.filter(l=>l.active).length,'ضمن المهلة '+all.filter(l=>l.grace).length].map(text=>el('span',{text})));
       const box = $('#accounts');
       box.replaceChildren();
       if (!rows.length) box.append(el('p', { class: 'muted', text: 'لا توجد حسابات بعد.' }));
       for (const a of rows) box.append(accountCard(a));
+      filterCustomers();
     } catch (err) {
       say(err.message, true);
     }
@@ -144,13 +180,26 @@
       card.append(el('div', { class: 'row' }, el('p', { class: 'bad', text: 'بانتظار التفعيل: فعّله بعد التأكد من هويته' }), act));
     }
 
+    const actions=el('details',{},el('summary',{text:'التراخيص ('+a.licences.length+') وإدارة الحساب'}));
+    card.append(actions);
     if (!a.licences.length) {
       card.append(el('p', { class: 'muted', text: 'لا توجد تراخيص بعد.' }));
     }
-    for (const l of a.licences) card.append(licenceRow(l));
+    for (const l of a.licences) actions.append(licenceRow(l));
 
-    card.append(addLicenceForm(a.id));
-    card.append(resetPasswordForm(a.id));
+    actions.append(addLicenceForm(a.id));
+    const msg=el('textarea',{maxlength:600,rows:3,placeholder:'رسالة خاصة لهذا الحساب فقط'});
+    const notify=el('button',{type:'button',text:'إرسال إشعار'});
+    notify.onclick=async()=>{
+      if(!msg.value.trim()||!confirm('إرسال إلى '+a.email+'؟'))return;
+      notify.disabled=true;
+      try{
+        const r=await api('POST','/push/'+a.id,{body:msg.value});
+        msg.value='';say('في قائمة الإرسال إلى '+r.count+' جهاز')
+      }catch(e){say(e.message,true)}finally{notify.disabled=false}
+    };
+    actions.append(el('details',{},el('summary',{text:'إشعار خاص'}),msg,notify));
+    actions.append(el('details',{},el('summary',{text:'إعادة تعيين كلمة المرور'}),resetPasswordForm(a.id)));
     return card;
   }
 
@@ -179,7 +228,7 @@
     });
     return el('div', { class: 'lic row' },
       el('div', { style: 'flex:1 1 200px' },
-        el('div', {}, l.serial ? el('code', { text: l.serial }) : el('span', { class: 'muted', text: 'بانتظار إضافة الراوتر من التطبيق' }), ' — ', el('span', { class: l.status==='pending'?'muted':l.active ? 'ok' : 'bad', text: state })),
+        el('div', {}, l.serial ? el('code', { text: l.serial }) : el('span', { class: 'muted', text: 'بانتظار إضافة الراوتر من التطبيق' }), ' — ', el('span', { class: l.status==='pending'?'muted':l.active ? 'ok' : 'bad', text:(l.plan==='demo3'?'تجربة · ':'')+state })),
         el('div', { class: 'muted', text: l.status==="pending" ? `#${l.id} · ${l.pending_days} يوماً من أول ربط ناجح` : `#${l.id} · بدأ ${new Date(l.starts_at).toLocaleString("ar")} · ينتهي: ${new Date(l.expires_at).toLocaleString('ar')}` }),
       ),
       days, btn,
@@ -188,15 +237,24 @@
 
   function addLicenceForm(accountId) {
     const days = el('input', { name: 'days', type: 'number', min: '0', max: '3650', value: '30', placeholder: 'عدد الأيام', style: 'flex:0 0 120px' });
-    const btn = el('button', { type: 'button', text: 'إضافة ترخيص' });
+    const count=el('input',{type:'number',min:1,max:100,value:1,style:'width:70px'});
+    const pick=el('select',{},el('option',{value:'',text:'تحديد يدوي'}));
+    offers.forEach((p,i)=>pick.append(el('option',{value:i,text:(p.routers||1)+' راوتر · '+p.months+' شهر · $'+p.usd})));
+    pick.onchange=()=>{const p=offers[pick.value];if(p){days.value=p.months*30;count.value=p.routers||1}};
+    count.oninput=days.oninput=()=>pick.value='';
+    const demo=el('button',{type:'button',class:'ghost',text:'تجربة 3 أيام'});
+    demo.onclick=async()=>{try{demo.disabled=true;await api('POST',`/accounts/${accountId}/licences`,{demo:true});say('تبدأ التجربة عند الربط');loadAccounts()}catch(e){say(e.message,true);demo.disabled=false}};
+    const btn = el('button', { type: 'button', text: 'منح التراخيص' });
     btn.addEventListener('click', async () => {
       try {
-        await api('POST', `/accounts/${accountId}/licences`, { days: Number(days.value) });
-        say('أُضيف الترخيص. يضيف العميل راوتره بالسيريال من التطبيق.');
+        if(!count.reportValidity()||!days.reportValidity()||Number(days.value)<1||Number(count.value)<1||!confirm('منح '+count.value+' ترخيص لمدة '+days.value+' يوماً لكل راوتر؟'))return;
+        btn.disabled=true;
+        await api('POST', `/accounts/${accountId}/licences`, { routers:Number(count.value), days: Number(days.value) });
+        say('تم منح التراخيص. يبدأ كل ترخيص عند ربط راوتره.');
         loadAccounts();
-      } catch (err) { say(err.message, true); }
+      } catch (err) { btn.disabled=false; say(err.message, true); }
     });
-    return el('div', { class: 'lic row' }, el('strong', { text: 'ترخيص جديد (راوتر واحد)' }), days, btn);
+    return el('div', { class: 'lic row' },pick, el('strong', { text: 'الراوترات' }), count, 'الأيام لكل راوتر', days, btn,demo);
   }
 
   function resetPasswordForm(accountId) {

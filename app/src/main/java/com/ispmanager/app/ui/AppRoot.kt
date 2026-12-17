@@ -1,5 +1,6 @@
 package com.ispmanager.app.ui
 
+import androidx.compose.foundation.layout.fillMaxSize
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -136,7 +137,11 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
                     LockScreen(onUnlocked = { locked = false })
                 } else {
                     RouteMonitor(vm)
-                    Content(vm, screen, { screen = it }, bbTab, { bbTab = it }, netTab, { netTab = it })
+                    Box(Modifier.fillMaxSize()){
+                        Content(vm, screen, { screen = it }, bbTab, { bbTab = it }, netTab, { netTab = it })
+                        val support=LocalSupport.current
+                        support.first?.let {SupportCorner(it,support.second)}
+                    }
                 }
             }
         }
@@ -301,7 +306,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 Screen.ApiGuide -> ApiGuideScreen(onBack = { go(Screen.Settings) })
                 Screen.AddRouter -> AddRouterScreen(onDone = { go(Screen.Routers) })
                 Screen.Start -> StartScreen(vm, onReady = { go(Screen.Home) })
-                Screen.ServerBackups -> ServerBackupsScreen(tunnel=vm.activeConn()?.tunnelHost,onBack = { go(Screen.Settings) })
+                Screen.ServerBackups -> ServerBackupsScreen(vm=vm,tunnel=vm.activeConn()?.tunnelHost,onBack = { go(Screen.Settings) })
                 Screen.Routers -> RoutersScreen(
                     onBack = { go(Screen.Settings) },
                     onAdd = { go(Screen.AddRouter) },

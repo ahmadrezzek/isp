@@ -51,3 +51,4 @@ test('grace is 72h per paid licence, sessions end after last licence, renewal pr
  assert.equal(desired(db).length,1);
 });
 test('a zero-day grant does not gain three free days',()=>assert.equal(deadline({status:'active',starts_at:'2026-01-01',expires_at:'2026-01-01'}),0));
+test('demo ends without paid grace',()=>assert.equal(deadline({plan:'demo3',status:'active',starts_at:'2026-01-01',expires_at:'2026-01-04'}),Date.parse('2026-01-04')));

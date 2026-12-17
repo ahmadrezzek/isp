@@ -39,7 +39,7 @@
  * Files are stored gzipped and encrypted with MASTER_KEY, mode 600, one directory per router.
  */
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { decrypt, encrypt, nowIso, sha256 } from './util.js';
@@ -132,6 +132,7 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(router.id, kind, reason, note, summary ? JSON.stringify(summary) : null, fullHash, configHash ?? null, plain.length, packed.length, nowIso()).lastInsertRowid);
     try {
+      if(kind==='backup'&&router.serial) db.prepare('INSERT INTO backup_origin VALUES(?,?)').run(id,router.serial);
       await mkdir(dirOf(router.id), { recursive: true });
       await writeFile(join(dirOf(router.id), `${id}.enc`), packed, { mode: 0o600 });
     } catch (e) {
@@ -219,7 +220,7 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
     if (kind === 'backup') {
       markChecked(router);
       const fullHash = createHash('sha256').update(body).digest('hex');
-      if (last && last.full_hash === fullHash) return send(res, 200, { stored: false, id: last.id, why: 'unchanged' });
+      if (last && last.full_hash === fullHash && db.prepare("SELECT 1 FROM backup_origin WHERE copy=? AND serial=?").get(last.id,router.serial)) return send(res, 200, { stored: false, id: last.id, why: 'unchanged' });
       if (trigger === 'auto' && last && subscribersOnlyWait(last)) return send(res, 200, { stored: false, id: last.id, why: 'waiting' });
       const row = await store(router, { kind, reason: last ? (trigger === 'manual' ? 'manual' : 'scheduled') : 'first', note: noteFor(router, last, note), summary: null, fullHash, plain: body });
       return send(res, 201, { stored: true, id: row.id, reason: row.reason });
@@ -425,9 +426,35 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
    * /routers/:id/backups...  parts = ['routers', id, 'backups', ...rest].
    * PUT/POST come from the router (router token). GET comes from the client app (device token, own router only).
    */
+  const tickets=new Map();
   async function handleRouterPath(req, res, parts, method, { authenticate, audit }) {
     const routerId = Number(parts[1]);
     return guard(res, async () => {
+      if(parts.length===5&&parts[4]==='prepare'&&method==='POST'){
+        if(!authenticate())throw new BackupError('unauthorised',401);
+        const r=db.prepare('SELECT * FROM routers WHERE id=? AND account_id=?').get(routerId,req.account.id);
+        if(!r)throw new BackupError('not found',404);
+        const row=find(routerId,Number(parts[3]));
+        if(row.kind!=='backup'||!r.serial)throw new BackupError('binary only',400);
+        const origin=db.prepare('SELECT serial FROM backup_origin WHERE copy=?').get(row.id);
+        if(!origin||origin.serial!==r.serial)throw new BackupError('original serial unverified',409);
+        const key=randomBytes(32).toString('hex');
+        for(const [k,v] of tickets)if(v.until<Date.now()||v.router===routerId)tickets.delete(k);
+        tickets.set(key,{router:routerId,id:row.id,until:Date.now()+90000,serial:r.serial,owner:r.account_id});
+        audit(r.account_id,req.account.email,'backup.prepare','#'+row.id);
+        return send(res,200,{ticket:key,serial:r.serial});
+      }
+      if(parts.length===5&&parts[4]==='restore'&&method==='GET'){
+        const key=req.headers['x-restore'];
+        const t=tickets.get(key);
+        const remote=req.socket.remoteAddress?.replace(/^::ffff:/,'');
+        const local=req.socket.localAddress?.replace(/^::ffff:/,'');
+        if(!t||t.until<=Date.now()||t.router!==routerId||t.id!==Number(parts[3])||local!==cfg.wgServerAddress)throw new BackupError('forbidden',403);
+        const r=db.prepare('SELECT r.* FROM routers r JOIN accounts a ON a.id=r.account_id WHERE a.disabled=0 AND r.id=? AND r.serial=? AND r.account_id=? AND r.tunnel_ip=? AND r.public_key IS NOT NULL').get(routerId,t.serial,t.owner,remote);
+        if(!r)throw new BackupError('forbidden',403);
+        tickets.delete(key);
+        return download(res,r,t.id,'restore',audit);
+      }
       if (method === 'PUT' || method === 'POST') {
         const piecewise = parts.length === 4 && parts[3] === 'part';
         if (parts.length !== 3 && !piecewise) throw new BackupError('not found', 404);

@@ -71,7 +71,7 @@ install -d -m755 /usr/local/lib/aram-wg
 install -m644 hub.py /usr/local/lib/aram-wg/
 install -m755 stop.sh /usr/local/lib/aram-wg/
 install -m644 aram-wg.service /etc/systemd/system/
-for file in app.js slots.js web.js site.js site-strings.js owner-ui/index.html web-ui/site.css web-ui/pages/about.ar.html web-ui/pages/about.en.html web-ui/pages/contact.ar.html web-ui/pages/contact.en.html web-ui/pages/guide.ar.html web-ui/pages/guide.en.html web-ui/pages/landing.ar.html web-ui/pages/landing.en.html web-ui/pages/pricing.ar.html web-ui/pages/pricing.en.html web-ui/pages/privacy.ar.html web-ui/pages/privacy.en.html web-ui/pages/refund.ar.html web-ui/pages/refund.en.html web-ui/pages/terms.ar.html web-ui/pages/terms.en.html removal.js traffic.js db.js config.js index.js owner.js owner-ui/app.js routeros-script.js ubuntu.js vpn.js wg.js; do
+for file in app.js push.js slots.js router-backups.js web.js site.js site-strings.js owner-ui/index.html web-ui/site.css web-ui/pages/about.ar.html web-ui/pages/about.en.html web-ui/pages/contact.ar.html web-ui/pages/contact.en.html web-ui/pages/guide.ar.html web-ui/pages/guide.en.html web-ui/pages/landing.ar.html web-ui/pages/landing.en.html web-ui/pages/pricing.ar.html web-ui/pages/pricing.en.html web-ui/pages/privacy.ar.html web-ui/pages/privacy.en.html web-ui/pages/refund.ar.html web-ui/pages/refund.en.html web-ui/pages/terms.ar.html web-ui/pages/terms.en.html removal.js traffic.js db.js config.js index.js owner.js owner-ui/app.js routeros-script.js ubuntu.js vpn.js wg.js; do
  install -m644 "../server/src/$file" "$app/src/$file"
 done
 sed -i -E '/^(WG_ADAPTER|WG_FIREWALL|WG_INTERFACE|WG_SERVER_PUBLIC_KEY|WG_SERVER_ADDRESS|WG_PORT|TUNNEL_BASE|VPN_BASE)=/d' "$envfile"
