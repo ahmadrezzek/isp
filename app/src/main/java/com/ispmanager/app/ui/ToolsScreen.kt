@@ -114,7 +114,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
     val dishes by vm.dishes.collectAsStateWithLifecycle()
     val backups by vm.backups.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
-    val language by vm.language.collectAsStateWithLifecycle()
+    val manualLanguage by vm.languageOverride.collectAsStateWithLifecycle()
     val theme by vm.theme.collectAsStateWithLifecycle()
     val fontSize by vm.fontSize.collectAsStateWithLifecycle()
     val lockOn by vm.lockEnabled.collectAsStateWithLifecycle()
@@ -387,13 +387,15 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
                 }
                 else -> {
             SectionCard("Language") {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    if (language == Lang.AR) {
-                        Button(onClick = { vm.setLanguage(Lang.AR) }, modifier = Modifier.weight(1f)) { Text("العربية") }
-                        OutlinedButton(onClick = { vm.setLanguage(Lang.EN) }, modifier = Modifier.weight(1f)) { Text("English") }
-                    } else {
-                        OutlinedButton(onClick = { vm.setLanguage(Lang.AR) }, modifier = Modifier.weight(1f)) { Text("العربية") }
-                        Button(onClick = { vm.setLanguage(Lang.EN) }, modifier = Modifier.weight(1f)) { Text("English") }
+                if (manualLanguage==null) {
+                    Button(onClick={vm.setLanguage(null)},modifier=Modifier.fillMaxWidth()){Text("Follow phone language")}
+                } else {
+                    OutlinedButton(onClick={vm.setLanguage(null)},modifier=Modifier.fillMaxWidth()){Text("Follow phone language")}
+                }
+                Row(horizontalArrangement=Arrangement.spacedBy(10.dp),modifier=Modifier.fillMaxWidth()){
+                    listOf(Lang.AR to "العربية",Lang.EN to "English").forEach { (lang,label) ->
+                        if (manualLanguage==lang) Button(onClick={vm.setLanguage(lang)},modifier=Modifier.weight(1f)){Text(label)}
+                        else OutlinedButton(onClick={vm.setLanguage(lang)},modifier=Modifier.weight(1f)){Text(label)}
                     }
                 }
             }

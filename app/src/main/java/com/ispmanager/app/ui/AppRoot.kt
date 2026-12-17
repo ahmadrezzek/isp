@@ -82,6 +82,9 @@ sealed interface Screen {
 @Composable
 fun AppRoot(vm: AppViewModel = viewModel()) {
     val connections by vm.connections.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(androidx.compose.ui.platform.LocalConfiguration.current.locales) {
+        vm.refreshLanguage()
+    }
     val language by vm.language.collectAsStateWithLifecycle()
     val themeSetting by vm.theme.collectAsStateWithLifecycle()
     val fontSetting by vm.fontSize.collectAsStateWithLifecycle()

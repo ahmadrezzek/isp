@@ -6,7 +6,9 @@ enum class Lang(val code: String) {
     EN("en"), AR("ar");
 
     companion object {
-        fun from(code: String?) = entries.firstOrNull { it.code == code } ?: EN
+        fun resolve(saved:String?, phone:Locale):Lang =
+            entries.firstOrNull { it.code == saved }
+                ?: if (phone.language.equals("ar", ignoreCase=true)) AR else EN
     }
 }
 
@@ -35,9 +37,17 @@ fun tr(en: String, vararg args: Any?): String = translate(I18n.current, en, *arg
 class AppPrefs(context: android.content.Context) {
     private val prefs = context.getSharedPreferences(context.accountFile("app_prefs"), android.content.Context.MODE_PRIVATE)
 
-    var language: Lang
-        get() = Lang.from(prefs.getString("lang", "en"))
-        set(v) = prefs.edit().putString("lang", v.code).apply()
+    // A missing preference follows the device. Keep explicit choices from older builds.
+    var languageOverride: Lang?
+        get() = prefs.getString("lang",null)?.let { code -> Lang.entries.firstOrNull { it.code == code } }
+        set(v) = prefs.edit().putString("lang", v?.code).apply()
+
+    val language: Lang
+        get() {
+            val locales=android.content.res.Resources.getSystem().configuration.locales
+            val primary=if(locales.isEmpty) Locale.getDefault() else locales[0]
+            return Lang.resolve(languageOverride?.code,primary ?: Locale.getDefault())
+        }
 
     /** Name of the WAN interface chosen by the user. Empty means "detect it from the default route". */
     var wanPort: String

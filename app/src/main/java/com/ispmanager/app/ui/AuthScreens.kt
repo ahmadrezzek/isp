@@ -114,6 +114,7 @@ fun AccountGate(content: @Composable () -> Unit) {
                 ensureActive()
                 if(exiting)break
                 if(result==GateState.Expired || result==GateState.SignedOut){logout();break}
+                com.ispmanager.app.data.I18n.current=com.ispmanager.app.data.AppPrefs(context).language
                 state=result
                 if(result!=GateState.Granted) break
                 val licences=session.windows()
@@ -131,6 +132,13 @@ fun AccountGate(content: @Composable () -> Unit) {
         }
     }
 
+    val gateLang=com.ispmanager.app.data.I18n.current
+    val gateDirection=if(gateLang==com.ispmanager.app.data.Lang.AR)
+        androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalLang provides gateLang,
+        androidx.compose.ui.platform.LocalLayoutDirection provides gateDirection
+    ) {
     when (val s = state) {
         GateState.Checking -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
@@ -176,6 +184,7 @@ fun AccountGate(content: @Composable () -> Unit) {
                 confirmButton={TextButton(onClick={warning=""}) { Text(tr("Continue")) }}
             )
         }
+    }
     }
 }
 

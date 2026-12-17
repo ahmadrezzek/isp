@@ -61,6 +61,11 @@ class MonitorService : Service() {
         createChannels(this)
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        I18n.current=AppPrefs(this).language
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val note = ongoing(tr("Starting..."))
         if (Build.VERSION.SDK_INT >= 34) {

@@ -147,6 +147,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val application = app
 
     val language = MutableStateFlow(appPrefs.language)
+    val languageOverride = MutableStateFlow(appPrefs.languageOverride)
     val theme = MutableStateFlow(appPrefs.theme)
     val fontSize = MutableStateFlow(appPrefs.fontSize)
     val lockEnabled = MutableStateFlow(appPrefs.lockEnabled)
@@ -295,10 +296,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- language ------------------------------------------------------------
 
-    fun setLanguage(l: Lang) {
-        I18n.current = l
-        appPrefs.language = l
-        language.value = l
+    fun setLanguage(l: Lang?) {
+        appPrefs.languageOverride = l
+        languageOverride.value = l
+        refreshLanguage()
+    }
+
+    fun refreshLanguage() {
+        val selected=appPrefs.language
+        I18n.current=selected
+        language.value=selected
     }
 
     fun setTheme(v: Int) { appPrefs.theme = v; theme.value = v }

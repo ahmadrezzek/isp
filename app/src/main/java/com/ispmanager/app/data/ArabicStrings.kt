@@ -170,6 +170,7 @@ object ArabicStrings {
         "Overview" to "نظرة عامة",
         "Speeds" to "السرعات",
         "Language" to "اللغة",
+        "Follow phone language" to "اتباع لغة الهاتف",
         "English" to "English",
         "Subscriber" to "المشترك",
         "Subscribers" to "المشتركون",

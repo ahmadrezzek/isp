@@ -84,6 +84,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.ispmanager.app.data.I18n.current=com.ispmanager.app.data.AppPrefs(this).language
         if(savedInstanceState==null && intent?.action=="com.ispmanager.app.SUPPORT") supportRequested.value=true
         val crashFile = File(filesDir, "last-crash.txt")
         val previous = try { if (crashFile.exists()) crashFile.readText() else null } catch (e: Exception) { null }
