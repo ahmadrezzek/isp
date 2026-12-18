@@ -120,6 +120,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
     var unlink by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
+    var rootPrompt by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
     var confirmSetup by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var delegation by remember { mutableStateOf("") }
@@ -173,7 +174,11 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                 var sequence=0
                 var previous:kotlinx.coroutines.Job?=null
                 val conn: RouterConn = RouterSetup.run(
-                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp,activePolicy,port,saved?.certFingerprint,saved?.port,method,trustedKey), session, repair=operation==1
+                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp,activePolicy,port,saved?.certFingerprint,saved?.port,method,trustedKey), session, repair=operation==1, approveRoot={
+                        val answer=kotlinx.coroutines.CompletableDeferred<Boolean>()
+                        rootPrompt=answer
+                        try { answer.await() } finally { rootPrompt=null }
+                    }
                 ) { step, state, note ->
                     states[step] = state
                     notes[step] = note
@@ -344,6 +349,12 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                 }
             }
             if(progress.isNotBlank()) Text(progress)
+            rootPrompt?.let { answer ->
+                androidx.compose.material3.AlertDialog(onDismissRequest={answer.complete(false)},title={ Text("Trust ISRG Root X1 on this router?") },
+                    text={ Text(tr("The router could not verify aramtek.tech. Install this public root for all router services that use its trust store? Existing certificates will be kept.")+"\nSHA-256\n"+com.ispmanager.app.data.RootTrust.digest) },
+                    confirmButton={ TextButton(onClick={answer.complete(true)}) { Text("Install certificate") } },
+                    dismissButton={ TextButton(onClick={answer.complete(false)}) { Text("Cancel") } })
+            }
             if(confirmSetup) ConfirmDialog(title=tr("Confirm router changes"),
                 text=tr("Setup may create or repair the app user, HTTPS certificate, WireGuard tunnel, monitoring and backup schedules. Existing ARAM-TEK tunnel settings may be replaced. Continue?"),
                 confirm=tr("Confirm"),onConfirm={confirmSetup=false;start()},onDismiss={confirmSetup=false})

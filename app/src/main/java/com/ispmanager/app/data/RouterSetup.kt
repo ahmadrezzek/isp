@@ -167,7 +167,7 @@ object RouterSetup {
      * Runs the whole setup. [report] is told about each step as it starts and ends.
      * Returns the connection to save: the limited user, the secure port, the pinned certificate and the tunnel address.
      */
-    suspend fun run(input: SetupInput, session: Session, repair:Boolean=true, report: (SetupStep, StepState, String) -> Unit): RouterConn {
+    suspend fun run(input: SetupInput, session: Session, repair:Boolean=true, approveRoot:suspend ()->Boolean={false}, report: (SetupStep, StepState, String) -> Unit): RouterConn {
         val token = session.token ?: throw SetupFailure(tr("Sign in again"))
         var step = SetupStep.Connect
         var temporary:SetupBridge?=null
@@ -179,8 +179,7 @@ object RouterSetup {
             if (!versionAtLeast(ident.version,7,13))
                 throw SetupFailure(tr("Linking needs RouterOS 7.13 or newer. This router has %s. Update it first.",ident.version))
             try {
-                adminApi.call("POST","/tool/fetch",JSONObject()
-                    .put("url","https://aramtek.tech/health").put("output","none").put("check-certificate","yes"))
+                RootTrust.check(adminApi,approveRoot)
             } catch(e:RouterException) {
                 throw SetupFailure(when {
                     e.code==401 || e.code==403 -> tr("Check fetch permissions in WinBox (403).")

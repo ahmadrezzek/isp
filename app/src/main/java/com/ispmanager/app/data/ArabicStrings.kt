@@ -3,6 +3,14 @@ package com.ispmanager.app.data
 /** Arabic texts. The key is the English text used in the code; %s placeholders keep their order. */
 object ArabicStrings {
     val map: Map<String, String> = mapOf(
+        "Trust ISRG Root X1 on this router?" to "هل تثق بشهادة ISRG Root X1 على هذا الراوتر؟",
+        "The router could not verify aramtek.tech. Install this public root for all router services that use its trust store? Existing certificates will be kept." to "تعذر على الراوتر التحقق من aramtek.tech. هل توافق على تثبيت الشهادة الجذرية العامة لجميع خدمات الراوتر التي تستخدم مخزن الثقة؟ ستبقى الشهادات الحالية محفوظة.",
+        "Install certificate" to "تثبيت الشهادة",
+        "Certificate import cancelled." to "أُلغي استيراد الشهادة.",
+        "Certificate file verification failed." to "تعذر التحقق من ملف الشهادة.",
+        "Certificate list changed. Retry setup." to "تغيّرت قائمة الشهادات. أعد المحاولة.",
+        "ISRG Root X1 already exists. Check its trust settings and the server chain." to "شهادة ISRG Root X1 موجودة. راجع إعدادات الثقة وسلسلة شهادات الخادم.",
+        "Check the phone and router clocks. Sync the time before retrying." to "تحقق من ساعة الهاتف والراوتر وزامن الوقت قبل إعادة المحاولة.",
         "Auto" to "تلقائي",
         "Enter a port from 1 to 65535." to "أدخل منفذًا من 1 إلى 65535.",
         "Verify the SSH fingerprint before retrying." to "تحقق من بصمة SSH للراوتر قبل إعادة المحاولة.",
