@@ -3,6 +3,19 @@ package com.ispmanager.app.data
 /** Arabic texts. The key is the English text used in the code; %s placeholders keep their order. */
 object ArabicStrings {
     val map: Map<String, String> = mapOf(
+        "Auto" to "تلقائي",
+        "Enter a port from 1 to 65535." to "أدخل منفذًا من 1 إلى 65535.",
+        "Verify the SSH fingerprint before retrying." to "تحقق من بصمة SSH للراوتر قبل إعادة المحاولة.",
+        "API or SSH can temporarily enable www for this phone. REST then uses HTTP." to "قد يفعّل API أو SSH خدمة www مؤقتًا لهذا الهاتف، ثم يتابع الإعداد عبر HTTP.",
+        "I verified the router SSH fingerprint." to "تحققت من بصمة SSH للراوتر.",
+        "I accept sending the admin password unencrypted on this trusted network or VPN." to "أوافق على إرسال كلمة مرور المدير دون تشفير عبر هذه الشبكة الموثوقة أو النفق الآمن.",
+        "Review the existing www address list in WinBox." to "راجع عناوين الوصول الحالية لخدمة www في WinBox.",
+        "Could not confirm cleanup. Check IP > Services > www in WinBox." to "تعذر تأكيد إعادة الخدمة لحالتها السابقة. راجع IP > Services > www في WinBox.",
+        "API login failed. Check credentials and permissions (401)." to "تعذر تسجيل الدخول عبر API. راجع بيانات الدخول والصلاحيات (401).",
+        "Allow unencrypted setup only on a trusted network or VPN." to "اسمح بالإعداد غير المشفر فقط على شبكة موثوقة أو عبر VPN.",
+        "Check the port, login and service permissions." to "تحقق من المنفذ وبيانات الدخول وصلاحيات الخدمة.",
+        "Cannot prepare www. Check service permissions." to "تعذرت تهيئة www. تحقق من صلاحيات الخدمة.",
+        "Could not reach the router." to "تعذر الوصول إلى الراوتر.",
         "WireGuard port 13231 is in use. Review the other tunnel in WinBox." to "منفذ WireGuard ‏13231 مستخدم. راجع النفق الآخر في WinBox.",
         "Check the assigned wg-isp address before repair." to "تحقق من عنوان wg-isp المخصص لهذا الراوتر قبل الإصلاح.",
         "A local address overlaps 10.99.0.0/16. Review IP > Addresses." to "يتداخل عنوان محلي مع 10.99.0.0/16. راجع IP > Addresses.",

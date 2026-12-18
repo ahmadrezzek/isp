@@ -36,13 +36,18 @@ class SetupInput(
     val routerName: String,
     /** Used only when the router has no serial number of its own. */
     val serial: String,
-    /** The router offers only an unencrypted connection (port 80). The person has agreed to use it once. */
+    /** One-time consent for HTTP and API. The person has agreed to use it once. */
     val allowPlainHttp: Boolean,
     val policy: SetupPolicy = SetupPolicy(),
     val httpsPort:Int?=null,
     val savedPin:String?=null,
     val savedPort:Int?=null,
-)
+    val method:SetupMethod=SetupMethod.Auto,
+    val sshFingerprint:String?=null,
+) {
+    internal fun withDefaultPort()=SetupInput(host,adminUser,adminPassword,routerName,serial,allowPlainHttp,policy,
+        null,savedPin,savedPort,method,sshFingerprint)
+}
 
 /**
  * First-time setup of a router, done by the app itself over the router's REST API with the admin login the
@@ -95,47 +100,60 @@ object RouterSetup {
         }
 
     /** Finds a way in with the admin login: the secure service first, an unencrypted one only if the person agreed. */
-    internal suspend fun connect(input: SetupInput): RouterApi {
-        var plain: RouterConn? = null
-        var lastError = ""
-        val tries = setupHttpsPorts(input.httpsPort).map { true to it } + (false to 80)
-        for ((https, port) in tries) {
-            if (!https && (!input.allowPlainHttp || !privateSetupHost(input.host))) continue
-            val known=if (https && port==input.savedPort) input.savedPin else null
-            val conn = RouterConn(
-                id = "setup", name = "", host = input.host.trim(), port = port,
-                username = input.adminUser.trim(), password = input.adminPassword, useHttps = https, certFingerprint = known
-            )
-            val api = RouterApi(conn, readSeconds = 120, connectSeconds = input.policy.timeout.toLong())
+    internal suspend fun connect(input:SetupInput, register:((SetupBridge)->Unit)?=null):RouterApi {
+        val attempts=mutableListOf<String>()
+        suspend fun attempt(https:Boolean,port:Int):RouterApi? {
+            val known=if(https && port==input.savedPort) input.savedPin else null
+            val conn=RouterConn(id="setup",name="",host=input.host.trim(),port=port,
+                username=input.adminUser.trim(),password=input.adminPassword,useHttps=https,certFingerprint=known)
+            val api=RouterApi(conn,readSeconds=120,connectSeconds=input.policy.timeout.toLong())
+            attempts.add((if(https)"HTTPS" else "HTTP")+":$port")
             try {
                 api.systemSummary()
-                if (https) return api
-                plain = conn
-            } catch (e: RouterException) {
+                return api
+            } catch(e:RouterException) {
                 if(known!=null && api.seenFingerprint?.equals(known,ignoreCase=true)==false)
                     throw SetupFailure(tr("Router certificate mismatch."))
-                when (e.code) {
+                when(e.code) {
                     401 -> throw SetupFailure(tr("Wrong username or password (401)."))
                     403 -> throw SetupFailure(tr("This login has no permission for the setup. Use the admin login of the router."))
                 }
-                lastError = e.message.orEmpty()
+                return null
+            } catch(e:org.json.JSONException) { return null }
+        }
+        val method=input.method
+        if(method==SetupMethod.Auto || method==SetupMethod.HTTPS) {
+            for(p in setupHttpsPorts(input.httpsPort)) attempt(true,p)?.let { return it }
+        }
+        if(method!=SetupMethod.HTTPS) {
+            if(register==null && !privateSetupHost(input.host)) throw SetupFailure(tr("HTTPS unavailable. Connect to the private LAN and check www-ssl in WinBox."))
+            if(!input.allowPlainHttp) throw SetupNeeds(SetupNeeds.Kind.PlainHttp,tr("Allow unencrypted setup only on a trusted network or VPN."))
+            if(method==SetupMethod.Auto || method==SetupMethod.HTTP)
+                attempt(false,if(method==SetupMethod.HTTP)input.httpsPort?:80 else 80)?.let { return it }
+            if(register!=null) for(protocol in listOf(SetupMethod.API,SetupMethod.SSH)) {
+                if(method!=SetupMethod.Auto && method!=protocol)continue
+                val options=if(method==SetupMethod.Auto)input.withDefaultPort() else input
+                attempts.add("$protocol:"+(options.httpsPort?:if(protocol==SetupMethod.API)8728 else 22))
+                val control=try {
+                    withContext(kotlinx.coroutines.NonCancellable+Dispatchers.IO) {
+                        SetupBridge(if(protocol==SetupMethod.API)apiService(options) else sshService(options)).also(register)
+                    }
+                } catch(e:java.net.ConnectException) { continue }
+                  catch(e:java.net.SocketTimeoutException) { continue }
+                  catch(e:VerifySsh) { throw e }
+                  catch(e:SetupFailure) { throw e }
+                  catch(e:Exception) { throw SetupFailure("$protocol · "+tr("Check the port, login and service permissions.")) }
+                val bridge=control
+                val port=try { io { bridge.start(setupSource(input.host)) } }
+                    catch(e:SetupFailure) { throw e }
+                    catch(e:Exception) { throw SetupFailure("$protocol · "+tr("Cannot prepare www. Check service permissions.")) }
+                attempt(false,port)?.let { return it }
+                break
             }
         }
-        if (!privateSetupHost(input.host)) throw SetupFailure(tr("HTTPS unavailable. Connect to the private LAN and check www-ssl in WinBox."))
-        if (!input.allowPlainHttp) {
-                throw SetupNeeds(
-                    SetupNeeds.Kind.PlainHttp,
-                    tr("HTTPS was unavailable. Only allow HTTP on a trusted local network. The admin password will be sent without encryption.")
-                )
-        }
-        if (plain != null) return RouterApi(plain, readSeconds = 120, connectSeconds = input.policy.timeout.toLong())
-        throw SetupFailure(
-            tr("Could not reach the router at %s. Check the address, that the phone is on the router's network, and that the web service (IP > Services > www-ssl or www) is on.", input.host.trim()) +
-                if (lastError.isBlank()) "" else "\n$lastError"
-        )
+        throw SetupFailure(tr("Could not reach the router.")+" "+attempts.joinToString(" · "))
     }
 
-    /** The app's user must log in and run a script. Returns null when it can, or what the router said. */
     private suspend fun limitedProblem(conn: RouterConn): String? =
         try {
             val api = RouterApi(conn, readSeconds = 60, connectSeconds = 6)
@@ -152,10 +170,11 @@ object RouterSetup {
     suspend fun run(input: SetupInput, session: Session, repair:Boolean=true, report: (SetupStep, StepState, String) -> Unit): RouterConn {
         val token = session.token ?: throw SetupFailure(tr("Sign in again"))
         var step = SetupStep.Connect
+        var temporary:SetupBridge?=null
         try {
             // 1. Connect with the admin login and read what the router is.
             report(step, StepState.Running, "")
-            val adminApi = connect(input)
+            val adminApi = connect(input) { temporary=it }
             val ident = adminApi.identity()
             if (!versionAtLeast(ident.version,7,13))
                 throw SetupFailure(tr("Linking needs RouterOS 7.13 or newer. This router has %s. Update it first.",ident.version))
@@ -336,6 +355,9 @@ object RouterSetup {
             report(step, StepState.Done, tr("Connected, certificate verified"))
             if(!ident.serial.isNullOrBlank()) session.rememberBoard(seen,serial)
             return finalConn.copy(certFingerprint = seen)
+        } catch(e:VerifySsh) {
+            report(step,StepState.Warning,"SSH")
+            throw e
         } catch (e: SetupNeeds) {
             report(step, StepState.Failed, e.message.orEmpty())
             throw e
@@ -350,6 +372,10 @@ object RouterSetup {
             val msg = e.message ?: tr("Request failed")
             report(step, StepState.Failed, msg)
             throw SetupFailure(msg)
+        } finally {
+            temporary?.let { bridge ->
+                withContext(kotlinx.coroutines.NonCancellable+Dispatchers.IO) { bridge.close() }
+            }
         }
     }
 }

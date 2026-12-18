@@ -47,6 +47,8 @@ import com.ispmanager.app.data.RouterConn
 import com.ispmanager.app.data.RouterSetup
 import com.ispmanager.app.data.ServerApi
 import com.ispmanager.app.data.SetupPolicy
+import com.ispmanager.app.data.SetupMethod
+import com.ispmanager.app.data.VerifySsh
 import com.ispmanager.app.data.setupReason
 import com.ispmanager.app.data.SetupFailure
 import com.ispmanager.app.data.SetupInput
@@ -86,6 +88,9 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
     val session = remember { Session(context) }
     val scope = rememberCoroutineScope()
     var host by remember { mutableStateOf(guessRouterAddress(context)) }
+    var method by remember { mutableStateOf(SetupMethod.Auto) }
+    var pendingKey by remember { mutableStateOf("") }
+    var trustedKey by remember { mutableStateOf("") }
     var httpsPort by remember { mutableStateOf("") }
     var adminUser by remember { mutableStateOf("admin") }
     var adminPass by remember { mutableStateOf("") }
@@ -122,11 +127,11 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
     fun start(applyRemoval:Boolean=false, grant:String="") {
         val saved=vm.connections.value.filter { it.host==host.trim() && it.useHttps && !it.certFingerprint.isNullOrBlank() }
             .singleOrNull()
-        val port=if(httpsPort.isBlank() && mode!=0) saved?.port?.takeIf { it in 1..65535 } else httpsPort.toIntOrNull()
+        val port=if(httpsPort.isBlank() && mode!=0 && method==SetupMethod.Auto) saved?.port?.takeIf { it in 1..65535 } else httpsPort.toIntOrNull()
         if(httpsPort.isNotBlank() && (port==null || port !in 1..65535)) {
-            error=tr("Enter a valid HTTPS port (1–65535)."); return
+            error=tr("Enter a port from 1 to 65535."); return
         }
-        if (host.isBlank()) { error = tr("Enter the router address."); return }
+        if (!host.matches(Regex("[A-Za-z0-9_.-]+"))) { error = tr("Enter the router address."); return }
         error = null
         needsSerial = false
         needsHttp = false
@@ -168,7 +173,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                 var sequence=0
                 var previous:kotlinx.coroutines.Job?=null
                 val conn: RouterConn = RouterSetup.run(
-                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp,activePolicy,port,saved?.certFingerprint,saved?.port), session, repair=operation==1
+                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp,activePolicy,port,saved?.certFingerprint,saved?.port,method,trustedKey), session, repair=operation==1
                 ) { step, state, note ->
                     states[step] = state
                     notes[step] = note
@@ -192,6 +197,9 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                 vm.logAct(tr("Router set up from the app"), "router.setup", true)
                 adminPass = ""
                 finished = true
+            } catch(e:VerifySsh) {
+                pendingKey=e.fingerprint
+                error=tr("Verify the SSH fingerprint before retrying.")
             } catch (e: SetupNeeds) {
                 error = e.message
                 if (e.kind == SetupNeeds.Kind.Serial) needsSerial = true else needsHttp = true
@@ -214,8 +222,8 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
         Text("Set up your router", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Ui.Text)
         if (!finished) {
             modes.forEachIndexed { i,label ->
-                OutlinedButton(onClick={ mode=i; plan=null; confirmation=""; unlink=false; error=null
-                    states.clear(); notes.clear(); progress=""; needsHttp=false; allowHttp=false; needsSerial=false },
+                OutlinedButton(onClick={ mode=i; method=SetupMethod.Auto; httpsPort=""; plan=null; confirmation=""; unlink=false; error=null
+                    states.clear(); notes.clear(); progress=""; needsHttp=false; allowHttp=false; pendingKey=""; trustedKey=""; needsSerial=false },
                     enabled=!running,modifier=Modifier.fillMaxWidth()) {
                     Text((if(mode==i) "✓ " else "")+tr(label),color=if(i==2) Ui.Bad else Ui.Primary)
                 }
@@ -228,13 +236,31 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
             if(mode!=2) Text("The policy permission includes user management. Keep this group exclusive to ispapp.", color = Ui.Warn, fontSize = 13.sp)
             SectionCard {
                 OutlinedTextField(
-                    host, { host = normalizeDigits(it).trim(); allowHttp=false; needsHttp=false }, label = { Text("Router address") },
+                    host, { host = normalizeDigits(it).trim(); allowHttp=false; pendingKey=""; trustedKey=""; needsHttp=false }, label = { Text("Router address") },
                     singleLine = true, enabled = !running, textStyle = numberStyle(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth()
                 )
+                if(mode!=2) {
+                    for(group in SetupMethod.entries.chunked(3)) Row(Modifier.fillMaxWidth()) {
+                        group.forEach { option ->
+                            OutlinedButton(onClick={
+                                method=option; httpsPort=""; allowHttp=false; pendingKey=""; trustedKey=""; error=null
+                            },enabled=!running,modifier=Modifier.weight(1f)) {
+                                Text((if(option==method)"✓ " else "")+tr(option.name))
+                            }
+                        }
+                    }
+                    if(method==SetupMethod.Auto) Text("HTTPS → HTTP → API → SSH",fontSize=13.sp)
+                }
                 OutlinedTextField(
-                    httpsPort, { httpsPort=normalizeDigits(it).trim(); allowHttp=false; needsHttp=false; plan=null },
-                    label={Text(tr("HTTPS port (auto: 8443, 443)"))}, singleLine=true, enabled=!running,
+                    httpsPort, { httpsPort=normalizeDigits(it).trim(); allowHttp=false; pendingKey=""; trustedKey=""; needsHttp=false; plan=null },
+                    label={Text(when(method) {
+                        SetupMethod.Auto -> tr("HTTPS port (auto: 8443, 443)")
+                        SetupMethod.HTTPS -> "HTTPS (8443, 443)"
+                        SetupMethod.HTTP -> "HTTP (80)"
+                        SetupMethod.API -> "API (8728)"
+                        SetupMethod.SSH -> "SSH (22)"
+                    })}, singleLine=true, enabled=!running,
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),modifier=Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -256,10 +282,18 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                         singleLine = true, enabled = !running, modifier = Modifier.fillMaxWidth()
                     )
                 }
-                if (needsHttp) {
+                if (method!=SetupMethod.HTTPS && (mode!=2 || needsHttp)) {
+                    if(mode!=2 && method!=SetupMethod.HTTP) Text("API or SSH can temporarily enable www for this phone. REST then uses HTTP.",fontSize=13.sp,color=Ui.Warn)
+                    if(pendingKey.isNotBlank()) {
+                        Text(pendingKey,fontSize=13.sp)
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Checkbox(checked=trustedKey==pendingKey,onCheckedChange={trustedKey=if(it)pendingKey else ""},enabled=!running)
+                            Text("I verified the router SSH fingerprint.")
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = allowHttp, onCheckedChange = { allowHttp = it }, enabled = !running)
-                        Text("Allow an unencrypted connection for this one-time setup", fontSize = 13.sp)
+                        Text("I accept sending the admin password unencrypted on this trusted network or VPN.", fontSize = 13.sp)
                     }
                 }
             }
