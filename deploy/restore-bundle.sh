@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Only for independently trusted pre-manifest archives: ARAM_ALLOW_LEGACY=1
 set -euo pipefail
 umask 077
 [[ $# == 2 ]] || { echo 'Usage: restore-bundle.sh INPUT.gpg NEW_DIRECTORY' >&2; exit 64; }
