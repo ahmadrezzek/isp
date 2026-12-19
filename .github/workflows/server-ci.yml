@@ -94,3 +94,23 @@ jobs:
           sudo apt-get install -y wireguard-tools iptables
           sudo install -m755 "$(command -v node)" /usr/bin/node
       - run: bash deploy/test-disaster.sh
+  android-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify server responses with the Android licence reader
+        run: |
+          export ARAM_ANDROID_FIXTURE="$RUNNER_TEMP/mobile.json"
+          node --test server/test/android-session.test.js
+          cd "$RUNNER_TEMP"
+          repo=https://repo.maven.apache.org/maven2
+          curl -fsS --retry 3 "$repo/org/json/json/20231013/json-20231013.jar" -o json.jar
+          curl -fsS --retry 3 "$repo/org/bouncycastle/bcprov-jdk18on/1.78.1/bcprov-jdk18on-1.78.1.jar" -o bc.jar
+          kotlinc -cp json.jar:bc.jar "$GITHUB_WORKSPACE/app/src/main/java/com/ispmanager/app/data/LicenceCheck.kt" "$GITHUB_WORKSPACE/server/test/AndroidContract.kt" -include-runtime -d check.jar
+          java -cp check.jar:json.jar:bc.jar AndroidContractKt "$ARAM_ANDROID_FIXTURE"
