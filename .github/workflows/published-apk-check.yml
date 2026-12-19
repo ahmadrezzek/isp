@@ -17,6 +17,9 @@ jobs:
             image: 'system-images;android-33;google_apis;x86_64'
             page: 4096
           - api: 35
+            image: 'system-images;android-35;google_apis;x86_64'
+            page: 4096
+          - api: 35
             image: 'system-images;android-35;google_apis_playstore_ps16k;x86_64'
             page: 16384
     timeout-minutes: 14
@@ -45,14 +48,19 @@ jobs:
               readelf -lW native.so | awk '$1=="LOAD"{print $NF}'
             fi
           done
-      - name: Find signed release builds before 1.0.8
+      - name: Find signed release builds before 1.0.9
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.name|test("^ARAM-TEK-[vV]?1[.]0[.][0-7]$")) | [.id,.name,.expired] | @tsv' > versions
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.name|test("^ARAM-TEK-[vV]?1[.]0[.][0-8]$")) | [.id,.name,.expired] | @tsv' > versions
           cat versions
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          if grep -q "versionName='1.0.9'" metadata; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17331477235/zip" > official.zip
+            unzip -p official.zip '*.apk' | cmp - mobile.apk
+            echo 'Published 1.0.9 APK matches release build byte for byte'
+          fi
           mkdir previous
           awk '$3=="false" && !seen[$2]++' versions | while read -r id name expired; do
             gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > archive.zip
@@ -92,6 +100,7 @@ jobs:
           failed=0
           builds=(previous/*.apk)
           test "${#builds[@]}" -gt 0
+          test -f previous/ARAM-TEK-1.0.8.apk
           for apk in previous/*.apk; do
             echo "Upgrade test $apk"
             adb install --no-streaming --no-incremental "$apk"
