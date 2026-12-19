@@ -15,6 +15,23 @@ bash deploy/bundle-recovery.sh "$src" "$tmp/recovery.gpg" ci@example.invalid
 test "$(stat -c '%a' "$tmp/recovery.gpg")" = 600
 gpg --batch --decrypt "$tmp/recovery.gpg" | tar -xf - -C "$tmp/restored"
 diff -r "$src" "$tmp/restored"
+bash deploy/restore-bundle.sh "$tmp/recovery.gpg" "$tmp/staged"
+python3 - "$src" "$tmp/staged" <<'PY'
+import hashlib, json, pathlib, sys
+src, dst = map(pathlib.Path, sys.argv[1:])
+expected = {str(p.relative_to(src)): hashlib.sha256(p.read_bytes()).hexdigest() for p in src.rglob("*") if p.is_file()}
+assert json.loads((dst / ".recovery-sha256.json").read_text()) == expected
+for name, digest in expected.items():
+    assert hashlib.sha256((dst / name).read_bytes()).hexdigest() == digest
+PY
+if bash deploy/restore-bundle.sh "$tmp/recovery.gpg" "$tmp/staged"; then exit 1; fi
+head -c 100 "$tmp/recovery.gpg" > "$tmp/corrupt.gpg"
+if bash deploy/restore-bundle.sh "$tmp/corrupt.gpg" "$tmp/corrupt"; then exit 1; fi
+test ! -e "$tmp/corrupt"
+mkdir -m700 "$tmp/empty-keyring"
+if GNUPGHOME="$tmp/empty-keyring" bash deploy/restore-bundle.sh "$tmp/recovery.gpg" "$tmp/wrong-key"; then exit 1; fi
+test ! -e "$tmp/wrong-key"
+test -z "$(find "$tmp" -maxdepth 1 -name '.aram-restore.*' -print -quit)"
 before=$(sha256sum "$tmp/recovery.gpg")
 if bash deploy/bundle-recovery.sh "$src" "$tmp/recovery.gpg" ci@example.invalid; then exit 1; fi
 test "$before" = "$(sha256sum "$tmp/recovery.gpg")"
