@@ -155,6 +155,10 @@ export function createReleases(db, cfg, analytics) {
     let st;
     try { st = await stat(path); } catch { return send(res, 500, { error: 'the release file is missing on the server' }); }
 
+    if(st.size!==rel.size) return send(res,503,{error:'APK size mismatch'});
+    const params=new URL(req.url,'http://localhost').searchParams;
+    if(params.has('sha256') && params.get('sha256')!==rel.sha256)
+      return send(res,409,{error:'release changed, refresh the download page'});
     const headers = {
       'Content-Type': APK_TYPE,
       'Content-Disposition': `attachment; filename="ARAM-TEK-${rel.version_name}.apk"`,
@@ -162,10 +166,11 @@ export function createReleases(db, cfg, analytics) {
       ETag: `"${rel.sha256}"`,
       'X-Checksum-Sha256': rel.sha256,
       'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'no-cache',
+      'Cache-Control': 'private, no-store, no-transform',
     };
 
-    const wantsRange = req.headers.range !== undefined;
+    const validator=req.headers['if-range'];
+    const wantsRange = req.headers.range !== undefined && (!validator || validator===headers.ETag);
     const range = wantsRange ? parseRange(req.headers.range, st.size) : null;
     if (range?.invalid) {
       res.writeHead(416, { ...headers, 'Content-Range': `bytes */${st.size}`, 'Content-Length': 0 });
@@ -269,6 +274,12 @@ export function createReleases(db, cfg, analytics) {
       if (info.signature === 'none') throw new ReleaseError('the APK is not signed, so no phone could install it. Sign the build and upload it again.');
 
       const sha = hash.digest('hex');
+      const expected=req.headers['x-apk-sha256'];
+      if((Number.isFinite(declared) && declared!==size) || (expected!==undefined && expected!==sha))
+        throw new ReleaseError('APK checksum mismatch');
+      const disk=createHash('sha256');
+      for await(const chunk of createReadStream(tmp))disk.update(chunk);
+      if(disk.digest('hex')!==sha)throw new ReleaseError('APK disk verification failed');
       if (db.prepare('SELECT id FROM app_releases WHERE sha256 = ?').get(sha)) throw new ReleaseError('this exact file is already uploaded', 409);
       requireNewerCode(code); // re-check: another upload may have finished while this one was in flight
 

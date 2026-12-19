@@ -159,6 +159,7 @@ export function openDb(path) {
   db.exec(SCHEMA);
   // Databases created before these columns existed get them added in place.
   const cols = db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name);
+  if (!cols.includes('device_limit')) db.exec('ALTER TABLE accounts ADD COLUMN device_limit INTEGER');
   if (!cols.includes('full_name')) db.exec('ALTER TABLE accounts ADD COLUMN full_name TEXT');
   if (!cols.includes('network_name')) db.exec('ALTER TABLE accounts ADD COLUMN network_name TEXT');
   // Accounts created by the owner are active at once. Self sign-ups stay pending until the owner activates them.

@@ -466,3 +466,26 @@ describe('deleting an account for good', () => {
     assert.equal(r.status, 200, r.text);
   });
 });
+
+test('rejected app logins are owner-only, do not expose passwords and are cleared on account deletion',async()=>{
+  const c=makeClient({phone:true});
+  const failed='/owner/api/login-failures', path='/owner/api/accounts/'+c.accountId+'/delete';
+  const login=(email,password)=>call('POST','/auth/login',{body:{email,password,client_id:'sensitive-client',device_name:'sensitive-device'}});
+  const example='sensitive-wrong';
+  assert.equal((await login(c.email.toUpperCase(),example)).status,401);
+  assert.equal((await login('unregistered@example.test',example)).status,401);
+  assert.equal((await login('not-an-email',example)).status,400);
+  assert.equal((await call('GET',failed)).status,401);
+  assert.equal((await call('GET',failed,{headers:asClient(c)})).status,401);
+  const r=await call('GET',failed,{headers:asOwner()});
+  assert.equal(r.status,200);
+  assert.deepEqual(r.body.rows.slice(0,3).map(x=>x.reason),['invalid','unknown','wrong']);
+  assert.equal(r.body.rows[2].email,c.email.toUpperCase());
+  assert.ok(!r.text.includes('sensitive-')&&!r.text.includes('not-an-email'));
+  const body={confirm_email:c.email};
+  assert.equal((await call('POST',path,{body,headers:asClient(c)})).status,401);
+  assert.equal((await call('POST',path,{body:{confirm_email:'wrong@example.com'},headers:asOwner()})).status,400);
+  assert.equal((await call('POST',path,{body,headers:asOwner()})).status,200);
+  assert.equal(count('SELECT count(*) n FROM app_login_failures WHERE account=?',c.accountId),0);
+  assert.equal(count('SELECT count(*) n FROM accounts WHERE id=?',c.accountId),0);
+});

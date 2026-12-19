@@ -116,6 +116,13 @@ const filesOnDisk = () => readdirSync(apkDir).sort();
 // ---- tests --------------------------------------------------------------------------------------
 
 describe('before any release', () => {
+  test('browser hash mismatch cannot publish a release',async()=>{
+    const res=await upload(makeApk('checksum',{sign:'v2'}),{version_name:'1.0.0',version_code:1},
+      {headers:{'Content-Type':'application/vnd.android.package-archive','X-Apk-Sha256':'0'.repeat(64)}});
+    assert.equal(res.status,400);
+    assert.match(res.text,/checksum mismatch/);
+    assert.equal(filesOnDisk().length,0);
+  });
   test('the download link and the version file answer 404', async () => {
     assert.equal((await api('GET', '/download/app.apk', { auth: false })).status, 404);
     assert.equal((await api('GET', '/download/latest.json', { auth: false })).status, 404);
@@ -337,6 +344,10 @@ describe('publishing and downloading', () => {
     const list = (await api('GET', '/owner/api/releases')).body.releases;
     assert.deepEqual(list.map((x) => [x.version_code, x.status]), [[11, 'active'], [10, 'archived']]);
     assert.equal(sha(Buffer.from(await (await fetch(`${base}/download/app.apk`)).arrayBuffer())), sha(apk2));
+    const resumed=await fetch(`${base}/download/app.apk`,{headers:{Range:'bytes=100-','If-Range':'"'+sha(apk1)+'"'}});
+    assert.equal(resumed.status,200);
+    assert.equal(sha(Buffer.from(await resumed.arrayBuffer())),sha(apk2));
+    assert.equal((await fetch(`${base}/download/app.apk?sha256=${sha(apk1)}`)).status,409);
     assert.equal(filesOnDisk().length, 2);
   });
 

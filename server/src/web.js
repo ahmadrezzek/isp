@@ -32,7 +32,7 @@ function siteLinks(cfg, releases, lang = DEFAULT_LANG) {
 }
 
 // Public pages made of one fragment per language (web-ui/pages/<name>.<lang>.html).
-const CONTENT_PAGES = { '': 'landing', guide:'guide', pricing: 'pricing', about: 'about', contact: 'contact', privacy: 'privacy', terms: 'terms', refund: 'refund' };
+const CONTENT_PAGES = { '': 'landing', features:'features', guide:'guide', pricing: 'pricing', about: 'about', contact: 'contact', privacy: 'privacy', terms: 'terms', refund: 'refund' };
 
 export function createWebRoutes(db, cfg, releases, analytics) {
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
@@ -51,6 +51,7 @@ export function createWebRoutes(db, cfg, releases, analytics) {
   function contentVars(name, lang) {
     const links = siteLinks(cfg, releases, lang);
     const waButton = links.waBlock;
+    if (name === 'features') return { WA_BLOCK: links.waBlock };
     if (name === 'landing') return { APK_BLOCK: links.apkBlock, APK_INFO: links.apkInfo, WA_BLOCK: links.waBlock };
     if (name === 'pricing') return { TRIAL_TEXT: esc(trialText(cfg.trialDays, lang)), PLANS_BLOCK: plansBlock(publicPlans(db,cfg), lang, waButton ? `<p>${waButton}</p>` : '') };
     if (name === 'contact') return { CONTACT_BLOCK: contactBlock(cfg, lang) };

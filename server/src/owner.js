@@ -69,7 +69,21 @@ export function createOwner(db, cfg, email, password) {
   return { secret, uri: otpauthUri(secret, e) };
 }
 
-export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions } = {}) {
+export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions, failedLogins } = {}) {
+  function reportedVersions(id=null) {
+    const groups=new Map();
+    const rows=db.prepare(`SELECT d.id,d.account_id,d.name,d.created_at,d.last_seen,p.build,r.version_name,
+      (SELECT version_code FROM app_releases WHERE status='active' LIMIT 1) AS live_code
+      FROM devices d LEFT JOIN push_devices p ON p.device=d.id
+      LEFT JOIN app_releases r ON r.version_code=p.build
+      WHERE ${id===null?'d.account_id IN (SELECT id FROM accounts ORDER BY id DESC LIMIT 300)':'d.account_id=?'}
+      ORDER BY d.last_seen DESC`).all(...(id===null?[]:[id]));
+    for(const {account_id,...device} of rows){
+      if(!groups.has(account_id))groups.set(account_id,[]);
+      groups.get(account_id).push(device);
+    }
+    return groups;
+  }
   const limiter = new Limiter(cfg.loginPerMinute, 60_000);
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
 
@@ -124,7 +138,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
         try { await wgAdapter.removePeer({ publicKey: r.public_key }); } catch { failures++; }
       }
       if (failures) {
-        audit(accountId, actor, 'account.delete_blocked', 'the hub could not be reached; nothing was deleted');
+        audit(accountId, actor, 'account.delete_blocked', 'WireGuard cleanup failed; account disabled and sessions revoked');
         return null;
       }
 
@@ -168,6 +182,10 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
     if (!s) return fail(res, 401, 'sign in required'), true;
     const actor = `owner:${s.email}`;
 
+    if(method==='GET'&&parts.length===3&&parts[2]==='login-failures'){
+      res.setHeader('Cache-Control','private, no-store');
+      return send(res,200,failedLogins.report()),true;
+    }
     if(parts.length===3 && parts[2]==='script-versions'){
       res.setHeader('Cache-Control','private, no-store');
       if(method==='GET')return send(res,200,versions.report()),true;
@@ -254,7 +272,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
 
     if (method === 'GET' && parts[2] === 'accounts' && parts.length === 3) {
       const rows = db.prepare(`
-        SELECT a.id, a.email, a.phone, a.full_name, a.network_name, a.created_at, a.disabled, a.activated_at
+        SELECT a.id, a.email, a.phone, a.full_name, a.network_name, a.created_at, a.disabled, a.activated_at,a.device_limit
         FROM accounts a ORDER BY a.id DESC LIMIT 300
       `).all();
       const lic = db.prepare('SELECT id, account_id, serial, plan, status, pending_days, starts_at, expires_at FROM licences ORDER BY id').all();
@@ -264,8 +282,9 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
         byAcc.get(l.account_id).push(l);
       }
       const now = Date.now();
+      const versions=reportedVersions();
       send(res, 200, rows.map((a) => ({
-        ...a,
+        ...a, effective_limit:a.device_limit??cfg.maxDevices, app_versions:versions.get(a.id)??[],
         licences: (byAcc.get(a.id) ?? []).map((l) => ({ ...l, grace:slots.deadline(l)>now && Date.parse(l.expires_at)<=now, active: l.status === 'active' && Date.parse(l.expires_at) > now })),
       })));
       return true;
@@ -294,10 +313,29 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       return true;
     }
 
+    if(method==='POST' && parts.length===5 && parts[2]==='accounts' && ['device-limit','end-session'].includes(parts[4])){
+      const id=accountIdOf(parts,3);
+      const body=await readJson(req);
+      if(!db.prepare('SELECT id FROM accounts WHERE id=?').get(id))return fail(res,404,'account not found'),true;
+      if(parts[4]==='end-session'){
+        if(!Number.isSafeInteger(body?.device) || !db.prepare('DELETE FROM devices WHERE account_id=? AND id=?').run(id,body.device).changes)
+          return fail(res,404,'الجلسة غير موجودة'),true;
+        audit(id,actor,'device.logout',String(body.device));
+      }else{
+        const value=body?.limit;
+        if(value!==null&&(!Number.isSafeInteger(value)||value<1))return fail(res,400,'أدخل عددًا صحيحًا موجبًا'),true;
+        const used=db.prepare('SELECT COUNT(*) n FROM devices WHERE account_id=?').get(id).n;
+        if(used>(value??cfg.maxDevices))return fail(res,409,'أنه جلسات الأجهزة الزائدة أولًا'),true;
+        db.prepare('UPDATE accounts SET device_limit=? WHERE id=?').run(value,id);
+        audit(id,actor,'device.limit',String(value??'default'));
+      }
+      return send(res,200,{ok:true}),true;
+    }
+
     // One client's file: everything the owner needs to see about them on one page (no keys, no tokens, no hashes).
     if (method === 'GET' && parts[2] === 'accounts' && parts.length === 4) {
       const accountId = accountIdOf(parts, 3);
-      const account = db.prepare('SELECT id, email, phone, full_name, network_name, created_at, activated_at, disabled FROM accounts WHERE id = ?').get(accountId);
+      const account = db.prepare('SELECT id, email, phone, full_name, network_name, created_at, activated_at, disabled, device_limit FROM accounts WHERE id = ?').get(accountId);
       if (!account) return fail(res, 404, 'account not found'), true;
       const now = Date.now();
       const licences = db.prepare('SELECT id, serial, plan, status, pending_days, starts_at, expires_at FROM licences WHERE account_id = ? ORDER BY id').all(accountId)
@@ -314,9 +352,9 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
         .map((r) => ({ ...r, online: !!r.last_seen && now - Date.parse(r.last_seen) < cfg.onlineSeconds * 1000 }));
       const phones = db.prepare('SELECT tunnel_ip, on_hub, created_at FROM vpn_peers WHERE account_id = ? ORDER BY id').all(accountId)
         .map((p) => ({ tunnel_ip: p.tunnel_ip, on_hub: !!p.on_hub, created_at: p.created_at }));
-      const devices = db.prepare('SELECT name, created_at, last_seen FROM devices WHERE account_id = ? ORDER BY last_seen DESC').all(accountId);
+      const devices = reportedVersions(accountId).get(accountId)??[];
       send(res, 200, {
-        account, licences, routers, phones, devices,
+        account, licences, routers, phones, devices, default_limit:cfg.maxDevices,
         ...(cfg.wgAdapter === 'ubuntu' ? {wgPeers: db.prepare(`
           SELECT role,id,ip, pub IN (SELECT pub FROM wg_blocked) AS blocked FROM (
             SELECT 'router' role,id,tunnel_ip ip, public_key pub FROM routers WHERE account_id=? AND public_key IS NOT NULL
@@ -352,15 +390,25 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
     //   3. the backup files, then the rows (the rest follows by ON DELETE CASCADE) and the account's audit entries;
     //   4. one line stays in the audit trail: who deleted account number N, and when. No name, no email.
     // This exists only here, behind the password + TOTP session: the legacy /admin API has no way to destroy an account.
-    if (method === 'DELETE' && parts[2] === 'accounts' && parts.length === 4) {
+    if (parts[2]==='accounts' && ((method==='DELETE' && parts.length===4) ||
+        (method==='POST' && parts.length===5 && parts[4]==='delete'))) {
+      if(method==='POST'&&!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return fail(res,415,'JSON required'),true;
       const accountId = accountIdOf(parts, 3);
       const account = db.prepare('SELECT id, email FROM accounts WHERE id = ?').get(accountId);
       if (!account) return fail(res, 404, 'account not found'), true;
       const body = await readJson(req);
-      if (normalizeEmail(body.confirm_email) !== account.email) return fail(res, 400, 'confirm_email must be the account email'), true;
+      if (!normalizeEmail(body?.confirm_email)||normalizeEmail(body.confirm_email)!==normalizeEmail(account.email))
+        return fail(res,400,'البريد غير مطابق لبريد الحساب'),true;
 
-      const routers=await purgeAccount(accountId,actor);
-      if(!routers) return fail(res,502,'the hub could not be reached. The account is disabled; try again in a minute'), true;
+      let routers;
+      try { routers=await purgeAccount(accountId,actor); }
+      catch(e){
+        console.error('owner account deletion',accountId,e.code||'unknown');
+        return fail(res,500,['EACCES','EPERM','EROFS'].includes(e.code)?
+          'تعذّر حذف النسخ. تحقّق من أذونات مجلد النسخ الاحتياطية على الخادم.':
+          'لم يكتمل الحذف. راجع سجل isp-server ورقم الحساب قبل إعادة المحاولة.'),true;
+      }
+      if(!routers) return fail(res,502,'تعذّرت إزالة اتصال WireGuard. عُطّل الحساب ولم يكتمل الحذف. تحقق من aram-wg ثم أعد المحاولة.'), true;
       send(res, 200, {
         deleted: accountId,
         routers: routers.length,
@@ -411,10 +459,10 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       db.exec('BEGIN IMMEDIATE');
       try{
         if(demo)db.prepare('INSERT INTO demo_used VALUES(?)').run(accountId);
-        for(let i=0;i<n;i++)issued=slots.issue(db,accountId,demo?3:days,demo?'demo3':'paid');
+        for(let i=0;i<n;i++)issued=slots.issue(db,accountId,demo?cfg.trialDays:days,demo?'demo3':'paid');
         db.exec('COMMIT');
       }catch(e){db.exec('ROLLBACK');throw e}
-        audit(accountId, actor, 'licence.create', `${n} × +${demo?3:days}d`);
+        audit(accountId, actor, 'licence.create', `${n} × +${demo?cfg.trialDays:days}d`);
       vpnAccess?.syncSoon(accountId);
       send(res, 200, issued);
       return true;

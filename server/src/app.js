@@ -43,6 +43,7 @@ import { hashPassword, verifyPassword, sha256, token, nowIso, normalizeEmail, no
 import { createOwnerRoutes } from './owner.js';
 import { createWebRoutes } from './web.js';
 import { createVpnAccess } from './vpn.js';
+import { loginFailures } from './login-failures.js';
 import { createSetupCenter } from './setup-center.js';
 import { createAnalytics } from './analytics.js';
 import { createReleases } from './releases.js';
@@ -104,6 +105,11 @@ function authenticate(req, db) {
     db.prepare('DELETE FROM devices WHERE account_id=?').run(account.id);
     return null;
   }
+  // Upgrade an authenticated installation in place, without touching other sessions.
+  const key=req.headers['x-aram-phone'];
+  if(/^at1_[a-f0-9]{48}$/.test(key) && !device.client_id.startsWith('at1_')) {
+    db.prepare('UPDATE OR IGNORE devices SET client_id=? WHERE id=?').run(key,device.id);
+  }
   // Update last_seen (best effort).
   db.prepare('UPDATE devices SET last_seen = ? WHERE id = ?').run(nowIso(), device.id);
   req.device = device;
@@ -153,7 +159,8 @@ export function createApp(db, cfg, wgAdapter) {
   const vpnAccess = createVpnAccess(db, cfg, wgAdapter);
   const removal = removals(db);
   const push=pushService(db,cfg,releases.active);
-  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions });
+  const failedLogins=loginFailures(db);
+  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions, failedLogins });
   const webRoutes = createWebRoutes(db, cfg, releases, analytics);
 
   // Constant-time check of the owner's admin key.
@@ -236,7 +243,7 @@ export function createApp(db, cfg, wgAdapter) {
         if (!db.prepare('SELECT id FROM accounts WHERE id = ?').get(accountId)) return err(res, 404, 'account not found');
         const body = await readBody(req);
         const plan = body.plan==='trial'?'demo3':cleanName(body.plan ?? 'paid', 20);
-        const days=plan==='demo3'?3:Number(body.days??30);
+        const days=plan==='demo3'?cfg.trialDays:Number(body.days??30);
         if (!Number.isInteger(days) || days < 0 || days > 3650) return err(res, 400, 'days must be an integer from 0 to 3650');
         if(plan==='demo3'&&!db.prepare('INSERT OR IGNORE INTO demo_used VALUES(?)').run(accountId).changes)return err(res,409,'trial already used');
         const issued=slots.issue(db,accountId,days,plan);
@@ -286,31 +293,43 @@ export function createApp(db, cfg, wgAdapter) {
 
       // ---- login -------------------------------------------------------------------
       if (method === 'POST' && parts[0] === 'auth' && parts[1] === 'login') {
-        if (loginLimiter.blocked(ip)) return err(res, 429, 'too many login attempts');
-        const body = await readBody(req);
+        const rejectLogin=(status,message,reason,id=null,address=null)=>{
+          try { failedLogins.record(id,address,reason); }
+          catch { console.error('login failure history unavailable'); }
+          return err(res,status,message);
+        };
+        if (loginLimiter.blocked(ip)) return rejectLogin(429,'too many login attempts','limited');
+        const body = (await readBody(req))??{};
         const email = normalizeEmail(body.email);
         const clientId = cleanName(body.client_id ?? 'unknown', 60);
         const deviceName = cleanName(body.device_name ?? 'unknown', 60);
         const pass = String(body.password ?? '');
-        if (!email) { loginLimiter.hit(ip); return err(res, 400, 'invalid email'); }
+        if (!email) { loginLimiter.hit(ip); return rejectLogin(400,'invalid email','invalid'); }
         const account = db.prepare('SELECT * FROM accounts WHERE email = ?').get(email);
+        const entered=typeof body.email==='string'&&body.email.trim()!==pass.trim()?body.email.trim():null;
+        const denied=(status,message,reason)=>rejectLogin(status,message,reason,account?.id,entered);
         // Always verify to avoid timing oracle.
         const hash = account?.password_hash ?? hashPassword('dummy');
         const passOk = verifyPassword(pass, hash);
-        if (!account || !passOk) { loginLimiter.hit(ip); return err(res, 401, 'invalid credentials'); }
-        if (account.disabled) return err(res, 403, 'account disabled');
-        if (!account.activated_at) return err(res, 403, 'account pending activation');
-        if(slots.expiredAccount(db,account.id)) return err(res,403,'licence expired');
+        if (!account || !passOk) { loginLimiter.hit(ip); return denied(401,'invalid credentials',account?'wrong':'unknown'); }
+        if (account.disabled) return denied(403,'account disabled','disabled');
+        if (!account.activated_at) return denied(403,'account pending activation','pending');
+        if(slots.expiredAccount(db,account.id)) return denied(403,'licence expired','expired');
         // Check device cap.
         const deviceCount = db.prepare('SELECT COUNT(*) AS n FROM devices WHERE account_id = ?').get(account.id).n;
-        const existing = db.prepare('SELECT * FROM devices WHERE account_id = ? AND client_id = ?').get(account.id, clientId);
-        if (!existing && deviceCount >= cfg.maxDevices) return err(res, 403, `device limit reached (${cfg.maxDevices})`);
+        const limit=account.device_limit??cfg.maxDevices;
+        const lookup=db.prepare('SELECT * FROM devices WHERE account_id=? AND client_id=?');
+        let existing=lookup.get(account.id,clientId);
+        if(!existing && /^at1_[a-f0-9]{48}$/.test(clientId) && /^[a-f0-9-]{36}$/.test(body.legacy_id)){
+          existing=lookup.get(account.id,body.legacy_id);
+        }
+        if (!existing && deviceCount >= limit) return denied(403,`device limit reached (${limit})`,"devices");
         loginLimiter.clear(ip);
         const raw = token();
         const h = sha256(raw);
         const now = nowIso();
         if (existing) {
-          db.prepare('UPDATE devices SET token_hash = ?, name = ?, last_seen = ? WHERE id = ?').run(h, deviceName, now, existing.id);
+          db.prepare('UPDATE devices SET token_hash = ?, name = ?, last_seen = ?, client_id=? WHERE id = ?').run(h, deviceName, now, clientId, existing.id);
         } else {
           db.prepare('INSERT INTO devices (account_id, client_id, name, token_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)').run(account.id, clientId, deviceName, h, now, now);
         }
@@ -358,7 +377,7 @@ export function createApp(db, cfg, wgAdapter) {
       if (method === 'GET' && parts[0] === 'account' && parts.length === 1) {
         if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
         const licences = db.prepare('SELECT id, serial, plan, status, pending_days, starts_at, expires_at FROM licences WHERE account_id = ?').all(req.account.id);
-        const devices = db.prepare('SELECT client_id, name, last_seen FROM devices WHERE account_id = ?').all(req.account.id);
+        const devices = db.prepare('SELECT id, name, last_seen FROM devices WHERE account_id = ?').all(req.account.id);
         return ok(res, {
           email: req.account.email,
           phone: req.account.phone,
@@ -428,6 +447,36 @@ export function createApp(db, cfg, wgAdapter) {
           licences.push({ licence_id: lic.id, serial: lic.serial, token, offline_until: offlineUntil });
         }
         return ok(res, { account_id:req.account.id, licences, setup_allowed:!!db.prepare("SELECT 1 FROM licences WHERE account_id=? AND status='pending' AND pending_days>0").get(req.account.id) });
+      }
+
+      if(parts.length===1 && parts[0]==='connection-sync' && ['GET','POST'].includes(method)){
+        res.setHeader('Cache-Control','private, no-store');
+        const b=method==='POST'?await readBody(req,6144):null;
+        if(!authenticate(req,db))return err(res,401,'unauthorised');
+        const routers=db.prepare(`SELECT r.id,r.account_id,r.serial,r.public_key,r.tunnel_ip,t.digest
+          FROM routers r JOIN router_tls_binding t ON t.router=r.id
+          WHERE r.account_id=? AND r.public_key IS NOT NULL AND r.tunnel_ip IS NOT NULL`).all(req.account.id)
+          .filter(r=>slots.eligible(db,r)?.status==='active').map(r=>{
+            const binding=JSON.stringify([r.account_id,r.id,r.serial,r.public_key,r.tunnel_ip,r.digest]);
+            const saved=db.prepare('SELECT payload,revision FROM router_sync WHERE router=? AND binding=?').get(r.id,binding);
+            return {...r,binding,revision:saved?.revision??'',payload:saved?.payload??''};
+          });
+        if(method==='GET')return ok(res,{routers});
+        if(b?.forget===true && Object.keys(b).sort().join(',')==='binding,forget,id,revision'){
+          const row=routers.find(r=>r.id===b.id);
+          if(!row || row.binding!==b.binding || row.revision!==b.revision)return err(res,409,'refresh required');
+          db.prepare('DELETE FROM router_sync WHERE router=? AND binding=? AND revision=?').run(row.id,row.binding,row.revision);
+          return ok(res,{saved:true});
+        }
+        if(!b||Object.keys(b).sort().join(',')!=='binding,id,payload,revision'||
+           typeof b.payload!=='string'||!/^v1[.][A-Za-z0-9+/]{60,4096}={0,2}$/.test(b.payload))
+          return err(res,400,'invalid envelope');
+        const row=routers.find(r=>r.id===b.id);
+        if(!row)return err(res,404,'unavailable');
+        if(row.binding!==b.binding||row.revision!==b.revision)return err(res,409,'refresh required');
+        db.prepare('INSERT OR REPLACE INTO router_sync VALUES(?,?,?,?)')
+          .run(row.id,row.binding,b.payload,sha256(b.payload));
+        return ok(res,{saved:true});
       }
 
       // ---- list routers ------------------------------------------------------------

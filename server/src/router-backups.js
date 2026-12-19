@@ -145,8 +145,8 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
 
   /** Delete every backup of a router (rows and files). Call it when the router is removed. */
   async function removeAll(routerId) {
-    db.prepare('DELETE FROM router_backups WHERE router_id = ?').run(routerId);
     await rm(dirOf(routerId), { recursive: true, force: true });
+    db.prepare('DELETE FROM router_backups WHERE router_id = ?').run(routerId);
   }
 
   // ---- what the list and the API show -----------------------------------------------
