@@ -13,8 +13,8 @@
  * switch to streamed encryption before it grows past a few hundred MB.
  */
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, chmodSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, mkdtempSync, linkSync, lstatSync, existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { encrypt, decrypt } from './util.js';
 
 const PREFIX = 'server-';
@@ -24,46 +24,65 @@ function stamp(date = new Date()) {
   return date.toISOString().replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-'); // 20261130-232500
 }
 
+function validateKeep(keep) {
+  if (!Number.isSafeInteger(keep) || keep < 1) throw new RangeError('Invalid BACKUP_KEEP');
+}
+
 /** Write an encrypted snapshot of the database into dir. Returns the file path. */
 export function backupDatabase(db, masterKeyHex, dir, keep = 14) {
+  validateKeep(keep);
   mkdirSync(dir, { recursive: true });
-  const tmp = join(dir, `.tmp-${process.pid}-${Date.now()}.db`);
-  rmSync(tmp, { force: true });
-  db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
+  const stage = mkdtempSync(join(dir, '.backup-'));
+  const tmp = join(stage, 'snapshot.db');
   try {
+    db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
     const packed = encrypt(masterKeyHex, readFileSync(tmp).toString('base64'));
     const out = join(dir, `${PREFIX}${stamp()}${SUFFIX}`);
-    writeFileSync(out, packed, { mode: 0o600 });
-    chmodSync(out, 0o600);
+    const pending = join(stage, 'pending');
+    writeFileSync(pending, packed, { mode: 0o600, flag: 'wx', flush: true });
+    linkSync(pending, out); // never replace another backup stamped in the same second
     prune(dir, keep);
     return out;
   } finally {
-    rmSync(tmp, { force: true });
+    rmSync(stage, { recursive: true, force: true });
   }
 }
 
 /** Keep only the newest `keep` backup files. */
 export function prune(dir, keep) {
-  const files = readdirSync(dir)
-    .filter((f) => f.startsWith(PREFIX) && f.endsWith(SUFFIX))
+  validateKeep(keep);
+  const files = readdirSync(dir, {withFileTypes:true})
+    .filter(f => f.isFile() && /^server-\d{8}-\d{6}\.db\.enc$/.test(f.name))
+    .map(f => f.name)
     .sort(); // names carry a UTC timestamp, so lexical order is time order
   for (const f of files.slice(0, Math.max(0, files.length - keep))) rmSync(join(dir, f));
-  return files.length - Math.max(0, files.length - keep);
+  return Math.max(0, files.length - keep);
 }
 
 /** Decrypt a backup file into a database file. Refuses to overwrite an existing file. */
 export function restoreBackup(masterKeyHex, encPath, outPath) {
   if (existsSync(outPath)) throw new Error(`refusing to overwrite ${outPath}`);
   const plain = Buffer.from(decrypt(masterKeyHex, readFileSync(encPath, 'utf8')), 'base64');
-  writeFileSync(outPath, plain, { mode: 0o600 });
-  // Sanity check: the restored file must open as a database with the expected tables.
-  const check = new DatabaseSync(outPath);
+  const stage = mkdtempSync(join(dirname(outPath), '.restore-'));
+  const pending = join(stage, 'verified.db');
   try {
-    check.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'accounts'").get();
+    writeFileSync(pending, plain, { mode: 0o600, flag: 'wx', flush: true });
+    const check = new DatabaseSync(pending, { readOnly: true });
+    try {
+      if (check.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok' ||
+          check.prepare('PRAGMA foreign_key_check').get() ||
+          !check.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accounts'").get()) {
+        throw new Error('Invalid ISP database');
+      }
+    } finally { check.close(); }
+    for (const suffix of ['-wal','-shm','-journal']) {
+      if (lstatSync(outPath + suffix, {throwIfNoEntry:false})) throw new Error('Existing SQLite sidecar');
+    }
+    linkSync(pending, outPath);
+    return outPath;
   } finally {
-    check.close();
+    rmSync(stage, { recursive:true, force:true });
   }
-  return outPath;
 }
 
 // ---- CLI ---------------------------------------------------------------------------
@@ -73,7 +92,7 @@ if (process.argv[1] && process.argv[1].endsWith('backup.js')) {
   const { loadConfig } = await import('./config.js');
   const cfg = loadConfig();
   if (cmd === 'backup') {
-    const db = new DatabaseSync(cfg.dbPath);
+    const db = new DatabaseSync(cfg.dbPath, {readOnly:true});
     const out = backupDatabase(db, cfg.masterKey, a, Number(process.env.BACKUP_KEEP ?? 14));
     db.close();
     console.log(`backup written: ${out} (${statSync(out).size} bytes)`);
