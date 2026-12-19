@@ -10,7 +10,7 @@ trap 'gpgconf --kill gpg-agent || true; rm -rf -- "$tmp"' EXIT
 src="$tmp/source"
 mkdir -p "$GNUPGHOME" "$src"/{etc/isp,etc/wireguard,opt/isp/data/apk,opt/isp/data/router-backups,opt/isp/backups}
 gpg --batch --passphrase '' --quick-generate-key 'Drill <drill@example.invalid>' rsa2048 encr 1d
-printf 'NODE_ENV=production\nMASTER_KEY=%s\nADMIN_KEY=%s\nDB_PATH=/opt/isp/data/server.db\nLICENCE_KEY_PATH=/opt/isp/data/licence-signing.pem\nWG_ADAPTER=none\nHOST=127.0.0.1\nPORT=18080\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > "$src/etc/isp/server.env"
+printf 'NODE_ENV=production\nMASTER_KEY=%s\nADMIN_KEY=%s\nDB_PATH=/opt/isp/data/server.db\nLICENCE_KEY_PATH=/opt/isp/data/licence-signing.pem\nAPK_DIR=/opt/isp/data/apk\nROUTER_BACKUP_DIR=/opt/isp/data/router-backups\nWG_ADAPTER=none\nHOST=127.0.0.1\nPORT=18080\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > "$src/etc/isp/server.env"
 printf '[Interface]\nPrivateKey = %s\n' "$(wg genkey)" > "$src/etc/wireguard/wg-isp.conf"
 awk '/^PrivateKey/ {print $3}' "$src/etc/wireguard/wg-isp.conf" | wg pubkey > "$tmp/public"
 echo fixture > "$src/opt/isp/data/apk/test.apk"
@@ -95,7 +95,35 @@ echo 'Offline disaster recovery drill passed'
 sudo systemctl start isp-server.service
 trap 'sudo systemctl stop isp-server.service; gpgconf --kill gpg-agent || true; rm -rf -- "$tmp"' EXIT
 curl -fsS --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/health
-sleep 1
+base=/var/lib/aram-full
+sudo install -d -m700 "$base" /etc/aram-full/gnupg /usr/local/lib/aram-full
+sudo install -m700 deploy/{full-backup,bundle-recovery}.sh /usr/local/lib/aram-full/
+sudo install -m644 deploy/aram-full.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+fingerprint=$(gpg --with-colons --list-keys | awk -F: '$1=="fpr"{print $10;exit}')
+gpg --export "$fingerprint" | sudo gpg --homedir /etc/aram-full/gnupg --batch --import
+settings() {
+  printf 'RECIPIENT_FPR=%s\nFULL_KEEP=%s\n' "$1" "$2" | sudo tee /etc/aram-full/settings >/dev/null
+}
+settings "$fingerprint" 1
+sudo systemctl start aram-full.service || { sudo journalctl -u aram-full.service -n 40; exit 1; }
+first=$(sudo find "$base" -name recovery.gpg)
+sudo cat "$first" > "$tmp/automatic.gpg"
+bash deploy/restore-bundle.sh "$tmp/automatic.gpg" "$tmp/automatic"
+cmp "$tmp/automatic/etc/isp/server.env" "$dst/etc/isp/server.env"
+diff -r "$tmp/automatic/opt/isp/data" "$dst/opt/isp/data"
+test "$(find "$tmp/automatic/opt/isp/backups" -name '*.db.enc' | wc -l)" = 1
+settings "$fingerprint" 0
+if sudo systemctl start aram-full.service; then exit 1; fi
+settings 0000000000000000000000000000000000000000 1
+if sudo systemctl start aram-full.service; then exit 1; fi
+sudo cmp "$first" "$tmp/automatic.gpg"
+test -z "$(sudo find "$base" -name '.stage.*')"
+settings "$fingerprint" 1
+sleep 2
+sudo systemctl start aram-full.service
+sudo test ! -e "$first"
+test "$(sudo find "$base" -name recovery.gpg | wc -l)" = 1
 sudo systemctl start isp-backup.service
 test "$(sudo find /opt/isp/backups -name 'server-*.db.enc' | wc -l)" -eq 2
 sudo systemctl stop isp-server.service
