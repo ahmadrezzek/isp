@@ -116,7 +116,7 @@ object RouterSetup {
                     throw SetupFailure(tr("Router certificate mismatch."))
                 when(e.code) {
                     401 -> throw SetupFailure(tr("Wrong username or password (401)."))
-                    403 -> throw SetupFailure(tr("This login has no permission for the setup. Use the admin login of the router."))
+                    403 -> if(https && input.method==SetupMethod.Auto && register!=null && input.allowPlainHttp) return null else throw SetupFailure(tr("This login has no permission for the setup. Use the admin login of the router."))
                 }
                 return null
             } catch(e:org.json.JSONException) { return null }
@@ -167,7 +167,7 @@ object RouterSetup {
      * Runs the whole setup. [report] is told about each step as it starts and ends.
      * Returns the connection to save: the limited user, the secure port, the pinned certificate and the tunnel address.
      */
-    suspend fun run(input: SetupInput, session: Session, repair:Boolean=true, approveRoot:suspend ()->Boolean={false}, report: (SetupStep, StepState, String) -> Unit): RouterConn {
+    suspend fun run(input: SetupInput, session: Session, repair:Boolean=true, approveRest:suspend ()->Boolean={false}, approveRoot:suspend ()->Boolean={false}, report: (SetupStep, StepState, String) -> Unit): RouterConn {
         val token = session.token ?: throw SetupFailure(tr("Sign in again"))
         var step = SetupStep.Connect
         var temporary:SetupBridge?=null
@@ -178,6 +178,24 @@ object RouterSetup {
             val ident = adminApi.identity()
             if (!versionAtLeast(ident.version,7,13))
                 throw SetupFailure(tr("Linking needs RouterOS 7.13 or newer. This router has %s. Update it first.",ident.version))
+            if(!adminApi.connection().useHttps){
+                val path="/ip/service/webserver"
+                suspend fun secure():String {
+                    val raw=adminApi.call("GET",path).trim()
+                    val obj=if(raw.startsWith("[")) org.json.JSONArray(raw).optJSONObject(0) else JSONObject(raw)
+                    return obj?.optString("rest-secure").orEmpty()
+                }
+                val value=try { secure() } catch(e:RouterException){
+                    if(e.code==404 || (e.code==400 && e.message.orEmpty().contains("no such command",true))) "" else throw e
+                }
+                if(value in listOf("false","no","0")){
+                    if(!approveRest())throw SetupFailure("rest-secure disabled")
+                    try {
+                        adminApi.call("POST","$path/set",JSONObject().put("rest-secure","yes"))
+                        if(secure() !in listOf("true","yes","1"))throw SetupFailure("rest-secure disabled")
+                    } catch(e:RouterException){throw SetupFailure("rest-secure: "+e.code)}
+                }
+            }
             try {
                 RootTrust.check(adminApi,approveRoot)
             } catch(e:RouterException) {
@@ -204,7 +222,8 @@ object RouterSetup {
             io { ServerApi.requireSignedEnrollment(token,session.publicKeyPem) }
             val restPort=RouterLifecycle.checkNetwork(adminApi,row?.let { text(it,"public_key") }.orEmpty(),
                 row?.let { text(it,"tunnel_ip") }.orEmpty())
-            RouterLifecycle.prepare(adminApi,session,serial,repair)
+            val repairing=repair && row!=null
+            RouterLifecycle.prepare(adminApi,session,serial,repairing)
             val routerId = row?.optInt("id") ?: io { ServerApi.addRouter(token, serial, name) }
             val routerFingerprint = within(tr("Could not make the router's certificate")) { adminApi.ensureCertificate(CERT) }
             val pin=routerFingerprint?.takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
@@ -214,7 +233,7 @@ object RouterSetup {
                 throw SetupFailure(tr("Certificate already known for another router on this phone."))
             val oldKey=row?.let { text(it,"public_key") }.orEmpty()
             io { ServerApi.checkCertificate(token,routerId,oldKey,pin,true) }
-            // 2. A limited user for the app. Its password is random and kept only in the app's encrypted storage.
+            // 2. A limited user for the app. Its password is random and never uploaded in plaintext.
             step = SetupStep.User
             report(step, StepState.Running, "")
             val appPassword = randomPassword()
@@ -314,7 +333,7 @@ object RouterSetup {
             // 4. The secure web service with its own certificate, and a rule that lets the tunnel reach it.
             step = SetupStep.Access
             report(step, StepState.Running, "")
-            if(!repair) session.baseline(serial)?.let {
+            if(!repairing) session.baseline(serial)?.let {
                 session.saveBaseline(serial,JSONObject(it).put("port",restPort.toString()).toString())
             }
             within(tr("Could not add the firewall rule for the tunnel")) { adminApi.ensureTunnelRule(restPort, TUNNEL_NET, TUNNEL_IF) }

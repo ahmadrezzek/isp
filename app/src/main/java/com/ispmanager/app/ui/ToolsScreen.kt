@@ -99,6 +99,7 @@ private fun SettingsHub(onPage: (String) -> Unit, summary: String) {
         Text(tr("Your network"), color = Ui.Muted, fontSize = 12.sp)
         Text(summary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
     }
+    InlineSupport()
     MenuItem(Icons.Filled.Palette, "General settings", "Language, theme, app lock, licence, notification sound, activity log", { onPage("general") })
     MenuItem(Icons.Filled.Router, "Router and network", "Router connection, network name and phone, WAN port", { onPage("router") })
     MenuItem(Icons.Filled.People, "Subscribers and billing", "Late subscribers, reminder message, import and export", { onPage("billing") })
@@ -301,6 +302,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
             }
                 }
                 "monitor" -> {
+            PhoneOptions(vm)
             CollectorOptions(vm)
             SectionCard("Live WAN speed") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -450,20 +452,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
                 }
             }
 
-            SectionCard("Notification sound") {
-                Text("Choose the sound and importance of the alerts in the Android settings of the app.", color = Ui.Muted, fontSize = 12.sp)
-                OutlinedButton(onClick = {
-                    try {
-                        context.startActivity(
-                            android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
-                        )
-                    } catch (e: Exception) {
-                        vm.message.value = tr("Cannot open the notification settings.")
-                    }
-                }, modifier = Modifier.fillMaxWidth()) { Text("Open notification settings") }
-            }
-
+            ToneCard()
             MenuItem(Icons.Filled.History, "Activity log", "What you changed in the app and when", onActivity)
 
                 }

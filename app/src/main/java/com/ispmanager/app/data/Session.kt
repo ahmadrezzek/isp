@@ -43,6 +43,18 @@ class Session(private val context: Context) {
         check(prefs.edit().putString("router-original-$serial",value).commit())
     }
 
+    private fun pendingKey(c:RouterConn)=context.accountFile("sync-pending-"+c.id)
+    internal fun pendingSync(c:RouterConn)=prefs.getBoolean(pendingKey(c),false)
+    internal fun markSync(c:RouterConn,pending:Boolean){
+        val edit=prefs.edit()
+        if(pending)edit.putBoolean(pendingKey(c),true) else edit.remove(pendingKey(c))
+        edit.apply()
+    }
+
+    internal var vaultKey:String?
+        get()=prefs.getString("sync-v1",null)
+        set(value){prefs.edit().putString("sync-v1",value).apply()}
+
     var token: String?
         get() = prefs.getString("token", null)
         set(v) { prefs.edit().putString("token", v).apply() }
@@ -64,7 +76,7 @@ class Session(private val context: Context) {
         }
 
     fun clearSession() {
-        prefs.edit().remove("token").remove("licences").apply()
+        prefs.edit().remove("sync-v1").remove("token").remove("licences").apply()
     }
 
     /** The phone's WireGuard private key. Generated on this phone and never sent anywhere. */

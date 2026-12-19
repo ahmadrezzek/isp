@@ -42,6 +42,13 @@ fun RouterScreen(vm: AppViewModel, onConnected: () -> Unit, onBack: (() -> Unit)
     // null = showing the list, otherwise the draft being edited
     var draft by remember { mutableStateOf<RouterConn?>(if (conns.isEmpty()) newDraft() else null) }
 
+    var removal by remember {mutableStateOf<RouterConn?>(null)}
+    val chosen=removal
+    if(chosen!=null){
+        androidx.activity.compose.BackHandler {removal=null}
+        SetupWizardScreen(vm,onDone={removal=null;onConnected()},onManual={removal=null},removal=chosen)
+        return
+    }
     Column(Modifier.fillMaxSize()) {
         Bar(
             title = if (draft == null) "Routers" else "Connection settings",
@@ -53,6 +60,13 @@ fun RouterScreen(vm: AppViewModel, onConnected: () -> Unit, onBack: (() -> Unit)
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                RouterSelector(vm)
+                val selected=conns.singleOrNull {it.id==activeId}
+                if(selected!=null && selected.username=="ispapp" && selected.useHttps && !selected.certFingerprint.isNullOrBlank()){
+                    OutlinedButton(onClick={removal=selected},modifier=Modifier.fillMaxWidth()){
+                        Text(phrase("إزالة ARAM-TEK من ","Remove ARAM-TEK from ")+selected.name+" · "+selected.host,color=Ui.Bad)
+                    }
+                }
                 conns.forEach { c ->
                     Surface(
                         color = Ui.Card,

@@ -50,10 +50,6 @@ internal fun BoxScope.SupportCorner(token:String,showNotice:Boolean){
             androidx.compose.material3.Text(notice.getString("body"),Modifier.verticalScroll(rememberScrollState()))
         },confirmButton={TextButton(onClick={seen=notice.getLong("stamp");prefs.edit().putLong("seen",seen).apply()}){Text(phrase("فهمت","Got it"))}})
     }
-    FloatingActionButton(onClick={open=true},containerColor=Color(0xff087b69),contentColor=Color.White,
-        modifier=Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end=12.dp,bottom=90.dp).size(50.dp)){
-        Text(phrase("دعم","Help"),fontSize=13.sp)
-    }
     if(open){
         val scroll=rememberScrollState()
         val messages=data.optJSONArray("messages")
@@ -87,5 +83,12 @@ internal fun BoxScope.SupportCorner(token:String,showNotice:Boolean){
                 }
             }){Text(phrase("إرسال","Send"))}
         })
+    }
+}
+
+@Composable
+internal fun InlineSupport(){
+    TextButton(onClick={com.ispmanager.app.MainActivity.supportRequested.value=true}){
+        Text(phrase("الدعم الفني","Help"),color=MaterialTheme.colorScheme.primary)
     }
 }

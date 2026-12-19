@@ -16,6 +16,7 @@ internal fun privateSetupHost(host:String):Boolean {
 internal fun setupReason(note:String):String {
     val msg=note.lowercase()
     return when {
+        "rest-secure" in msg -> "secure"
         "13231" in msg -> "wgport"
         "10.99.0.0/16" in msg || "مسار آخر" in msg || "another route" in msg -> "network"
         "public key mismatch" in msg || "مفتاح النفق" in msg || "wg-isp" in msg -> "wgkey"

@@ -84,6 +84,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.ispmanager.app.data.ServerApi.identify(applicationContext)
         com.ispmanager.app.data.I18n.current=com.ispmanager.app.data.AppPrefs(this).language
         if(savedInstanceState==null && intent?.action=="com.ispmanager.app.SUPPORT") supportRequested.value=true
         val crashFile = File(filesDir, "last-crash.txt")
@@ -101,6 +102,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             var shown by remember { mutableStateOf(previous) }
             AccountGate { AppRoot() }
+            com.ispmanager.app.ui.ReleasePrompt()
             shown?.let { text ->
                 AlertDialog(
                     onDismissRequest = { crashFile.delete(); shown = null },

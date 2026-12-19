@@ -139,11 +139,21 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
                 if (locked && lockEnabled) {
                     LockScreen(onUnlocked = { locked = false })
                 } else {
-                    RouteMonitor(vm)
-                    Box(Modifier.fillMaxSize()){
-                        Content(vm, screen, { screen = it }, bbTab, { bbTab = it }, netTab, { netTab = it })
-                        val support=LocalSupport.current
-                        support.first?.let {SupportCorner(it,support.second)}
+                    var checking by remember {mutableStateOf(connections.isEmpty())}
+                    RestoreRouters(vm,connections,{checking=false}) {
+                        if(screen==Screen.SetupWizard)screen=Screen.Home
+                    }
+                    if(checking){
+                        Box(Modifier.fillMaxSize(),contentAlignment=androidx.compose.ui.Alignment.Center){
+                            androidx.compose.material3.CircularProgressIndicator()
+                        }
+                    } else {
+                        RouteMonitor(vm)
+                        Box(Modifier.fillMaxSize()){
+                            Content(vm, screen, { screen = it }, bbTab, { bbTab = it }, netTab, { netTab = it })
+                            val support=LocalSupport.current
+                            support.first?.let {SupportCorner(it,support.second)}
+                        }
                     }
                 }
             }

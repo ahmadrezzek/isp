@@ -15,6 +15,16 @@ class ServerException(message: String, val code: Int = 0) : Exception(message)
 
 /** Calls to the ARAM-TEK licensing server. Blocking: run on Dispatchers.IO. */
 object ServerApi {
+    @Volatile private var phoneKey:String?=null
+    fun identify(context:android.content.Context) {
+        phoneKey=runCatching {
+            val value=android.provider.Settings.Secure.getString(context.contentResolver,android.provider.Settings.Secure.ANDROID_ID)
+            if(value.isNullOrBlank() || value.all { it=='0' } || value=="9774d56d682e549c") null
+            else "at1_"+java.security.MessageDigest.getInstance("SHA-256")
+                .digest(("aram-tek/login/v1/"+value).toByteArray(Charsets.UTF_8))
+                .take(24).joinToString("") { "%02x".format(java.util.Locale.ROOT,it) }
+        }.getOrNull()
+    }
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -23,6 +33,7 @@ object ServerApi {
 
     private fun call(method: String, path: String, body: JSONObject? = null, token: String? = null): JSONObject {
         val req = Request.Builder().url(BuildConfig.SERVER_URL + path)
+        if(token!=null)phoneKey?.let { req.header("X-Aram-Phone",it) }
         if (token != null) req.header("Authorization", "Bearer $token")
         if (method == "GET") req.get()
         else req.method(method, (body ?: JSONObject()).toString().toRequestBody(jsonType))
@@ -39,6 +50,15 @@ object ServerApi {
         val data = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
         if (!res.isSuccessful) throw ServerException(data.optString("error", "HTTP ${res.code}"), res.code)
         return data
+    }
+
+    fun latestRelease()=call("GET","/download/latest.json")
+    fun syncRows(token:String):List<JSONObject>{
+        val rows=call("GET","/connection-sync",token=token).getJSONArray("routers")
+        return (0 until rows.length()).map { rows.getJSONObject(it) }
+    }
+    fun syncSave(token:String,body:JSONObject){
+        check(call("POST","/connection-sync",body,token).getBoolean("saved"))
     }
 
     fun checkCertificate(token:String,id:Int,key:String,pin:String,checkOnly:Boolean) {
@@ -81,7 +101,7 @@ object ServerApi {
     fun login(email: String, password: String, clientId: String, deviceName: String): String =
         call("POST", "/auth/login", JSONObject()
             .put("email", email).put("password", password)
-            .put("client_id", clientId).put("device_name", deviceName)).getString("token")
+            .put("client_id", phoneKey ?: clientId).put("legacy_id",clientId).put("device_name", deviceName)).getString("token")
 
     fun signup(email: String, phone: String, fullName: String, networkName: String, password: String) {
         call("POST", "/auth/signup", JSONObject()

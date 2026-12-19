@@ -218,7 +218,7 @@ class MonitorService : Service() {
     }
 
     private fun sendReport(title: String, text: String, id: Int) {
-        val n = NotificationCompat.Builder(this, CHANNEL_ALERTS)
+        val n = NotificationCompat.Builder(this, AlertTone.id(this))
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle(title)
             .setContentText(text.replace("\n", " · "))
@@ -348,7 +348,7 @@ class MonitorService : Service() {
     }
 
     private fun notifyEvent(e: AlertEvent) {
-        val n = NotificationCompat.Builder(this, CHANNEL_ALERTS)
+        val n = NotificationCompat.Builder(this, AlertTone.id(this))
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle(eventTitle(e))
             .setContentText(eventDetail(e))
@@ -373,9 +373,7 @@ class MonitorService : Service() {
         fun createChannels(context: Context) {
             if (Build.VERSION.SDK_INT < 26) return
             val nm = context.getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ALERTS, tr("Network alerts"), NotificationManager.IMPORTANCE_HIGH)
-            )
+            AlertTone.channel(context)
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_MONITOR, tr("Monitoring status"), NotificationManager.IMPORTANCE_LOW)
             )

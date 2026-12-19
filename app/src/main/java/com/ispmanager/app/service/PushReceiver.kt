@@ -15,7 +15,6 @@ import java.util.UUID
 
 class PushReceiver:FirebaseMessagingService(){
     companion object {
-        private const val channel="aram_push"
         fun prefs(ctx:Context)=ctx.getSharedPreferences("aram_fcm",Context.MODE_PRIVATE)
         fun allowed(ctx:Context)=prefs(ctx).getBoolean("enabled",true) &&
             NotificationManagerCompat.from(ctx).areNotificationsEnabled()
@@ -54,13 +53,13 @@ class PushReceiver:FirebaseMessagingService(){
             else->"إعلان"
         }
         val nm=getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(channel,"aram-tek",NotificationManager.IMPORTANCE_HIGH))
+        MonitorService.createChannels(this)
         val intent=Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         if(kind=="support")intent.action="com.ispmanager.app.SUPPORT"
         val target=if(kind=="update") Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://aramtek.tech/")) else intent
         val id=event.hashCode()
         val pending=PendingIntent.getActivity(this,id,target,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notice=Notification.Builder(this,channel).setSmallIcon(R.drawable.ic_notify)
+        val notice=Notification.Builder(this,AlertTone.id(this)).setSmallIcon(R.drawable.ic_notify)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setContentTitle("aram-tek · "+title)
             .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(pending).setAutoCancel(true).setOnlyAlertOnce(true).build()

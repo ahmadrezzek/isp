@@ -151,6 +151,7 @@ fun DashboardScreen(
                     .padding(horizontal = 20.dp, vertical = 20.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    InlineSupport()
                     RouterSelector(vm)
                     // Top row: lang + settings
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -408,7 +409,7 @@ internal fun RouterSelector(vm:AppViewModel, enabled:Boolean=true) {
     if(list.size<2) return
     val selected=list.firstOrNull { it.id==current }
     OutlinedButton(onClick={dialog.value=true},enabled=enabled,modifier=Modifier.fillMaxWidth()){
-        Text((selected?.name ?: tr("Select a linked router"))+" · "+(selected?.tunnelHost ?: selected?.host.orEmpty()))
+        Text(phrase("تبديل الراوتر · ","Switch router · ")+(selected?.name ?: tr("Select a linked router"))+" · "+(selected?.tunnelHost ?: selected?.host.orEmpty()))
     }
     if(dialog.value) ChoiceDialog(title=tr("My routers"),options=list,
         optionLabel={it.name+" · "+(it.tunnelHost ?: it.host)},

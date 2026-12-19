@@ -268,8 +268,12 @@ private fun AuthScreen(session: Session, onSignedIn: () -> Unit, onPending: (Str
                     }
                     onPending(activationText(email.trim(), fullName.trim(), networkName.trim(), phone.trim()))
                 } else {
+                    val loginEmail=email.trim()
+                    val loginPassword=password
                     val token = withContext(Dispatchers.IO) {
-                        ServerApi.login(email.trim(), password, session.clientId, Build.MODEL ?: "phone")
+                        ServerApi.login(loginEmail, loginPassword, session.clientId, Build.MODEL ?: "phone").also {
+                            session.vaultKey=runCatching { com.ispmanager.app.data.RouterVault.derive(loginEmail,loginPassword) }.getOrNull()
+                        }
                     }
                     session.token = token
                     session.licenceTokens = null
@@ -278,6 +282,8 @@ private fun AuthScreen(session: Session, onSignedIn: () -> Unit, onPending: (Str
             } catch (e: ServerException) {
                 if (!signup && e.code == 403 && e.message?.contains("pending", ignoreCase = true) == true) {
                     onPending(activationText(email.trim()))
+                } else if(e.code==403 && e.message?.startsWith("device limit reached")==true) {
+                    error=tr("Device limit reached. Sign out on another phone or contact support.")
                 } else {
                     error = tr(e.message ?: "Could not reach the server")
                 }

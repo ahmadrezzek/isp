@@ -83,11 +83,11 @@ private fun guessRouterAddress(context: Context): String {
  * memory only while this screen is open; it is never saved.
  */
 @Composable
-fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit, onWinBox: () -> Unit = onManual) {
+fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit, onWinBox: () -> Unit = onManual, removal:RouterConn?=null) {
     val context = LocalContext.current
     val session = remember { Session(context) }
     val scope = rememberCoroutineScope()
-    var host by remember { mutableStateOf(guessRouterAddress(context)) }
+    var host by remember { mutableStateOf(removal?.host ?: guessRouterAddress(context)) }
     var method by remember { mutableStateOf(SetupMethod.Auto) }
     var pendingKey by remember { mutableStateOf("") }
     var trustedKey by remember { mutableStateOf("") }
@@ -105,7 +105,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
     val states = remember { mutableStateMapOf<SetupStep, StepState>() }
     val notes = remember { mutableStateMapOf<SetupStep, String>() }
 
-    var mode by remember { mutableStateOf(0) }
+    val mode=if(removal==null)0 else 2
     var policy by remember { mutableStateOf(SetupPolicy()) }
     var share by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -114,21 +114,22 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
             runCatching { ServerApi.setupPolicy(token) }.getOrDefault(SetupPolicy())
         }
     }
-    val modes=listOf("New installation","Update and repair","Remove ARAM-TEK completely")
+    val setupLabel=phrase("إعداد أو إصلاح الراوتر","Set up or repair router")
     var plan by remember { mutableStateOf<RemovalPlan?>(null) }
     var confirmation by remember { mutableStateOf("") }
     var unlink by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
+    var restPrompt by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
     var rootPrompt by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
     var confirmSetup by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var delegation by remember { mutableStateOf("") }
     val grantNames=mapOf("router" to "Authorize router removal", "account" to "Authorize account deletion", "revoke" to "Revoke authorization")
     fun start(applyRemoval:Boolean=false, grant:String="") {
-        val saved=vm.connections.value.filter { it.host==host.trim() && it.useHttps && !it.certFingerprint.isNullOrBlank() }
+        val saved=removal ?: vm.connections.value.filter { it.host==host.trim() && it.useHttps && !it.certFingerprint.isNullOrBlank() }
             .singleOrNull()
-        val port=if(httpsPort.isBlank() && mode!=0 && method==SetupMethod.Auto) saved?.port?.takeIf { it in 1..65535 } else httpsPort.toIntOrNull()
+        val port=if(httpsPort.isBlank() && method==SetupMethod.Auto) saved?.port?.takeIf { it in 1..65535 } else httpsPort.toIntOrNull()
         if(httpsPort.isNotBlank() && (port==null || port !in 1..65535)) {
             error=tr("Enter a port from 1 to 65535."); return
         }
@@ -142,13 +143,20 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
         scope.launch {
             try {
                 if (mode==2) {
-                    val api=RouterSetup.connect(SetupInput(host,adminUser,adminPass,routerName,serial,allowHttp,httpsPort=port,savedPin=saved?.certFingerprint,savedPort=saved?.port))
+                    val target=requireNotNull(removal)
+                    val pin=requireNotNull(target.certFingerprint)
+                    require(target.useHttps && host==target.host && pin.isNotBlank())
+                    val api=com.ispmanager.app.data.RouterApi(target.copy(username=adminUser.trim(),password=adminPass))
+                    api.systemSummary()
+                    check(pin.equals(api.seenFingerprint,true))
                     if(!applyRemoval) {
-                        plan=RouterLifecycle.scan(api,session)
+                        val preview=RouterLifecycle.scan(api,session)
+                        check(session.knownBoard(pin)?.equals(preview.serial,true)!=false)
+                        plan=preview
                         confirmation=""; unlink=false
                     } else {
                         val p=requireNotNull(plan)
-                        check(confirmation.trim().equals(p.serial,true))
+                        check(confirmation=="YES")
                         plan=null
                         if(grant.isNotEmpty()) {
                             RemoteRemoval.delegate(api,session,p,grant)
@@ -156,25 +164,41 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                             adminPass=""; finished=true
                             return@launch
                         }
+                        val auth=session.token
+                        val cloud=if(!unlink && auth!=null && p.serverId!=null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                            ServerApi.syncRows(auth).singleOrNull{it.getInt("id")==p.serverId && it.getString("public_key")==p.key}
+                        } else null
                         RouterLifecycle.apply(api,session,p,unlink) { progress=it }
-                        vm.connections.value.filter { it.host==p.host && it.username=="ispapp" &&
+                        val cleared=unlink || (auth!=null && cloud!=null && runCatching {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                                ServerApi.syncSave(auth,org.json.JSONObject().put("id",p.serverId)
+                                    .put("binding",cloud.getString("binding")).put("revision",cloud.getString("revision")).put("forget",true))
+                            }
+                        }.isSuccess)
+                        session.markSync(target,false)
+                        vm.connections.value.filter { it.id==target.id && it.host==p.host && it.username=="ispapp" &&
                             api.seenFingerprint!=null && it.certFingerprint==api.seenFingerprint }.forEach { vm.deleteConnection(it.id) }
                         result=tr("Removal steps completed")+" · "+p.serial+"\n"+
-                            (if(unlink) tr("Server record removed") else tr("Server unchanged"))+
+                            (if(unlink) tr("Server record removed") else if(cleared) phrase("أزيلت المزامنة وبقيت النسخ الاحتياطية","Sync cleared. Backups retained.") else phrase("لم يتم التحقق من حذف المزامنة","Sync deletion not verified"))+
                             (if(p.review.isEmpty()) "" else "\n"+tr("Review manually")+" · "+p.review.joinToString())
                         finished=true
                         adminPass=""
                     }
                     return@launch
                 }
+                val linkingToken=requireNotNull(session.token)
                 val activePolicy=policy
-                val operation=mode
+                val operation=if(saved!=null)1 else 0
                 val diagnosticToken=session.token?.takeIf { share && activePolicy.revision>0 }
                 val attempt=java.util.UUID.randomUUID().toString().replace("-","")
                 var sequence=0
                 var previous:kotlinx.coroutines.Job?=null
                 val conn: RouterConn = RouterSetup.run(
-                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp,activePolicy,port,saved?.certFingerprint,saved?.port,method,trustedKey), session, repair=operation==1, approveRoot={
+                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp,activePolicy,port,saved?.certFingerprint,saved?.port,method,trustedKey), session, repair=true, approveRest={
+                        val answer=kotlinx.coroutines.CompletableDeferred<Boolean>()
+                        restPrompt=answer
+                        try { answer.await() } finally { restPrompt=null }
+                    }, approveRoot={
                         val answer=kotlinx.coroutines.CompletableDeferred<Boolean>()
                         rootPrompt=answer
                         try { answer.await() } finally { rootPrompt=null }
@@ -196,11 +220,28 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                 // Running the wizard again for the same router replaces its saved connection instead of adding a second one.
                 val same = vm.connections.value.firstOrNull { if (conn.tunnelHost != null) it.tunnelHost == conn.tunnelHost else it.tunnelHost == null && it.host == conn.host }
                 val toSave = conn.copy(id = same?.id ?: conn.id)
+                check(session.token==linkingToken)
+                session.markSync(toSave,true)
                 vm.saveConnection(toSave)
                 if (vm.activeId.value != toSave.id) vm.setActive(toSave.id)
                 vm.retryRoute.value++
                 vm.logAct(tr("Router set up from the app"), "router.setup", true)
                 adminPass = ""
+                val uploaded=runCatching {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                        val vault=com.ispmanager.app.data.RouterVault
+                        val key=requireNotNull(session.vaultKey)
+                        val row=ServerApi.syncRows(linkingToken).single{vault.matches(it,toSave)}
+                        check(session.token==linkingToken)
+                        ServerApi.syncSave(linkingToken,vault.seal(key,row,toSave))
+                    }
+                }.isSuccess
+                if(uploaded && session.token==linkingToken)session.markSync(toSave,false)
+                result=when {
+                    uploaded -> phrase("تمت المزامنة مع حسابك","Synced to your account")
+                    session.vaultKey==null -> phrase("تم الربط. سجّل الخروج وادخل مجدداً لتفعيل المزامنة.","Linked. Sign out and back in to enable sync.")
+                    else -> phrase("تم الربط. المزامنة معلّقة وستُعاد تلقائياً عند فتح التطبيق.","Linked. Sync pending. The app will retry on opening.")
+                }
                 finished = true
             } catch(e:VerifySsh) {
                 pendingKey=e.fingerprint
@@ -224,15 +265,9 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Set up your router", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Ui.Text)
+        Text(if(removal==null)setupLabel else tr("Remove ARAM-TEK completely")+" · "+removal.name, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, color = Ui.Text)
+        InlineSupport()
         if (!finished) {
-            modes.forEachIndexed { i,label ->
-                OutlinedButton(onClick={ mode=i; method=SetupMethod.Auto; httpsPort=""; plan=null; confirmation=""; unlink=false; error=null
-                    states.clear(); notes.clear(); progress=""; needsHttp=false; allowHttp=false; pendingKey=""; trustedKey=""; needsSerial=false },
-                    enabled=!running,modifier=Modifier.fillMaxWidth()) {
-                    Text((if(mode==i) "✓ " else "")+tr(label),color=if(i==2) Ui.Bad else Ui.Primary)
-                }
-            }
             if(mode==2) Text("Use local admin access",color=Ui.Warn)
             else Text(
                 "Connect the phone to the router's Wi-Fi or cable, then type the router's admin login once. The app creates its own limited user, turns on the secure access and links the router to your account. The admin password is used only for this setup and is never saved.",
@@ -242,7 +277,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
             SectionCard {
                 OutlinedTextField(
                     host, { host = normalizeDigits(it).trim(); allowHttp=false; pendingKey=""; trustedKey=""; needsHttp=false }, label = { Text("Router address") },
-                    singleLine = true, enabled = !running, textStyle = numberStyle(),
+                    singleLine = true, enabled = !running && removal==null, textStyle = numberStyle(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth()
                 )
                 if(mode!=2) {
@@ -312,9 +347,9 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                         TextButton(onClick={unlink=!unlink},enabled=!running) {
                             Text((if(unlink) "☑ " else "☐ ")+tr("Delete server record and backups")+" #"+p.serverId,color=Ui.Bad)
                         }
-                    } else Text("Server unchanged")
-                    OutlinedTextField(confirmation,{confirmation=it},enabled=!running,singleLine=true,label={Text("Type hardware serial")})
-                    Button(onClick={confirmDelete=true},enabled=!running && host==p.host && confirmation.trim().equals(p.serial,true) &&
+                    } else Text(phrase("سيبقى سجل الراوتر ونسخه الاحتياطية","Router record and backups retained"))
+                    OutlinedTextField(confirmation,{confirmation=it},enabled=!running,singleLine=true,label={Text(phrase("اكتب YES للتأكيد","Type YES to confirm"))})
+                    Button(onClick={confirmDelete=true},enabled=!running && host==p.host && confirmation=="YES" &&
                         (p.actions.isNotEmpty() || unlink)) { Text("Remove ARAM-TEK completely") }
                 }
                 if(p.serverId!=null && p.key.isNotEmpty()) {
@@ -324,7 +359,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                         Text(approved.groupingBy { it.path }.eachCount().entries.joinToString("\n") { it.key+" × "+it.value },fontSize=13.sp)
                         grantNames.forEach { (key,label) ->
                             OutlinedButton(onClick={delegation=key},enabled=!running && host==p.host &&
-                                confirmation.trim().equals(p.serial,true),modifier=Modifier.fillMaxWidth()) {
+                                confirmation=="YES",modifier=Modifier.fillMaxWidth()) {
                                 Text(label,color=if(key=="account") Ui.Bad else Ui.Primary)
                             }
                         }
@@ -337,10 +372,11 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                         }), confirm=tr("Confirm"),danger=true,onConfirm={val g=delegation;delegation="";start(true,g)},onDismiss={delegation=""})
                 }
                 if(confirmDelete) ConfirmDialog(title=tr("Remove ARAM-TEK completely"),text=p.serial+" · "+
-                    (if(unlink) tr("Delete server record and backups") else tr("Server unchanged")),
+                    (if(unlink) tr("Delete server record and backups") else phrase("ستحذف نسخة الاتصال المتزامنة إن وجدت، وسيبقى السجل والنسخ الاحتياطية","Remove the synced connection if available. Keep record and backups.")),
                     confirm=tr("Remove"),danger=true,onConfirm={confirmDelete=false;start(true)},onDismiss={confirmDelete=false})
             }
             if(mode!=2){
+                Text(phrase("بعد نجاح الربط أو الإصلاح، يُحفظ اتصال ispapp مشفّراً في حسابك لاستعادته على أجهزتك. لا تُرفع كلمة مرور المدير.","After setup or repair, your encrypted ispapp connection syncs automatically across your devices. The admin password is excluded."))
                 Text(if(policy.revision==0) tr("Using local setup defaults") else
                     tr("Setup #%s · connect timeout %s s · final attempts %s",policy.revision,policy.timeout,policy.retries))
                 if(policy.revision>0) Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
@@ -349,6 +385,12 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                 }
             }
             if(progress.isNotBlank()) Text(progress)
+            restPrompt?.let { answer ->
+                androidx.compose.material3.AlertDialog(onDismissRequest={answer.complete(false)},title={Text("REST HTTPS")},
+                    text={ Text(phrase("الوصول الآمن معطل. هل تسمح بتفعيل rest-secure؟ تأكد أن جدار الحماية يحصر الوصول بشبكة الإدارة أو VPN.","Enable rest-secure? Confirm your firewall limits access to the management network or VPN.")) },
+                    confirmButton={TextButton(onClick={answer.complete(true)}){Text(phrase("تفعيل","Enable"))}},
+                    dismissButton={TextButton(onClick={answer.complete(false)}){Text("Cancel")}})
+            }
             rootPrompt?.let { answer ->
                 androidx.compose.material3.AlertDialog(onDismissRequest={answer.complete(false)},title={ Text("Trust ISRG Root X1 on this router?") },
                     text={ Text(tr("The router could not verify aramtek.tech. Install this public root for all router services that use its trust store? Existing certificates will be kept.")+"\nSHA-256\n"+com.ispmanager.app.data.RootTrust.digest) },
@@ -359,7 +401,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                 text=tr("Setup may create or repair the app user, HTTPS certificate, WireGuard tunnel, monitoring and backup schedules. Existing ARAM-TEK tunnel settings may be replaced. Continue?"),
                 confirm=tr("Confirm"),onConfirm={confirmSetup=false;start()},onDismiss={confirmSetup=false})
             Button(onClick = { if(mode==2) start() else confirmSetup=true }, enabled = !running, modifier = Modifier.fillMaxWidth()) {
-                Text(if(mode==2) "Scan without changes" else if (states.isEmpty()) modes[mode] else "Try again")
+                Text(if(mode==2) "Scan without changes" else if (states.isEmpty()) setupLabel else "Try again")
             }
         }
 
@@ -373,13 +415,14 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
         error?.let { Text(it, color = Ui.Bad, fontSize = 13.sp) }
 
         if (finished) {
-            if(mode==2) Text(result) else Text("The router is ready. The app talks to it with its own limited user.", color = Ui.Good, fontSize = 14.sp)
+            if(result.isNotBlank()) Text(result)
+            if(mode!=2) Text("The router is ready. The app talks to it with its own limited user.", color = Ui.Good, fontSize = 14.sp)
             Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
         } else {
             if(mode==0) TextButton(onClick=onWinBox,enabled=!running,modifier=Modifier.fillMaxWidth()){
                 Text(tr("New installation via WinBox script"))
             }
-            TextButton(onClick = onManual, enabled = !running, modifier = Modifier.fillMaxWidth()) {
+            if(mode!=2) TextButton(onClick = onManual, enabled = !running, modifier = Modifier.fillMaxWidth()) {
                 Text("I prefer to enter the connection by hand")
             }
             if (states.isEmpty()) {
