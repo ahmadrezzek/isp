@@ -218,12 +218,10 @@ object RouterSetup {
                 .singleOrNull { text(it,"serial").equals(serial,true) }
             if(row?.optString("licence_state") in listOf("expired","disabled"))
                 throw SetupFailure(tr("Renew the licence for this router"))
-            if (!repair && row!=null) throw SetupFailure(tr("Existing installation found. Choose repair."))
             io { ServerApi.requireSignedEnrollment(token,session.publicKeyPem) }
             val restPort=RouterLifecycle.checkNetwork(adminApi,row?.let { text(it,"public_key") }.orEmpty(),
                 row?.let { text(it,"tunnel_ip") }.orEmpty())
-            val repairing=repair && row!=null
-            RouterLifecycle.prepare(adminApi,session,serial,repairing)
+            val repairing=RouterLifecycle.prepare(adminApi,session,serial,registered=row!=null,allowRepair=repair)
             val routerId = row?.optInt("id") ?: io { ServerApi.addRouter(token, serial, name) }
             val routerFingerprint = within(tr("Could not make the router's certificate")) { adminApi.ensureCertificate(CERT) }
             val pin=routerFingerprint?.takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
