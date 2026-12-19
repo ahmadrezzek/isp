@@ -32,6 +32,7 @@
   }
 
   function showLogin(note) {
+    clearFailures();
     $('#app').classList.add('hidden');
     $('#login').classList.remove('hidden');
     $('#loginMsg').textContent = note || '';
@@ -309,6 +310,7 @@
         dns:'من الراوتر تحقق من حل اسم aramtek.tech ومن إعدادات IP > DNS واتصال الراوتر بالإنترنت.',
         network:'راجع IP > Addresses ومسارات main المتداخلة مع 10.99.0.0/16. لا تحذف مسارًا قبل تحديد مالكه.',
         wgkey:'قارن الرقم التسلسلي والمفتاح العام وعنوان wg-isp مع السجل الصحيح قبل الإصلاح.',
+        secure:'تحقق من rest-secure في إعدادات خادم الويب على الراوتر.',
         wgport:'راجع المنفذ 13231 في قائمة أنفاق WireGuard. لا توقف أنفاق العميل.',
         certificate:'راجع ساعة الراوتر وصلاحية الشهادة وبصمتها وخدمة www-ssl.',
         tlsconflict:'تحقق من الرقم التسلسلي ومفتاح النفق. قد تكون الشهادة منسوخة أو تغيّرت بعد إعادة التثبيت.',
@@ -322,7 +324,7 @@
         input:'أكمل البيانات المطلوبة على الهاتف ثم أعد المحاولة.',
         other:'اطلب من العميل وصف المرحلة ورسالة الخطأ بعد حجب المعلومات الحساسة.'
       };
-      const names={network:'تداخل شبكة النفق',wgkey:'هوية النفق',wgport:'منفذ مشغول',tlsconflict:'تعارض هوية الشهادة',rest:'منفذ HTTPS',signature:'توقيع السكربت',existing:'تثبيت موجود',licence:'الترخيص',Connect:'الاتصال والفحص الأولي',User:'مستخدم التطبيق',Link:'الربط',Access:'الوصول الآمن',Check:'التحقق النهائي',
+      const names={secure:'REST الآمن',network:'تداخل شبكة النفق',wgkey:'هوية النفق',wgport:'منفذ مشغول',tlsconflict:'تعارض هوية الشهادة',rest:'منفذ HTTPS',signature:'توقيع السكربت',existing:'تثبيت موجود',licence:'الترخيص',Connect:'الاتصال والفحص الأولي',User:'مستخدم التطبيق',Link:'الربط',Access:'الوصول الآمن',Check:'التحقق النهائي',
         Running:'بدأت',Done:'اكتملت',Failed:'توقفت',Warning:'تحذير',none:'',dns:'حل اسم الخادم',reach:'الاتصال',permission:'بيانات الدخول أو الصلاحيات',certificate:'الشهادة',version:'إصدار النظام',input:'بانتظار إدخال',other:'سبب غير محدد'};
       const runs=new Map();
       for(const e of d.events){
@@ -364,11 +366,12 @@
       if (x.dataset.tab === (tab === 'account' ? 'accounts' : tab)) x.setAttribute('aria-current', 'page');
       else x.removeAttribute('aria-current');
     });
-    for (const name of ['accounts', 'account', 'audit', 'routers', 'releases', 'prices','support','analytics','setup']) $(`#tab-${name}`).classList.toggle('hidden', tab !== name);
+    for (const name of ['accounts', 'account', 'audit', 'routers', 'releases', 'prices','support','analytics','setup','failures']) $(`#tab-${name}`).classList.toggle('hidden', tab !== name);
     $('#backupPanel').classList.add('hidden');
     if (tab === 'setup') {loadSetup(true);if(!editorDirty)loadVersions();}
     if (tab === 'analytics') loadAnalytics();
     if (tab === 'releases') loadReleases();
+    if(tab==='failures')loadFailures();
     if (tab === 'audit') loadAudit();
     if (tab === 'routers') loadRouters();
     if(tab==='support') refreshSupport(true).catch(e=>say(e.message,true)); if(tab==='prices') loadPrices();
@@ -376,6 +379,33 @@
   }
   document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
 
+  let failures=null,requestId=0;
+  const reasonNames={wrong:'كلمة المرور غير صحيحة',unknown:'البريد غير مسجل',invalid:'صيغة البريد غير صحيحة',
+    disabled:'الحساب معطّل',pending:'بانتظار التفعيل',expired:'انتهى الترخيص',devices:'بلغ الحساب حد الأجهزة',limited:'محاولات كثيرة'};
+  function clearFailures(){
+    requestId++;failures=null;
+    $('#failure-search').value='';$('#failure-rows').replaceChildren();$('#failure-count').textContent='';
+  }
+  function renderFailures(){
+    if(!failures)return;
+    const q=$('#failure-search').value.trim().toLowerCase();
+    const rows=failures.rows.filter(x=>!q||x.email?.toLowerCase().includes(q)||(x.account&&('#'+x.account).includes(q)));
+    $('#failure-count').textContent='خلال 24 ساعة: '+failures.today+' · النتائج المعروضة: '+rows.length;
+    $('#failure-rows').replaceChildren(...rows.map(x=>el('tr',{},
+      el('td',{text:dateText(x.stamp)}),el('td',{},el('bdi',{dir:'ltr',text:x.email||'—'})),
+      el('td',{text:x.account?'#'+x.account:'—'}),el('td',{text:reasonNames[x.reason]||'غير معروف'}))));
+  }
+  async function loadFailures(){
+    const id=++requestId;
+    try{
+      const result=await api('GET','/login-failures');
+      if(id!==requestId)return;
+      failures=result;renderFailures();
+    }catch(e){if(id===requestId)$('#failure-count').textContent=e.message;}
+  }
+  $('#failure-search').oninput=renderFailures;
+  $('#failure-reload').onclick=loadFailures;
+  setInterval(()=>{if(!document.hidden&&$('#tab-failures').getClientRects().length)loadFailures();},15000);
   // ---- accounts -------------------------------------------------------------------
   let selected=0;
   async function showChat(id){
@@ -448,11 +478,20 @@
     }
   }
 
+  function versionBadge(dev) {
+    if(!dev.build)return el('span',{class:'muted',text:'إصدار غير معروف'});
+    const status=!dev.live_code?'':dev.live_code===dev.build?' · الإصدار المنشور':dev.live_code>dev.build?' · يتوفر تحديث':' · أحدث من المنشور';
+    return el('span',{class:dev.live_code===dev.build?'ok':'muted'},
+      el('bdi',{dir:'ltr',text:(dev.version_name?'v'+dev.version_name+' ':'')+'#'+dev.build}),status);
+  }
   function accountCard(a) {
     const head = el('div', { class: 'row', style: 'justify-content:space-between' },
       el('div', {},
         el('h2', { text: `${a.network_name} — ${a.full_name}` }),
         el('div', { class: 'muted', text: `${a.email} · ${a.phone} · #${a.id}` }),
+        el('div',{text:'أجهزة الدخول · '+(a.app_versions?.length??0)+' من '+a.effective_limit}),
+        el('div',{class:'muted',text:a.app_versions?.length?'آخر إصدار أبلغ عنه كل جهاز':'لا يوجد جهاز مسجّل الدخول'}),
+        ...(a.app_versions??[]).map(dev=>el('div',{},el('bdi',{text:dev.name}),' · ',versionBadge(dev))),
       ),
       el('div', { class: 'row' },
         fileButton(a),
@@ -461,6 +500,15 @@
     );
 
     const card = el('div', { class: 'card' }, head);
+    const deleteBtn=el('button',{type:'button',class:'ghost bad',text:'حذف الحساب'});
+    const deletion=dangerZone(a);
+    deletion.hidden=true;
+    deleteBtn.onclick=()=>{
+      deletion.hidden=!deletion.hidden;
+      if(!deletion.hidden)deletion.querySelector('input').focus();
+    };
+    head.lastElementChild.append(deleteBtn);
+    card.append(deletion);
     if (a.disabled) card.append(el('p', { class: 'bad', text: 'الحساب معطّل' }));
     if (!a.activated_at) {
       const act = el('button', { text: 'تفعيل الحساب' });
@@ -536,8 +584,8 @@
     offers.forEach((p,i)=>pick.append(el('option',{value:i,text:(p.routers||1)+' راوتر · '+p.months+' شهر · $'+p.usd})));
     pick.onchange=()=>{const p=offers[pick.value];if(p){days.value=p.months*30;count.value=p.routers||1}};
     count.oninput=days.oninput=()=>pick.value='';
-    const demo=el('button',{type:'button',class:'ghost',text:'تجربة 3 أيام'});
-    demo.onclick=async()=>{try{demo.disabled=true;await api('POST',`/accounts/${accountId}/licences`,{demo:true});say('تبدأ التجربة عند الربط');loadAccounts()}catch(e){say(e.message,true);demo.disabled=false}};
+    const demo=el('button',{type:'button',class:'ghost',text:'تجربة مجانية · 30 يومًا لراوتر واحد'});
+    demo.onclick=async()=>{try{demo.disabled=true;await api('POST',`/accounts/${accountId}/licences`,{demo:true});say('مُنحت تجربة لراوتر واحد لمدة 30 يومًا من أول ربط ناجح');loadAccounts()}catch(e){say(e.message,true);demo.disabled=false}};
     const btn = el('button', { type: 'button', text: 'منح التراخيص' });
     btn.addEventListener('click', async () => {
       try {
@@ -656,8 +704,23 @@
     for (const l of d.licences) lic.append(licenceRow({ ...l }));
     const people = el('div', { class: 'card' }, el('h2', { text: 'الأجهزة والهواتف' }));
     people.append(el('h3', { class: 'muted', text: 'أجهزة تسجيل الدخول' }));
+    const cap=el('input',{type:'number',min:'1',step:'1',value:String(a.device_limit??d.default_limit),style:'width:95px','aria-label':'عدد الأجهزة المسموح بها'});
+    const save=el('button',{type:'button',text:'حفظ الحد'});
+    const reset=el('button',{type:'button',class:'ghost',text:'الافتراضي ('+d.default_limit+')'});
+    async function changeDevice(path,body){
+      try{await api('POST','/accounts/'+a.id+'/'+path,body);await openAccount(a.id);say('تم تحديث أجهزة الحساب')}
+      catch(e){say(e.message,true)}
+    }
+    save.onclick=()=>{if(cap.reportValidity()&&cap.value)changeDevice('device-limit',{limit:Number(cap.value)})};
+    reset.onclick=()=>changeDevice('device-limit',{limit:null});
+    people.append(el('div',{class:'row'},'الأجهزة المسموحة',cap,save,reset),
+      el('p',{class:'muted',text:'المستخدم '+d.devices.length+' من '+(a.device_limit??d.default_limit)+' · إنهاء الجلسة يحرّر مكانًا ولا يلغي مفتاح VPN.'}));
     if (!d.devices.length) people.append(el('p', { class: 'muted', text: 'لا يوجد جهاز مسجّل الدخول.' }));
-    for (const dev of d.devices) people.append(el('div', {}, el('strong', { text: dev.name }), ' ', el('span', { class: 'muted', text: `آخر ظهور ${dateText(dev.last_seen)}` })));
+    for (const dev of d.devices) {
+      const end=el('button',{class:'ghost',type:'button',text:'إنهاء الجلسة'});
+      end.onclick=()=>{if(confirm('إنهاء جلسة '+dev.name+' رقم '+dev.id+'؟'))changeDevice('end-session',{device:dev.id})};
+      people.append(el('div', {class:'row'},end,'#'+dev.id, el('strong', { text: dev.name }), ' · ',versionBadge(dev),' · ', el('span', { class: 'muted', text: `آخر ظهور ${dateText(dev.last_seen)}` })));
+    }
     people.append(el('h3', { class: 'muted', text: 'هواتف الـ VPN' }));
     if (!d.phones.length) people.append(el('p', { class: 'muted', text: 'لم يفعّل العميل الـ VPN.' }));
     for (const p of d.phones) people.append(el('div', {}, el('code', { text: p.tunnel_ip }), ' ', el('span', { class: p.on_hub ? 'ok' : 'muted', text: p.on_hub ? 'على الشبكة المركزية' : 'مسحوب من الشبكة' })));
@@ -722,19 +785,32 @@
     } catch (err) { say(err.message, true); }
   }
 
-  // Delete for good. Two steps on purpose: type the email, then press the button twice.
   function dangerZone(a) {
-    const email = el('input', { type: 'email', dir: 'ltr', placeholder: 'اكتب بريد الحساب للتأكيد', autocomplete: 'off', 'aria-label': 'بريد الحساب للتأكيد' });
-    const btn = armedButton('حذف الحساب من الخادم فقط', 'اضغط للتأكيد: لا رجعة', async () => {
-      if (!email.value.trim()) throw new Error('اكتب بريد الحساب أولاً لتأكيد الحذف');
-      const r = await api('DELETE', `/accounts/${a.id}`, { confirm_email: email.value.trim() });
-      say(`حُذف الحساب #${r.deleted} وكل ما يتعلق به`);
-      renderDeleted(a, r);
-    });
-    return el('div', { class: 'card danger' },
-      el('h2', { class: 'bad', text: 'حذف الحساب نهائياً' }),
-      el('p', { class: 'muted', text: 'يُحذف الحساب مع راوتره ونسخه الاحتياطية وتراخيصه وأجهزته وهواتف الـ VPN وسجل إجراءاته، ولا يمكن التراجع. هذا الخيار لا ينظف MikroTik. للإزالة مع التنظيف افتح تبويب الراوترات بعد تفويض العميل.' }),
-      el('div', { class: 'row' }, email, btn));
+    const email=el('input',{type:'email',dir:'ltr',placeholder:'اكتب بريد الحساب للتأكيد',autocomplete:'off','aria-label':'بريد الحساب للتأكيد'});
+    const msg=el('p',{role:'alert',class:'bad'});
+    const btn=el('button',{type:'button',class:'ghost bad',text:'حذف الحساب من الخادم فقط'});
+    btn.onclick=async()=>{
+      const value=email.value.trim();
+      if(!value||value.toLowerCase()!==a.email.trim().toLowerCase()){
+        msg.textContent='اكتب البريد المطابق تماماً للبريد المعروض.';email.focus();return;
+      }
+      if(!confirm('تأكيد حذف الحساب #'+a.id+' من الخادم نهائياً؟\n'+a.email+'\nيشمل جميع الراوترات والتراخيص والنسخ المرتبطة به. لا تتغير إعدادات MikroTik المحلية.'))return;
+      btn.disabled=true;email.disabled=true;msg.textContent='جارٍ إلغاء الوصول وحذف البيانات…';
+      try{
+        const r=await api('POST','/accounts/'+a.id+'/delete',{confirm_email:value});
+        clearFailures();
+        if(fileState.id===a.id){fileState.id=null;fileState.account=null;}
+        if(!$('#tab-account').classList.contains('hidden'))renderDeleted(a,r);
+        else await loadAccounts();
+        say('حُذف حساب الخادم #'+r.deleted+' وعدد الراوترات المرتبطة به '+r.routers);
+      }catch(e){
+        msg.textContent=e.message==='internal error'?'تعذّر الحذف. تحقّق من سجل isp-server.':e.message;
+        btn.disabled=false;email.disabled=false;
+      }
+    };
+    return el('div',{class:'card danger'},el('h2',{class:'bad',text:'حذف الحساب نهائياً'}),
+      el('p',{text:'سيُحذف حساب الخادم وجميع الراوترات والتراخيص والأجهزة والنسخ المرتبطة به. لن تُحذف إعدادات MikroTik من الراوتر نفسه.'}),
+      el('bdi',{dir:'ltr',text:a.email}),el('div',{class:'row'},email,btn),msg);
   }
 
   function renderDeleted(a, r) {
@@ -959,7 +1035,7 @@
     } catch (err) { say(err.message, true); }
   }
 
-  $('#releaseForm').addEventListener('submit', (e) => {
+  $('#releaseForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.target;
     const f = new FormData(form);
@@ -987,6 +1063,13 @@
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/owner/api/releases?${query}`);
     xhr.withCredentials = true;
+    try {
+      const digest=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
+      xhr.setRequestHeader('X-Apk-Sha256',Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join(''));
+    } catch {
+      finish(); state.textContent='';
+      return say('تعذر فحص بصمة الملف. افتح لوحة المالك عبر HTTPS وأعد اختيار الملف.',true);
+    }
     xhr.setRequestHeader('Content-Type', 'application/vnd.android.package-archive');
     xhr.upload.addEventListener('progress', (ev) => {
       if (!ev.lengthComputable) return;

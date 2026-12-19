@@ -51,7 +51,7 @@ export function langSwitch(lang, path) {
 
 function nav(lang) {
   const link = (href, key) => `<a href="${href}">${esc(t(lang, key))}</a>`;
-  return `<nav class="nav" aria-label="${esc(t(lang, 'nav.label'))}">${link('/guide','nav.guide')}${link('/pricing', 'nav.pricing')}${link('/about', 'nav.about')}${link('/contact', 'nav.contact')}</nav>`;
+  return `<nav class="nav" aria-label="${esc(t(lang, 'nav.label'))}">${link('/features','nav.features')}${link('/guide','nav.guide')}${link('/pricing', 'nav.pricing')}${link('/about', 'nav.about')}${link('/contact', 'nav.contact')}</nav>`;
 }
 
 function footer(lang) {

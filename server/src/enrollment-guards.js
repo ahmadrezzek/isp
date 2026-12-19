@@ -6,6 +6,12 @@ export function enrollmentGuards(db){
     CREATE TABLE IF NOT EXISTS router_tls_binding(
       router INTEGER PRIMARY KEY REFERENCES routers(id) ON DELETE CASCADE,
       digest TEXT NOT NULL UNIQUE, stamp INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS router_sync(
+      router INTEGER PRIMARY KEY REFERENCES routers(id) ON DELETE CASCADE,
+      binding TEXT NOT NULL, payload TEXT NOT NULL, revision TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS sync_reset AFTER UPDATE OF password_hash,email ON accounts
+      WHEN NEW.password_hash<>OLD.password_hash OR NEW.email<>OLD.email
+      BEGIN DELETE FROM router_sync WHERE router IN (SELECT id FROM routers WHERE account_id=NEW.id); END;
   `);
   return {
     check(account,id,b){

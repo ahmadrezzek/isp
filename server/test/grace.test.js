@@ -52,3 +52,22 @@ test('grace is 72h per paid licence, sessions end after last licence, renewal pr
 });
 test('a zero-day grant does not gain three free days',()=>assert.equal(deadline({status:'active',starts_at:'2026-01-01',expires_at:'2026-01-01'}),0));
 test('demo ends without paid grace',()=>assert.equal(deadline({plan:'demo3',status:'active',starts_at:'2026-01-01',expires_at:'2026-01-04'}),Date.parse('2026-01-04')));
+
+test('one router trial starts on activation, lasts 720 hours and has no paid grace',async t=>{
+ const {activate}=await import('../src/slots.js');
+ const cfg=loadConfig({TRIAL_MAX_ROUTERS:'9'});
+ assert.equal(cfg.trialMaxRouters,1);
+ assert.equal(cfg.trialDays,30);
+ const db=openDb(':memory:');
+ t.after(()=>db.close());
+ db.exec("INSERT INTO accounts(email,phone,password_hash,created_at,activated_at) VALUES('trial@example.org','123','test','2024','2024')");
+ const {id}=issue(db,1,cfg.trialDays,'demo3');
+ db.prepare("UPDATE licences SET serial='TEST' WHERE id=?").run(id);
+ const router={account_id:1,serial:'TEST'};
+ const start=new Date().toISOString();
+ activate(db,router,start);
+ activate(db,router,new Date(Date.parse(start)+100).toISOString());
+ const row=db.prepare('SELECT * FROM licences WHERE id=?').get(id);
+ assert.equal(row.starts_at,start);
+ assert.equal(deadline(row)-Date.parse(start),720*3600000);
+});

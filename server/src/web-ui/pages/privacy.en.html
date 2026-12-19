@@ -5,6 +5,7 @@
 
     <h2>1. Data we collect</h2>
     <ul class="feat">
+      <li>After successful in-app setup or repair, and for eligible existing connections without a server copy, automatic sync stores an encrypted copy of the limited ispapp connection, address and certificate pin for your other devices. The app derives the key from your login. Changing the password or email removes the server copy. Sign in again and sync from the original phone.</li>
       <li><strong>Account data:</strong> your name, email, mobile number and network name. We do not store your password as typed; we store only a salted hash of it.</li>
       <li><strong>Router and connection data:</strong> the router's name, serial number, address inside the tunnel and WireGuard public key, and status readings: whether it is online, latency, CPU and memory use, and when it was last seen.</li>
       <li><strong>Router backups:</strong> your router uploads an export of its configuration (RSC). That file holds the router's full configuration and can include secrets such as router user passwords, PPP and hotspot accounts, and Wi-Fi and VPN keys. A copy is stored whenever the configuration changes, and at least once a day when only subscribers or cards changed, and each copy carries a note naming the action that led to it when it was done from the app.</li>
@@ -12,6 +13,7 @@
       <li><strong>Your actions in the app:</strong> the app sends the server what you do in it, such as changing a subscriber's speed, recording a payment or creating cards, with the time and the name of the subscriber or package involved. You see it in the app's log, the service owner sees it on your account page, and it is used to restore your log after you reinstall the app and to write a note on each backup. It holds no passwords.</li>
       <li><strong>Sessions:</strong> we store a hash of the session or device token, not the token itself.</li>
       <li><strong>Technical data:</strong> your IP address is used briefly to limit sign-in attempts. Our hosting provider may keep standard technical logs for security and troubleshooting.</li>
+      <li>We use a hash derived from Android ID to count signed-in devices and recognise reinstallations. We do not collect the phone serial or IMEI. The session identifier is removed when the session ends.</li>
     </ul>
     <p>We count visits and app downloads locally without analytics cookies or third-party trackers. We estimate visitors using a temporary identifier derived from the connection address and browser with a random daily key. Identifiers stay in memory until midnight or restart. We retain daily totals by page, campaign source and release without storing IP addresses in analytics tables.</p>
 
@@ -46,6 +48,7 @@
     <h2>9. Contact</h2>
     <p>For any privacy question, see the <a href="/contact">contact page</a>.</p>
   <p>With your consent, setup diagnostics link your account to an attempt ID, time, mode, policy revision, stages, results and error category for support. No passwords or commands are included. Records older than 30 days are purged at startup, on new reports or when viewed.</p>
+  <p>For account protection and support, the service owner can view the submitted email if valid in form, time, rejection reason and matching account ID. Entered passwords are never logged. The history covers up to 10,000 events over seven days and is pruned at startup, on access and on new failures.</p>
   </article>
 <section class="card"><h2>Support conversations</h2><p>Your support messages and their timestamps are stored with your account until account deletion. Do not send secrets. WhatsApp opens externally without automatically forwarding your chat.</p></section>
 <section class="card"><h2>Notifications and crash reporting</h2><p>When enabled, push notifications link a device token to your signed-in session. Google Firebase Cloud Messaging processes notification content, which can include a router name or serial. Support alerts omit the conversation text. Turning notifications off requests deregistration when connected. Optional Firebase Crashlytics reports may include installation identifiers, device information and technical error details. Manage both options in Settings.</p></section>

@@ -115,6 +115,7 @@ summary{cursor:pointer;font-weight:bold;padding:10px 0}#totals span{background:v
       <button class="ghost" data-tab="analytics">إحصائيات الموقع</button>
       <button class="ghost" data-tab="releases">إصدارات التطبيق</button>
       <button class="ghost" data-tab="support">الرسائل والإعلانات</button><button class="ghost" data-tab="prices">أسعار التراخيص</button>
+      <button class="ghost" data-tab="failures">محاولات الدخول المرفوضة</button>
       <button class="ghost" data-tab="audit">سجل التدقيق</button>
     </nav>
     <div id="msg" role="status"></div>
@@ -216,6 +217,19 @@ summary{cursor:pointer;font-weight:bold;padding:10px 0}#totals span{background:v
       </div>
     </section>
 
+    <section id="tab-failures" class="hidden">
+      <div class="card">
+        <h2>محاولات الدخول المرفوضة إلى التطبيق</h2>
+        <div class="row">
+          <input type="search" id="failure-search" placeholder="بحث بالبريد أو رقم الحساب" aria-label="بحث في آخر 200 محاولة">
+          <button type="button" id="failure-reload">تحديث</button>
+        </div>
+        <p class="muted">آخر 200 محاولة خلال 7 أيام بتوقيت جهازك. لا تُعرض كلمات المرور أو النصوص التي لا تشبه البريد الإلكتروني. المحاولة المقيدة تُرفض قبل قراءة البريد.</p>
+        <p id="failure-count" role="status"></p>
+        <div class="table-wrap"><table><thead><tr><th>التوقيت</th><th>البريد المُدخل</th><th>الحساب</th><th>سبب الرفض</th></tr></thead>
+        <tbody id="failure-rows"></tbody></table></div>
+      </div>
+    </section>
     <section id="tab-audit" class="hidden">
       <div class="card table-wrap">
         <table>

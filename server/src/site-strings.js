@@ -7,6 +7,7 @@
  */
 export const STRINGS = {
   ar: {
+    'nav.features':'ميزات التطبيق','page.features.title':'ميزات التطبيق — ARAM-TEK','page.features.desc':'اكتشف أدوات إدارة راوترات MikroTik والمشتركين والهوتسبوت والتحصيل والمراقبة من هاتفك.',
     'nav.guide':'دليل التطبيق','page.guide.title':'دليل استخدام ARAM-TEK','page.guide.desc':'من تثبيت تطبيق أندرويد وربط MikroTik إلى إدارة المشتركين والتراخيص وحل الأعطال.',
     'nav.label': 'التنقل الرئيسي',
     'nav.pricing': 'الأسعار',
@@ -46,6 +47,7 @@ export const STRINGS = {
   },
 
   en: {
+    'nav.features':'App features','page.features.title':'App features — ARAM-TEK','page.features.desc':'Explore MikroTik management, subscriber billing, hotspot tools and monitoring on Android.',
     'nav.guide':'User guide','page.guide.title':'ARAM-TEK Android guide','page.guide.desc':'Connect MikroTik routers and manage subscribers, cards, backups and licences from Android.',
     'nav.label': 'Main navigation',
     'nav.pricing': 'Pricing',

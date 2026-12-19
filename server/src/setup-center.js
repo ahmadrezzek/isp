@@ -25,7 +25,7 @@ export function createSetupCenter(db) {
         !Number.isInteger(b.revision)||b.revision<1||b.revision>current().revision||![0,1].includes(b.mode)||
         !['Connect','User','Link','Access','Check'].includes(b.stage)||
         !['Running','Done','Warning','Failed'].includes(b.state)||
-        !['network','wgkey','wgport','tlsconflict','rest','signature','existing','licence','none','dns','certificate','reach','permission','version','other','input'].includes(b.reason))return 400;
+        !['network','wgkey','secure','wgport','tlsconflict','rest','signature','existing','licence','none','dns','certificate','reach','permission','version','other','input'].includes(b.reason))return 400;
       const now=Date.now();
       if(db.prepare('SELECT count(*) n FROM setup_event WHERE account=? AND stamp>?').get(id,now-60000).n>=120)return 429;
       prune();

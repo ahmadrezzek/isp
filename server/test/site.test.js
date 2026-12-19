@@ -16,7 +16,7 @@ import { STRINGS } from '../src/site-strings.js';
 import { render, durationLabel, plansBlock, refundText, trialText, langFor, esc } from '../src/site.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'web-ui');
-const PUBLIC = ['/guide','/', '/pricing', '/about', '/contact', '/privacy', '/terms', '/refund'];
+const PUBLIC = ['/features','/guide','/', '/pricing', '/about', '/contact', '/privacy', '/terms', '/refund'];
 const AUTH = ['/login', '/signup', '/dashboard'];
 const ARABIC = /[؀-ۿ]/;
 
@@ -132,7 +132,7 @@ describe('texts', () => {
 
   test('every page exists in both languages, and the fragments are balanced', () => {
     const files = readdirSync(join(root, 'pages'));
-    for (const name of ['landing', 'pricing', 'about', 'contact', 'privacy', 'terms', 'refund']) {
+    for (const name of ['landing', 'features', 'pricing', 'about', 'contact', 'privacy', 'terms', 'refund']) {
       for (const lang of ['ar', 'en']) assert.ok(files.includes(`${name}.${lang}.html`), `${name}.${lang}.html`);
       const [a, e] = ['ar', 'en'].map((lang) => readFileSync(join(root, 'pages', `${name}.${lang}.html`), 'utf8'));
       const tags = (s) => ({ section: (s.match(/<section\b/g) ?? []).length, h2: (s.match(/<h2>/g) ?? []).length, li: (s.match(/<li>/g) ?? []).length });
