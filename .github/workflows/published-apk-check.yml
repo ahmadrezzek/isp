@@ -22,7 +22,7 @@ jobs:
           - api: 35
             image: 'system-images;android-35;google_apis_playstore_ps16k;x86_64'
             page: 16384
-    timeout-minutes: 14
+    timeout-minutes: 22
     steps:
       - name: Download the public APK and check release identity
         run: |
@@ -62,14 +62,19 @@ jobs:
             echo 'Published 1.0.9 APK matches release build byte for byte'
           fi
           mkdir previous
-          awk '$3=="false" && !seen[$2]++' versions | while read -r id name expired; do
+          awk '$3=="false"' versions | while read -r id name expired; do
             gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > archive.zip
             unzip -p archive.zip '*.apk' > "$name.apk"
             echo "$name"
             "$tools/apksigner" verify --print-certs "$name.apk" | grep 'certificate SHA-256 digest'
             "$tools/aapt" dump badging "$name.apk" > prior
             grep -F "package: name='com.ispmanager.app'" prior
-            mv "$name.apk" previous/
+            grep -E '^(sdkVersion:|targetSdkVersion:|native-code:)' prior
+            code=$(sed -n "s/^package: .*versionCode='\\([0-9]*\\)'.*/\\1/p" prior)
+            [[ "$code" =~ ^[0-9]+$ ]]
+            sha256sum "$name.apk"
+            test ! -e "previous/$code.apk"
+            mv "$name.apk" "previous/$code.apk"
           done
       - name: Install the unchanged website download on Android API ${{ matrix.api }}
         run: |
@@ -99,19 +104,34 @@ jobs:
           shopt -s nullglob
           failed=0
           builds=(previous/*.apk)
-          test "${#builds[@]}" -gt 0
-          test -f previous/ARAM-TEK-1.0.8.apk
-          for apk in previous/*.apk; do
-            echo "Upgrade test $apk"
-            adb install --no-streaming --no-incremental "$apk"
-            if adb install --no-streaming --no-incremental -r mobile.apk; then
-              adb shell dumpsys package com.ispmanager.app | grep -E 'versionCode=|versionName='
+          for code in {108..116}; do test -s "previous/$code.apk"; done
+          upgrade() {
+            local src=$1 dst=$2 target=$3
+            echo "Testing $src -> $target"
+            adb install --no-streaming --no-incremental "previous/$src.apk"
+            if adb install --no-streaming --no-incremental -r "$dst"; then
+              adb shell dumpsys package com.ispmanager.app > installed
+              grep -E 'versionCode=|versionName=' installed
+              if [[ "$target" != website ]]; then grep -F "versionCode=$target " installed; fi
+              echo "PASS $src -> $target"
             else
               failed=1
             fi
-            # Reset disposable emulator between independent cases only.
             adb uninstall com.ispmanager.app
             sleep 4
+          }
+          for src in {108..116}; do
+            upgrade "$src" mobile.apk website
+          done
+          # Split historical pairs across devices. Each pair starts with a clean install.
+          pair=0
+          for src in {108..115}; do
+            for ((dst=src+1;dst<=116;dst++)); do
+              if (( pair % 3 == ${{ strategy.job-index }} )); then
+                upgrade "$src" "previous/$dst.apk" "$dst"
+              fi
+              pair=$((pair+1))
+            done
           done
           test "$failed" = 0
           adb install --no-streaming --no-incremental mobile.apk
