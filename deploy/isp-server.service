@@ -1,0 +1,20 @@
+[Unit]
+Description=ARAM-TEK ISP server
+Wants=network-online.target
+After=network-online.target aram-wg.service
+
+[Service]
+User=isp
+Group=isp
+WorkingDirectory=/opt/isp/server
+EnvironmentFile=/etc/isp/server.env
+ExecStart=/usr/bin/node src/index.js
+Restart=on-failure
+RestartSec=5s
+ProtectSystem=strict
+ProtectHome=no
+ReadWritePaths=/opt/isp/data
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

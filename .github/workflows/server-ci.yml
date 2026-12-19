@@ -1,0 +1,20 @@
+name: Server and WireGuard
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm test
+        working-directory: server
+      - run: python3 -B -m unittest test_hub test_socket
+        working-directory: deploy
+      - run: for f in deploy/*.sh; do bash -n "$f" || exit 1; done
+      - run: bash deploy/test-recovery.sh
