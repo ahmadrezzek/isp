@@ -16,6 +16,7 @@ install -m644 deploy/{isp-server.service,isp-backup.service,isp-backup.timer,ara
 install -m644 deploy/hub.py "$hub/"
 install -m755 deploy/stop.sh "$hub/"
 install -m600 deploy/server.env.example "$root/etc/isp/"
+install -m644 deploy/verify-backup.mjs "$server/verify-backup.mjs"
 install -d "$root/examples"
 install -m644 deploy/{70-aram-fcm.conf,Caddyfile} "$root/examples/"
 echo 'Staged only. No configuration, secrets, data or service activation.'
