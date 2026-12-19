@@ -140,6 +140,7 @@ jobs:
           gradle-version: '8.9'
       - name: Inspect release packaging without production keys
         run: |
+          gradle :app:testReleaseUnitTest --tests com.ispmanager.app.data.UnifiedSetupTest --console=plain
           gradle :app:assembleRelease --console=plain
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
