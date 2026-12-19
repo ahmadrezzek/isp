@@ -22,3 +22,35 @@ jobs:
         working-directory: deploy
       - run: for f in deploy/*.sh; do bash -n "$f" || exit 1; done
       - run: bash deploy/test-recovery.sh
+  clean-install:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare disposable runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wireguard-tools iptables
+          sudo install -m755 "$(command -v node)" /usr/bin/node
+      - name: Install without activating services
+        run: |
+          sudo bash deploy/install-clean.sh --new-host
+          sudo test -f /opt/isp/server/src/index.js
+          sudo test -f /opt/isp/server/verify-backup.mjs
+          sudo test ! -e /etc/isp/server.env
+          sudo test ! -e /opt/isp/data/server.db
+          test "$(stat -c '%U:%G' /opt/isp/data)" = isp:isp
+          for unit in isp-server.service aram-wg.service isp-backup.timer isp-backup.service; do
+            test "$(systemctl show -p ActiveState --value "$unit")" = inactive
+            test "$(systemctl is-enabled "$unit" || true)" = disabled
+          done
+      - name: Reject installation over existing files
+        run: |
+          if sudo bash deploy/install-clean.sh --new-host > /tmp/aram-install-refusal.log 2>&1; then
+            exit 1
+          fi
+          grep -Fx 'Refusing existing /opt/isp' /tmp/aram-install-refusal.log
