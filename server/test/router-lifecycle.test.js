@@ -76,6 +76,8 @@ test('router ownership, restart, failed and concurrent replacement, release', as
   const pending=replace('TOWER00002');
   await Promise.race([started,pending.then(()=>{throw Error('replacement exited early')})]);
   try {
+    assert.equal((await call(path+'/enroll','user1',{})).status,409);
+    assert.equal((await call(path+'/script','user1',undefined,'GET')).status,409);
     assert.equal((await remove('user1')).status,409);
     assert.equal((await replace('TOWER00003')).status,409);
   } finally { resume(); }
