@@ -693,6 +693,7 @@ export function createApp(db, cfg, wgAdapter) {
           if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
           const router = db.prepare('SELECT * FROM routers WHERE id = ? AND account_id = ?').get(routerId, req.account.id);
           if (!router) return err(res, 404, 'not found');
+          if (changingRouters.has(routerId)) return err(res,409,'router change in progress');
           const raw = token(32);
           const h = sha256(raw);
           const expires = new Date(Date.now() + cfg.enrollTokenHours * 3600_000).toISOString();
@@ -707,6 +708,7 @@ export function createApp(db, cfg, wgAdapter) {
           if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
           const router = db.prepare('SELECT * FROM routers WHERE id = ? AND account_id = ?').get(routerId, req.account.id);
           if (!router) return err(res, 404, 'not found');
+          if (changingRouters.has(routerId)) return err(res,409,'router change in progress');
           if (!cfg.wgServerPublicKey || !cfg.publicUrl.startsWith('https://') || cfg.publicUrl.includes('example.com')) {
             return err(res, 503, 'server is not configured for enrollment (PUBLIC_URL and WG_SERVER_PUBLIC_KEY must be set)');
           }
@@ -741,6 +743,7 @@ export function createApp(db, cfg, wgAdapter) {
           if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
           const router = db.prepare('SELECT id FROM routers WHERE id = ? AND account_id = ?').get(routerId, req.account.id);
           if (!router) return err(res, 404, 'not found');
+          if (changingRouters.has(routerId)) return err(res,409,'router change in progress');
           if (!cfg.publicUrl.startsWith('https://') || cfg.publicUrl.includes('example.com')) {
             return err(res, 503, 'server is not configured for enrollment (PUBLIC_URL must be set)');
           }
@@ -762,63 +765,69 @@ export function createApp(db, cfg, wgAdapter) {
           if (!router) return err(res, 401, 'invalid enroll token');
           if (router.enroll_expires && new Date(router.enroll_expires) < new Date()) return err(res, 401, 'enroll token expired');
           const body = await readBody(req);
-          const publicKey = cleanName(body.public_key ?? '', 100);
-          let expectedHash=sha256(raw);
-          const seat=slots.eligible(db,router);
-          if(!seat) return err(res,403,'licence expired or missing');
-          if (!publicKey) return err(res, 400, 'public_key is required');
-          if (cfg.wgAdapter === 'ubuntu') {
-            if (!validKey(publicKey) || publicKey===cfg.wgServerPublicKey) return err(res,400,'invalid key');
-            if (db.prepare('SELECT 1 FROM vpn_peers WHERE public_key=? UNION SELECT 1 FROM routers WHERE public_key=? AND id<>? UNION SELECT 1 FROM wg_blocked WHERE pub=?')
-                .get(publicKey,publicKey,router.id,publicKey)) return err(res,409,'key unavailable');
-            // Reserve key and token before yielding. Do not overwrite concurrent replacement/deletion.
-            const claim=sha256(token(32)); expectedHash=claim;
-            if (!db.prepare('UPDATE routers SET public_key=?,enroll_hash=? WHERE id=? AND enroll_hash=?')
-              .run(publicKey,claim,router.id,sha256(raw)).changes) return err(res,409,'enrollment changed');
-            try { await wgAdapter.addPeer({publicKey,tunnelIp:router.tunnel_ip,provision:seat.status==="pending"?router.id:null}); }
-            catch {
-              db.prepare('UPDATE routers SET public_key=?,enroll_hash=? WHERE id=? AND enroll_hash=?')
-                .run(router.public_key,sha256(raw),router.id,claim);
-              return err(res,503,'check licence and WireGuard service');
-            }
-            if (!db.prepare('SELECT 1 FROM routers WHERE id=? AND enroll_hash=?').get(router.id,claim))
-              return err(res,409,'enrollment changed');
-          } else {
-          // A fresh script always resets the router's own wg-isp interface, so it gets a new key pair
-          // each time it is run. If this router already has a different key on the hub, replace that
-          // peer rather than rejecting the request: the old key is gone from the router, so keeping its
-          // hub-side peer around would only leave a stale, unreachable entry.
-          if (router.public_key && router.public_key !== publicKey) {
-            try { await wgAdapter.removePeer({ publicKey: router.public_key }); } catch (e) { /* may already be gone */ }
-          }
-          if (!router.public_key || router.public_key !== publicKey) {
-            const owner = db.prepare('SELECT email FROM accounts WHERE id = ?').get(router.account_id);
-            try {
-              await wgAdapter.addPeer({ publicKey, tunnelIp: router.tunnel_ip, comment: `${owner?.email ?? 'unknown'} ${router.serial ?? router.id}` });
-            } catch (e) {
-              return err(res, 502, `wg peer registration failed: ${e.message}`);
-            }
-          }
-          }
-          const longToken = token(32);
-          const now = nowIso();
-          db.exec('BEGIN IMMEDIATE');
+          if (changingRouters.has(routerId)) return err(res,409,'router change in progress');
+          if (!db.prepare('SELECT 1 FROM routers WHERE id=? AND serial IS ? AND enroll_hash=?')
+              .get(routerId,router.serial,sha256(raw))) return err(res,409,'enrollment changed');
+          changingRouters.add(routerId);
           try {
-          if(!db.prepare('SELECT 1 FROM routers WHERE id=? AND serial=? AND enroll_hash=?').get(router.id,router.serial,expectedHash)) {
-            db.exec('ROLLBACK'); return err(res,409,'enrollment changed');
-          }
-          versions.confirm(router.id,sha256(raw));
-          slots.activate(db,router,now);
-          // The enroll token is single-use: clearing it here means a second run needs a new script.
-          db.prepare(`
-            UPDATE routers SET public_key = ?, enrolled_at = COALESCE(enrolled_at, ?), router_token_hash = ?,
-              enroll_hash = NULL, enroll_expires = NULL, last_seen = ? WHERE id = ?
-          `).run(publicKey, now, sha256(longToken), now, router.id);
-          db.exec('COMMIT');
-          } catch(e) { db.exec('ROLLBACK'); throw e; }
-          vpnAccess.syncSoon(router.account_id);
-          audit(router.account_id, `router:${router.id}`, 'router.enrolled', router.serial ?? router.name);
-          return ok(res, { message: 'ok', tunnel_ip: router.tunnel_ip, router_token: longToken });
+            const publicKey = cleanName(body.public_key ?? '', 100);
+            let expectedHash=sha256(raw);
+            const seat=slots.eligible(db,router);
+            if(!seat) return err(res,403,'licence expired or missing');
+            if (!publicKey) return err(res, 400, 'public_key is required');
+            if (cfg.wgAdapter === 'ubuntu') {
+              if (!validKey(publicKey) || publicKey===cfg.wgServerPublicKey) return err(res,400,'invalid key');
+              if (db.prepare('SELECT 1 FROM vpn_peers WHERE public_key=? UNION SELECT 1 FROM routers WHERE public_key=? AND id<>? UNION SELECT 1 FROM wg_blocked WHERE pub=?')
+                  .get(publicKey,publicKey,router.id,publicKey)) return err(res,409,'key unavailable');
+              // Reserve key and token before yielding. Do not overwrite concurrent replacement/deletion.
+              const claim=sha256(token(32)); expectedHash=claim;
+              if (!db.prepare('UPDATE routers SET public_key=?,enroll_hash=? WHERE id=? AND enroll_hash=?')
+                .run(publicKey,claim,router.id,sha256(raw)).changes) return err(res,409,'enrollment changed');
+              try { await wgAdapter.addPeer({publicKey,tunnelIp:router.tunnel_ip,provision:seat.status==="pending"?router.id:null}); }
+              catch {
+                db.prepare('UPDATE routers SET public_key=?,enroll_hash=? WHERE id=? AND enroll_hash=?')
+                  .run(router.public_key,sha256(raw),router.id,claim);
+                return err(res,503,'check licence and WireGuard service');
+              }
+              if (!db.prepare('SELECT 1 FROM routers WHERE id=? AND enroll_hash=?').get(router.id,claim))
+                return err(res,409,'enrollment changed');
+            } else {
+            // A fresh script always resets the router's own wg-isp interface, so it gets a new key pair
+            // each time it is run. If this router already has a different key on the hub, replace that
+            // peer rather than rejecting the request: the old key is gone from the router, so keeping its
+            // hub-side peer around would only leave a stale, unreachable entry.
+            if (router.public_key && router.public_key !== publicKey) {
+              try { await wgAdapter.removePeer({ publicKey: router.public_key }); } catch (e) { /* may already be gone */ }
+            }
+            if (!router.public_key || router.public_key !== publicKey) {
+              const owner = db.prepare('SELECT email FROM accounts WHERE id = ?').get(router.account_id);
+              try {
+                await wgAdapter.addPeer({ publicKey, tunnelIp: router.tunnel_ip, comment: `${owner?.email ?? 'unknown'} ${router.serial ?? router.id}` });
+              } catch (e) {
+                return err(res, 502, `wg peer registration failed: ${e.message}`);
+              }
+            }
+            }
+            const longToken = token(32);
+            const now = nowIso();
+            db.exec('BEGIN IMMEDIATE');
+            try {
+            if(!db.prepare('SELECT 1 FROM routers WHERE id=? AND serial=? AND enroll_hash=?').get(router.id,router.serial,expectedHash)) {
+              db.exec('ROLLBACK'); return err(res,409,'enrollment changed');
+            }
+            versions.confirm(router.id,sha256(raw));
+            slots.activate(db,router,now);
+            // The enroll token is single-use: clearing it here means a second run needs a new script.
+            db.prepare(`
+              UPDATE routers SET public_key = ?, enrolled_at = COALESCE(enrolled_at, ?), router_token_hash = ?,
+                enroll_hash = NULL, enroll_expires = NULL, last_seen = ? WHERE id = ?
+            `).run(publicKey, now, sha256(longToken), now, router.id);
+            db.exec('COMMIT');
+            } catch(e) { db.exec('ROLLBACK'); throw e; }
+            vpnAccess.syncSoon(router.account_id);
+            audit(router.account_id, `router:${router.id}`, 'router.enrolled', router.serial ?? router.name);
+            return ok(res, { message: 'ok', tunnel_ip: router.tunnel_ip, router_token: longToken });
+          } finally { changingRouters.delete(routerId); }
         }
 
         // POST /routers/:id/heartbeat — every minute from the router. Authenticated by the long-term router token.
