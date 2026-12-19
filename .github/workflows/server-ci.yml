@@ -16,6 +16,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || '813c13dd41fa47ca9fbc5e170e648859aea13754' }}
+          path: previous-release
+          persist-credentials: false
+      - run: node deploy/test-upgrade.mjs previous-release
       - run: npm test
         working-directory: server
       - run: python3 -B -m unittest test_hub test_socket
