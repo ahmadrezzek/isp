@@ -116,6 +116,7 @@ jobs:
           java -cp check.jar:json.jar:bc.jar AndroidContractKt "$ARAM_ANDROID_FIXTURE"
 
   apk-compatibility:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -142,3 +143,27 @@ jobs:
             echo "$lib"
             readelf -lW "$lib" | awk '$1=="LOAD"{print $NF}'
           done
+      - name: Install and update with an ephemeral test signer on Android 15
+        run: |
+          set -euo pipefail
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          keytool -genkeypair -alias ci -keyalg RSA -keystore "$RUNNER_TEMP/ci.jks" -storepass ephemeral -keypass ephemeral -dname CN=CI -validity 2
+          sign_test() {
+            "$tools/apksigner" sign --ks "$RUNNER_TEMP/ci.jks" --ks-pass pass:ephemeral --out "$RUNNER_TEMP/$1.apk" "$apk"
+            "$tools/apksigner" verify "$RUNNER_TEMP/$1.apk"
+          }
+          sign_test first
+          gradle :app:assembleRelease -PversionCode=3 --console=plain
+          sign_test second
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager "emulator" "$image" >/dev/null
+          echo no | avdmanager create avd -n installtest -k "$image" --force
+          sudo chown "$(id -u)" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" @installtest -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/boot.log" 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") == 1 ]]; do sleep 3; done' || { tail -40 "$RUNNER_TEMP/boot.log"; exit 1; }
+          adb shell getconf PAGE_SIZE
+          adb install "$RUNNER_TEMP/first.apk"
+          adb install -r "$RUNNER_TEMP/second.apk"
+          adb shell dumpsys package com.ispmanager.app | grep 'versionCode=3 '
