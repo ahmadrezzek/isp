@@ -139,10 +139,12 @@ jobs:
           "$tools/zipalign" -c -P 16 4 "$apk"
           unzip -q "$apk" 'lib/*/*.so' -d "$RUNNER_TEMP/native"
           cd "$RUNNER_TEMP/native"
+          bad=0
           for lib in lib/{arm64-v8a,x86_64}/*.so; do
             echo "$lib"
-            readelf -lW "$lib" | awk '$1=="LOAD"{print $NF}'
+            readelf -lW "$lib" | awk '$1=="LOAD"{print $NF}' | python3 -c 'import sys; values=[int(x,16) for x in sys.stdin]; print(values); sys.exit(not values or min(values)<16384)' || bad=1
           done
+          test "$bad" = 0
       - name: Install and update with an ephemeral test signer on Android 15
         run: |
           set -euo pipefail
@@ -157,6 +159,7 @@ jobs:
           gradle :app:assembleRelease -PversionCode=3 --console=plain
           sign_test second
           image="system-images;android-35;google_apis;x86_64"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           sdkmanager "emulator" "$image" >/dev/null
           echo no | avdmanager create avd -n installtest -k "$image" --force
           sudo chown "$(id -u)" /dev/kvm
