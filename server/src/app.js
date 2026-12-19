@@ -145,6 +145,7 @@ function wgClientConfig(router, cfg) {
 // ---- application factory -----------------------------------------------------------
 
 export function createApp(db, cfg, wgAdapter) {
+  const changingRouters = new Set();
   const traffic = trafficStore(db);
   const keys = loadSigningKeys(cfg.licenceKeyPath);
   // Rate limiters are per app instance, so each server (and each test server) keeps its own counts.
@@ -615,11 +616,17 @@ export function createApp(db, cfg, wgAdapter) {
           if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
           const router = db.prepare('SELECT * FROM routers WHERE id = ? AND account_id = ?').get(routerId, req.account.id);
           if (!router) return err(res, 404, 'not found');
-          if (router.public_key) {
-            try { await wgAdapter.removePeer({ publicKey: router.public_key }); } catch (e) { /* log but don't block */ }
-          }
-          await routerBackups.removeAll(routerId); // exports hold passwords: they go with the router
-          db.prepare('DELETE FROM routers WHERE id = ?').run(routerId);
+          if (changingRouters.has(routerId)) return err(res,409,'router change in progress');
+          changingRouters.add(routerId);
+          try {
+            if (router.public_key) {
+              try { await wgAdapter.removePeer({ publicKey: router.public_key }); }
+              catch { return err(res,502,'could not remove the peer from the hub; try again'); }
+            }
+            await routerBackups.removeAll(routerId);
+            if (!db.prepare('DELETE FROM routers WHERE id=? AND account_id=? AND serial IS ? AND public_key IS ?')
+                .run(routerId,req.account.id,router.serial,router.public_key).changes) return err(res,409,'router changed');
+          } finally { changingRouters.delete(routerId); }
           audit(req.account.id, req.account.email, 'router.remove', router.serial ?? router.name);
           vpnAccess.syncSoon(req.account.id); // and may no longer reach this one
           return ok(res, { message: 'router removed' });
@@ -640,14 +647,44 @@ export function createApp(db, cfg, wgAdapter) {
           if (db.prepare('SELECT id FROM licences WHERE serial = ?').get(newSerial) || db.prepare('SELECT id FROM routers WHERE serial = ?').get(newSerial)) {
             return err(res, 409, 'serial already in use');
           }
-          // Remove the old peer first. If that fails nothing changes, so no stale peer is left on the hub.
-          if (router.public_key) {
-            try { await wgAdapter.removePeer({ publicKey: router.public_key }); }
-            catch (e) { return err(res, 502, 'could not remove the old peer from the hub; try again'); }
-          }
-          db.prepare('UPDATE licences SET serial = ? WHERE id = ?').run(newSerial, lic.id);
-          db.prepare('UPDATE routers SET serial = ?, public_key = NULL, enroll_hash = NULL, enroll_expires = NULL, enrolled_at = NULL, router_token_hash=NULL, last_seen=NULL WHERE id = ?').run(newSerial, router.id);
-          audit(req.account.id, req.account.email, 'router.replace', `${router.serial} -> ${newSerial}`);
+          if (changingRouters.has(routerId)) return err(res,409,'router change in progress');
+          changingRouters.add(routerId);
+          try {
+            const current = () => db.prepare(
+              'SELECT 1 FROM routers WHERE id=? AND account_id=? AND serial=? AND public_key IS ?'
+            ).get(routerId, req.account.id, router.serial, router.public_key);
+            if (!current()) return err(res,409,'router changed');
+            if (router.public_key) {
+              try { await wgAdapter.removePeer({ publicKey: router.public_key }); }
+              catch { return err(res,502,'could not remove the old peer from the hub; try again'); }
+            }
+            try {
+              db.exec('BEGIN IMMEDIATE');
+              try {
+                if (!current() || slots.eligible(db,router)?.id !== lic.id ||
+                    db.prepare('SELECT 1 FROM routers WHERE serial=? UNION ALL SELECT 1 FROM licences WHERE serial=?').get(newSerial,newSerial)) {
+                  throw Object.assign(Error('router or licence changed'), { conflict:true });
+                }
+                if (!db.prepare('UPDATE licences SET serial=? WHERE id=? AND account_id=? AND serial=?')
+                    .run(newSerial,lic.id,req.account.id,router.serial).changes) throw Error('licence update failed');
+                if (!db.prepare(`UPDATE routers SET serial=?, public_key=NULL, enroll_hash=NULL,
+                    enroll_expires=NULL, enrolled_at=NULL, router_token_hash=NULL, last_seen=NULL
+                    WHERE id=? AND account_id=? AND serial=?`)
+                    .run(newSerial,routerId,req.account.id,router.serial).changes) throw Error('router update failed');
+                audit(req.account.id, req.account.email, 'router.replace', `${router.serial} -> ${newSerial}`);
+                db.exec('COMMIT');
+              } catch (e) { db.exec('ROLLBACK'); throw e; }
+            } catch (e) {
+              // Compensate only while the original peer is still assigned and eligible.
+              if (router.public_key && current() && slots.eligible(db,router)?.status==='active') {
+                try { await wgAdapter.addPeer({publicKey:router.public_key,tunnelIp:router.tunnel_ip}); }
+                catch { return err(res,502,'router unchanged; peer recovery required'); }
+              }
+              if (e.conflict) return err(res,409,e.message);
+              throw e;
+            }
+            vpnAccess.syncSoon(req.account.id);
+          } finally { changingRouters.delete(routerId); }
           return ok(res, { id: router.id, serial: newSerial, tunnel_ip: router.tunnel_ip, message: 'router replaced; enroll it again' });
         }
 
