@@ -6,7 +6,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {strict as assert} from 'node:assert';
 const {restoreBackup}=await import(pathToFileURL(resolve('src/backup.js')));
 const dir=process.argv[2] || '/opt/isp/backups';
-const file=readdirSync(dir,{withFileTypes:true}).filter(e=>e.isFile()&&/^server-.*\.db\.enc$/.test(e.name)).map(e=>e.name).sort().at(-1);
+const files=readdirSync(dir,{withFileTypes:true}).filter(e=>e.isFile()&&/^server-.*\.db\.enc$/.test(e.name)).map(e=>e.name);
+for (const name of files) assert(/^server-\d{8}-\d{6}\.db\.enc$/.test(name), `Noncanonical backup filename: ${name}`);
+const file=files.sort().at(-1);
 assert(file,'No encrypted database found');
 const tmp=mkdtempSync(join(process.env.RUNTIME_DIRECTORY || '/dev/shm','aram-check-'));
 try {
