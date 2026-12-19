@@ -9,6 +9,16 @@ permissions:
 jobs:
   install-published:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 33
+            image: 'system-images;android-33;google_apis;x86_64'
+            page: 4096
+          - api: 35
+            image: 'system-images;android-35;google_apis_playstore_ps16k;x86_64'
+            page: 16384
     timeout-minutes: 14
     steps:
       - name: Download the public APK and check release identity
@@ -53,14 +63,11 @@ jobs:
             grep -F "package: name='com.ispmanager.app'" prior
             mv "$name.apk" previous/
           done
-      - name: Install the unchanged website download on a 16 KB emulator
+      - name: Install the unchanged website download on Android API ${{ matrix.api }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
-          sdkmanager --list > "$RUNNER_TEMP/images"
-          grep -iE 'system-images;android-3[56];.*16k.*;x86_64' "$RUNNER_TEMP/images" | head -10
-          image=$(awk '$1 ~ /^system-images;android-3[56];.*16k.*;x86_64$/ {print $1}' "$RUNNER_TEMP/images" | sort -u | head -1)
-          test -n "$image"
+          image='${{ matrix.image }}'
           echo "$image"
           sdkmanager "emulator" "$image" >/dev/null
           export ANDROID_USER_HOME="$HOME/.android"
@@ -80,7 +87,7 @@ jobs:
           kill -0 "$pid" || { tail -40 "$RUNNER_TEMP/boot.log"; exit 1; }
           trap 'adb emu kill || true' EXIT
           timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") == 1 ]]; do sleep 3; done' || { tail -40 "$RUNNER_TEMP/boot.log"; exit 1; }
-          adb shell getconf PAGE_SIZE | tr -d "\r" | grep -Fx 16384
+          adb shell getconf PAGE_SIZE | tr -d "\r" | grep -Fx '${{ matrix.page }}'
           shopt -s nullglob
           failed=0
           builds=(previous/*.apk)
