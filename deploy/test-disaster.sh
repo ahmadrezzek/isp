@@ -21,8 +21,12 @@ node --env-file="$src/etc/isp/server.env" --input-type=module - "$src/opt/isp" >
 import {openDb} from './src/db.js';
 import {backupDatabase} from './src/backup.js';
 import {loadSigningKeys,signLicence} from './src/licence.js';
+import {createApp} from './src/app.js';
+import {loadConfig} from './src/config.js';
+import {NoneAdapter} from './src/wg.js';
 const root=process.argv[2];
 const db=openDb(root+'/original.db');
+createApp(db,loadConfig(process.env,{licenceKeyPath:root+'/data/licence-signing.pem',dbPath:root+'/original.db'}),new NoneAdapter());
 db.exec(`INSERT INTO accounts(id,email,phone,password_hash,created_at)
  VALUES(1,'fixture@example.invalid','000001','disabled-fixture',CURRENT_TIMESTAMP);
  INSERT INTO routers(account_id,name,tunnel_index,tunnel_ip,created_at,serial)
@@ -33,6 +37,7 @@ const keys=loadSigningKeys(root+'/data/licence-signing.pem');
 console.log(signLicence({serial:'TEST-7'},keys.privateKey));
 backupDatabase(db,process.env.MASTER_KEY,root+'/backups');
 db.close();
+process.exit(0);
 JS
 )
 rm -f "$src/opt/isp/original.db"{,-wal,-shm}
@@ -51,7 +56,11 @@ run=(sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp
   -p WorkingDirectory=/opt/isp/server -p EnvironmentFile=/etc/isp/server.env
   -p PrivateNetwork=yes -p NoNewPrivileges=yes -p RuntimeMaxSec=60)
 backup=$(sudo find /opt/isp/backups -name 'server-*.db.enc' -print -quit)
-"${run[@]}" /usr/bin/node src/backup.js restore "$backup" /opt/isp/data/server.db
+restore=("${run[@]}" /usr/bin/node verify-backup.mjs /opt/isp/backups --restore-new "$(basename "$backup")")
+"${restore[@]}"
+before=$(sudo sha256sum /opt/isp/data/server.db)
+if "${restore[@]}"; then exit 1; fi
+test "$before" = "$(sudo sha256sum /opt/isp/data/server.db)"
 test "$(sudo stat -c '%a %U:%G' /opt/isp/data/server.db)" = '600 isp:isp'
 "${run[@]}" /usr/bin/node --input-type=module - "$(cat "$tmp/token")" <<'JS'
 import assert from 'node:assert/strict';
@@ -91,4 +100,5 @@ sudo systemctl start isp-backup.service
 test "$(sudo find /opt/isp/backups -name 'server-*.db.enc' | wc -l)" -eq 2
 sudo systemctl stop isp-server.service
 test "$(systemctl is-active isp-server.service || true)" = inactive
+"${run[@]}" /usr/bin/node verify-backup.mjs
 echo 'Installed backup service created a second snapshot'
