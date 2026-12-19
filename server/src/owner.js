@@ -342,13 +342,12 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
         .map((l) => ({ ...l, grace:slots.deadline(l)>now && Date.parse(l.expires_at)<=now, active: l.status === 'active' && Date.parse(l.expires_at) > now }));
       const routers = db.prepare(`
         SELECT r.id, r.name, r.serial, r.tunnel_ip, r.enrolled_at, r.last_seen, r.latency_ms, r.backup_checked_at,
-               (SELECT cpu FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS cpu,
-               (SELECT mem_free_kb FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS mem_free_kb,
-               (SELECT mem_total_kb FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS mem_total_kb,
+               m.cpu, m.mem_free_kb, m.mem_total_kb,
                (SELECT COUNT(*) FROM router_backups b WHERE b.router_id = r.id AND b.kind = 'rsc') AS rsc_copies,
                (SELECT COUNT(*) FROM router_backups b WHERE b.router_id = r.id AND b.kind = 'backup') AS binary_copies,
                (SELECT MAX(created_at) FROM router_backups b WHERE b.router_id = r.id) AS last_copy_at
-        FROM routers r WHERE r.account_id = ? ORDER BY r.id`).all(accountId)
+        FROM routers r LEFT JOIN metrics m ON m.id=(SELECT id FROM metrics WHERE router_id=r.id ORDER BY id DESC LIMIT 1)
+        WHERE r.account_id = ? ORDER BY r.id`).all(accountId)
         .map((r) => ({ ...r, online: !!r.last_seen && now - Date.parse(r.last_seen) < cfg.onlineSeconds * 1000 }));
       const phones = db.prepare('SELECT tunnel_ip, on_hub, created_at FROM vpn_peers WHERE account_id = ? ORDER BY id').all(accountId)
         .map((p) => ({ tunnel_ip: p.tunnel_ip, on_hub: !!p.on_hub, created_at: p.created_at }));
@@ -523,10 +522,9 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const rows = db.prepare(`
         SELECT r.id, r.name, r.serial, r.tunnel_ip, r.enrolled_at, r.last_seen, r.latency_ms,
                a.id AS account_id, a.email, a.network_name,
-               (SELECT cpu FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS cpu,
-               (SELECT mem_free_kb FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS mem_free_kb,
-               (SELECT mem_total_kb FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS mem_total_kb
+               m.cpu, m.mem_free_kb, m.mem_total_kb
         FROM routers r JOIN accounts a ON a.id = r.account_id
+        LEFT JOIN metrics m ON m.id=(SELECT id FROM metrics WHERE router_id=r.id ORDER BY id DESC LIMIT 1)
         ORDER BY r.id DESC LIMIT 300
       `).all();
       const limit = cfg.onlineSeconds * 1000;
