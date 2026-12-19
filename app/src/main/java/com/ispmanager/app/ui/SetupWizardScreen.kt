@@ -397,11 +397,19 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     confirmButton={ TextButton(onClick={answer.complete(true)}) { Text("Install certificate") } },
                     dismissButton={ TextButton(onClick={answer.complete(false)}) { Text("Cancel") } })
             }
+            if(mode==0) Text(phrase(
+                "يفحص التطبيق الراوتر تلقائياً. إذا وجد إعدادات ARAM-TEK المعروفة يصلحها، وإلا يبدأ إعداداً جديداً.",
+                "The app checks your router and repairs recognized ARAM-TEK settings or starts a new setup."
+            ))
             if(confirmSetup) ConfirmDialog(title=tr("Confirm router changes"),
                 text=tr("Setup may create or repair the app user, HTTPS certificate, WireGuard tunnel, monitoring and backup schedules. Existing ARAM-TEK tunnel settings may be replaced. Continue?"),
                 confirm=tr("Confirm"),onConfirm={confirmSetup=false;start()},onDismiss={confirmSetup=false})
             Button(onClick = { if(mode==2) start() else confirmSetup=true }, enabled = !running, modifier = Modifier.fillMaxWidth()) {
-                Text(if(mode==2) "Scan without changes" else if (states.isEmpty()) setupLabel else "Try again")
+                Text(when {
+                    mode==2 -> phrase("فحص دون تغييرات","Scan without changes")
+                    running -> phrase("جارٍ إعداد الراوتر أو إصلاحه…","Setting up or repairing…")
+                    else -> setupLabel
+                })
             }
         }
 
