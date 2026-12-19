@@ -46,7 +46,13 @@ jobs:
           test "$(stat -c '%U:%G' /opt/isp/data)" = isp:isp
           for unit in isp-server.service aram-wg.service isp-backup.timer isp-backup.service; do
             test "$(systemctl show -p ActiveState --value "$unit")" = inactive
-            test "$(systemctl is-enabled "$unit" || true)" = disabled
+            state=$(systemctl is-enabled "$unit" || true)
+            echo "$unit: $state"
+            if [ "$unit" = isp-backup.service ]; then
+              test "$state" = static
+            else
+              test "$state" = disabled
+            fi
           done
       - name: Reject installation over existing files
         run: |
@@ -54,3 +60,14 @@ jobs:
             exit 1
           fi
           grep -Fx 'Refusing existing /opt/isp' /tmp/aram-install-refusal.log
+      - name: Restore synthetic database using installed files
+        run: |
+          sudo install -m600 /dev/null /etc/isp/server.env
+          sudo bash -c 'printf "NODE_ENV=production\nMASTER_KEY=%s\nADMIN_KEY=%s\nDB_PATH=/opt/isp/data/server.db\n" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > /etc/isp/server.env'
+          sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp -p WorkingDirectory=/opt/isp/server -p EnvironmentFile=/etc/isp/server.env -p PrivateNetwork=yes /usr/bin/node --input-type=module -e "import {openDb} from './src/db.js'; import {createApp} from './src/app.js'; import {loadConfig} from './src/config.js'; import {NoneAdapter} from './src/wg.js'; import {backupDatabase} from './src/backup.js'; const db=openDb(':memory:'); createApp(db,loadConfig(process.env,{licenceKeyPath:':memory:',dbPath:':memory:'}),new NoneAdapter()); backupDatabase(db,process.env.MASTER_KEY,'/opt/isp/backups'); db.close(); process.exit(0)"
+          sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp -p WorkingDirectory=/opt/isp/server -p EnvironmentFile=/etc/isp/server.env -p RuntimeDirectory=aram-restore-test -p RuntimeDirectoryMode=0700 -p PrivateNetwork=yes -p ProtectSystem=strict -p NoNewPrivileges=yes /usr/bin/node /opt/isp/server/verify-backup.mjs
+          backup=$(sudo find /opt/isp/backups -maxdepth 1 -type f -name 'server-*.db.enc' -print -quit)
+          test -n "$backup"
+          sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp -p WorkingDirectory=/opt/isp/server -p EnvironmentFile=/etc/isp/server.env -p PrivateNetwork=yes /usr/bin/node src/backup.js restore "$backup" /opt/isp/data/server.db
+          sudo test -s /opt/isp/data/server.db
+          test "$(sudo stat -c '%a %U:%G' /opt/isp/data/server.db)" = '600 isp:isp'
