@@ -120,8 +120,37 @@ if sudo systemctl start aram-full.service; then exit 1; fi
 sudo cmp "$first" "$tmp/automatic.gpg"
 test -z "$(sudo find "$base" -name '.stage.*')"
 settings "$fingerprint" 1
+# Pause at the packaging boundary on this disposable runner, then interrupt.
+sudo tee /usr/local/lib/aram-full/bundle-recovery.sh >/dev/null <<'PAUSE'
+touch /run/aram-ci-paused
+sleep 90
+PAUSE
+sudo systemctl start --no-block aram-full.service
+for i in {1..100}; do
+  [[ -f /run/aram-ci-paused ]] && break
+  sleep 0.2
+done
+test -f /run/aram-ci-paused
+sudo systemctl stop aram-full.service
+sudo install -m700 deploy/bundle-recovery.sh /usr/local/lib/aram-full/
+sudo cmp "$first" "$tmp/automatic.gpg"
+test -z "$(sudo find "$base" -name '.stage.*')"
+sudo systemctl reset-failed aram-full.service
+sudo mkdir /mnt/aram-ci
+sudo mount -t tmpfs -o size=4k tmpfs /mnt/aram-ci
+echo FULL_MOUNT=/mnt/aram-ci | sudo tee -a /etc/aram-full/settings >/dev/null
+sleep 2
+if sudo systemctl start aram-full.service; then exit 1; fi
+sudo journalctl -u aram-full.service --no-pager | grep -F 'No space left on device'
+sudo cmp "$first" "$tmp/automatic.gpg"
+test -z "$(sudo find /mnt/aram-ci -mindepth 1)"
+test "$(sudo find "$base" -name recovery.gpg | wc -l)" = 2
+sudo mount -o remount,size=16m /mnt/aram-ci
 sleep 2
 sudo systemctl start aram-full.service
+remote=$(sudo find /mnt/aram-ci -name recovery.gpg)
+sudo cmp "$remote" "$(sudo find "$base" -name recovery.gpg)"
+sudo umount /mnt/aram-ci
 sudo test ! -e "$first"
 test "$(sudo find "$base" -name recovery.gpg | wc -l)" = 1
 sudo systemctl start isp-backup.service
