@@ -81,3 +81,14 @@ try {
 } finally { child.kill('SIGTERM'); }
 JS
 echo 'Offline disaster recovery drill passed'
+
+# Validate the installed nightly job while the restored service holds WAL open.
+sudo systemctl start isp-server.service
+trap 'sudo systemctl stop isp-server.service; gpgconf --kill gpg-agent || true; rm -rf -- "$tmp"' EXIT
+curl -fsS --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:18080/health
+sleep 1
+sudo systemctl start isp-backup.service
+test "$(sudo find /opt/isp/backups -name 'server-*.db.enc' | wc -l)" -eq 2
+sudo systemctl stop isp-server.service
+test "$(systemctl is-active isp-server.service || true)" = inactive
+echo 'Installed backup service created a second snapshot'
