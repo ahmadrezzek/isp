@@ -5,10 +5,18 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 
 bash deploy/stage-clean.sh "$tmp/root"
-if bash deploy/stage-clean.sh "$tmp/root"; then
-  echo 'ERROR: staging accepted an existing directory' >&2
-  exit 1
-fi
+status=0
+bash deploy/stage-clean.sh "$tmp/root" >"$tmp/stage-error" 2>&1 || status=$?
+test "$status" = 64
+grep -Fx 'Use a new absolute directory' "$tmp/stage-error"
+# A dirty checkout must not change the committed staging inputs.
+git clone --quiet --local . "$tmp/checkout"
+git -C "$tmp/checkout" checkout --quiet --detach "$(git rev-parse HEAD)"
+printf '\n# dirty test marker\n' >> "$tmp/checkout/deploy/hub.py"
+printf '\n// dirty test marker\n' >> "$tmp/checkout/server/src/index.js"
+bash "$tmp/checkout/deploy/stage-clean.sh" "$tmp/dirty-root"
+cmp "$tmp/root/usr/local/lib/aram-wg/hub.py" "$tmp/dirty-root/usr/local/lib/aram-wg/hub.py"
+cmp "$tmp/root/opt/isp/server/src/index.js" "$tmp/dirty-root/opt/isp/server/src/index.js"
 
 # Check that the actual paths required by the systemd units exist in the
 # staged filesystem. This does not install or start anything on the host.
@@ -53,6 +61,13 @@ JS
 
 # Verify encrypted backup and then test the documented command-line restore.
 node "$tmp/check.mjs" "$tmp"
+test -z "$(find "$tmp" -name 'aram-check-*' -print -quit)"
+touch "$tmp/server-2025-9.db.enc"
+status=0
+node "$tmp/check.mjs" "$tmp" >"$tmp/name-error" 2>&1 || status=$?
+test "$status" != 0
+grep -F 'Noncanonical backup filename: server-2025-9.db.enc' "$tmp/name-error"
+rm "$tmp/server-2025-9.db.enc"
 backup=$(find "$tmp" -maxdepth 1 -type f -name 'server-*.db.enc' -print -quit)
 test -n "$backup"
 node src/backup.js restore "$backup" "$tmp/restored.db"
@@ -63,9 +78,10 @@ if node src/backup.js restore "$backup" "$tmp/restored.db" 2>/dev/null; then
   exit 1
 fi
 # Reject a wrong master key without creating a plaintext database.
-if MASTER_KEY=$(printf '%064d' 0) node "$tmp/check.mjs" "$tmp" 2>/dev/null; then
-  echo 'ERROR: wrong master key was accepted' >&2
-  exit 1
-fi
+status=0
+MASTER_KEY=$(node -p 'Buffer.from(process.env.MASTER_KEY,"hex").map(x=>x^255).toString("hex")') node "$tmp/check.mjs" "$tmp" >"$tmp/key-error" 2>&1 || status=$?
+test "$status" != 0
+grep -F 'Unsupported state or unable to authenticate data' "$tmp/key-error"
+grep -F 'Decipheriv.final' "$tmp/key-error"
 test -z "$(find "$tmp" -name 'aram-check-*' -print -quit)"
 echo 'Staged files, CLI restore, wrong key, overwrite guard and cleanup OK.'
