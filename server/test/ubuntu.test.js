@@ -1,3 +1,4 @@
+import {createVpnAccess} from '../src/vpn.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {openDb} from '../src/db.js';
@@ -83,4 +84,26 @@ test('authenticated owner manages both roles; authorization and isolation surviv
  assert.equal((await server.vpnAccess.register({id:1},key(2))).status,403);
  assert.equal((await server.vpnAccess.register({id:1},key(6))).status,200);
  assert.ok(live.some(r=>r.pub===key(6)));
+});
+
+test('future licences, activation and hub recovery use the same eligibility snapshot',async t=>{
+ const {cfg,db}=fixture();
+ t.after(()=>db.close());
+ let live=[];
+ const adapter=new UbuntuAdapter(cfg,db,async rows=>{live=rows;});
+ const access=createVpnAccess(db,cfg,adapter);
+ db.exec("UPDATE licences SET starts_at='2098-01-01' WHERE account_id=1");
+ assert.equal(access.entitled(1),false);
+ assert.equal(access.entitled(2),true);
+ await adapter.sync();
+ assert.deepEqual(live.map(p=>p.owner),[2,2]);
+ db.exec("UPDATE licences SET starts_at='2020-01-01' WHERE account_id=1");
+ assert.equal(access.entitled(1),true);
+ await adapter.sync();
+ assert.equal(live.length,4);
+ const expected=live;
+ live=[];
+ const restarted=new UbuntuAdapter(cfg,db,async rows=>{live=rows;});
+ await restarted.sync();
+ assert.deepEqual(live,expected);
 });
