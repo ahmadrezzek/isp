@@ -23,11 +23,32 @@ export function available(db,owner) {
     ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END,expires_at,id LIMIT 1`)
     .get(owner,new Date().toISOString(),new Date().toISOString());
 }
+// Both queries use the same account and licence aliases.
+const eligibleSql = `a.disabled=0 AND a.activated_at IS NOT NULL AND
+    ((l.status='pending' AND l.pending_days>0) OR
+    (l.status='active' AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday(l.starts_at) AND julianday(l.expires_at)+(CASE WHEN l.plan='demo3' THEN 0 ELSE 3 END)>julianday('now')))`;
 export function eligible(db,r) {
   return db.prepare(`SELECT l.* FROM licences l JOIN accounts a ON a.id=l.account_id
-    WHERE l.account_id=? AND l.serial=? AND a.disabled=0 AND a.activated_at IS NOT NULL AND
-    ((l.status='pending' AND l.pending_days>0) OR
-    (l.status='active' AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday(l.starts_at) AND julianday(l.expires_at)+(CASE WHEN l.plan='demo3' THEN 0 ELSE 3 END)>julianday('now')))`).get(r.account_id,r.serial);
+    WHERE l.account_id=? AND l.serial=? AND ${eligibleSql}`).get(r.account_id,r.serial);
+}
+
+export function listRouters(db, accountId) {
+  const rows = db.prepare(`
+    SELECT r.id, r.name, r.serial, r.tunnel_ip, r.public_key, r.enrolled_at,
+           r.last_seen, r.latency_ms, r.api_port, r.api_scheme,
+           m.cpu, m.mem_free_kb, m.mem_total_kb, l.id AS licence_id,
+           NULLIF(l.expires_at,'') AS licence_expires_at,
+           CASE WHEN ${eligibleSql} THEN l.status ELSE 'expired' END AS licence_state
+    FROM routers r JOIN accounts a ON a.id=r.account_id
+    LEFT JOIN licences l ON l.account_id=r.account_id AND l.serial=r.serial
+    LEFT JOIN metrics m ON m.id=(
+      SELECT id FROM metrics WHERE router_id=r.id ORDER BY id DESC LIMIT 1
+    )
+    WHERE r.account_id=? ORDER BY r.id
+  `).all(accountId);
+  // Preserve the previous JSON shape for a router without a seat.
+  for (const row of rows) if (row.licence_id === null) delete row.licence_id;
+  return rows;
 }
 export function activate(db,r,now) {
   const l=eligible(db,r);
