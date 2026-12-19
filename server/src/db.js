@@ -155,7 +155,19 @@ CREATE TABLE IF NOT EXISTS app_releases (
 export function openDb(path) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  try {
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; BEGIN IMMEDIATE;');
+    migrate(db);
+    db.exec('COMMIT');
+    return db;
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* transaction did not start */ }
+    db.close();
+    throw error;
+  }
+}
+
+function migrate(db) {
   db.exec(SCHEMA);
   // Databases created before these columns existed get them added in place.
   const cols = db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name);
@@ -168,12 +180,25 @@ export function openDb(path) {
     db.exec('ALTER TABLE accounts ADD COLUMN activated_at TEXT');
     db.exec('UPDATE accounts SET activated_at = created_at');
   }
-  // The old account-keyed licences table is dropped: the server has no production data yet.
-  db.exec('DROP TABLE IF EXISTS licenses');
+  // Preserve the legacy licenses table for explicit reconciliation. Its grants
+  // cannot safely be assigned to individual routers automatically.
   // Licences created before this stopped requiring a serial up front: rebuild the table so `serial`
   // is nullable (SQLite cannot drop a NOT NULL constraint in place).
   const licCol = db.prepare('PRAGMA table_info(licences)').all().find((c) => c.name === 'serial');
   if (licCol && licCol.notnull) {
+    const columns = db.prepare('PRAGMA table_xinfo(licences)').all().map(c => c.name);
+    const known = ['id','account_id','serial','plan','status','starts_at','expires_at','created_at','pending_days'];
+    if (columns.some(name => !known.includes(name))) throw Error('Unrecognized licence columns');
+    // Dropping a referenced table can cascade to related records.
+    if (db.prepare(`SELECT 1 FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+        WHERE m.type='table' AND lower(f."table")='licences'`).get()) {
+      throw Error('Review foreign keys referencing licences before rebuilding');
+    }
+    const objects = db.prepare(`SELECT sql FROM sqlite_master WHERE tbl_name='licences'
+      AND type IN ('index','trigger') AND sql IS NOT NULL`).all();
+    const sequence = db.prepare("SELECT seq FROM sqlite_sequence WHERE name='licences'").get();
+    const days = columns.includes('pending_days') ? 'pending_days' : '0';
+    db.exec('DROP TRIGGER IF EXISTS release_router_seat');
     db.exec(`
       CREATE TABLE licences_new (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -183,14 +208,17 @@ export function openDb(path) {
         status TEXT NOT NULL DEFAULT 'active',
         starts_at TEXT NOT NULL,
         expires_at TEXT NOT NULL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        pending_days INTEGER NOT NULL DEFAULT 0
       );
-      INSERT INTO licences_new (id, account_id, serial, plan, status, starts_at, expires_at, created_at)
-        SELECT id, account_id, serial, plan, status, starts_at, expires_at, created_at FROM licences;
+      INSERT INTO licences_new (id, account_id, serial, plan, status, starts_at, expires_at, created_at, pending_days)
+        SELECT id, account_id, serial, plan, status, starts_at, expires_at, created_at, ${days} FROM licences;
       DROP TABLE licences;
       ALTER TABLE licences_new RENAME TO licences;
-      CREATE INDEX IF NOT EXISTS licences_account ON licences(account_id);
     `);
+    for (const object of objects) db.exec(object.sql);
+    if (sequence) db.prepare("UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name='licences'").run(sequence.seq);
+    if (db.prepare('PRAGMA foreign_key_check(licences)').get()) throw Error('Invalid licence references');
   }
   const rcols = db.prepare('PRAGMA table_info(routers)').all().map((c) => c.name);
   if (!rcols.includes('serial')) db.exec('ALTER TABLE routers ADD COLUMN serial TEXT');
@@ -220,5 +248,4 @@ export function openDb(path) {
     END;
     `);
   if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_sessions'").get()) db.exec("DELETE FROM web_sessions");
-  return db;
 }
