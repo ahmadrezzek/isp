@@ -12,10 +12,10 @@
 2. على الجهاز الجديد فقط نفّذ sudo bash deploy/install-clean.sh --new-host. يثبت الملفات وينشئ isp دون بدء الخدمات. إذا فشل بعد بدء النسخ فاستعد لقطة الجهاز. لا تحذف ملفات خدمة موجودة لتجاوز الفحص.
 3. استعد server.env وfirebase.json في /etc/isp بصلاحيات root و0600 من خزنة آمنة. النموذج لا يتضمن القيم السرية. لا تستبدل MASTER_KEY أو مفتاح ترخيص المشروع. راجع HOST الفعلي. القيمة المحلية وحدها لا تكفي للوصول عبر WireGuard. تحقّق من منع الوصول العام المباشر إلى 8080 قبل تشغيل أي مستمع. انسخ deploy/70-aram-fcm.conf إلى /etc/systemd/system/isp-server.service.d/ بصلاحية 0600 عند تفعيل Firebase فقط.
 4. استعد مفتاح الترخيص وملفات apk وrouter-backups في /opt/isp/data ونسخ server-*.db.enc في /opt/isp/backups بصلاحيات مقيدة للمستخدم isp. خذ نسخة خارجية مشفرة مستقلة عن الخادم. مؤقت قاعدة البيانات لا يحفظ هذه الملفات. احتفظ بمفاتيح توقيع Android وأسرار GitHub في خزنة مستقلة.
-5. قبل تشغيل الخادم اختبر أحدث نسخة بالأمر التالي من جذر المشروع. يستخدم مجلداً مؤقتاً في /run. تأكد من وجود مساحة كافية. لا يكتب فوق قاعدة البيانات العاملة.
+5. قبل تشغيل الخادم اختبر أحدث نسخة بالأمر التالي من جذر المشروع. يستخدم مجلداً مؤقتاً في /run. تأكد من وجود مساحة كافية وصلاحيات قراءة النسخ للمستخدم isp. لا يكتب فوق قاعدة البيانات العاملة. يتطلب الأمر أن يكون سكربت التحقق مثبتاً في /opt/isp/server/verify-backup.mjs بواسطة مُثبّت النسخة الجديدة.
 
 ```bash
-sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp -p WorkingDirectory=/opt/isp/server -p EnvironmentFile=/etc/isp/server.env -p RuntimeDirectory=aram-restore-test -p RuntimeDirectoryMode=0700 -p PrivateNetwork=yes -p ProtectSystem=strict -p NoNewPrivileges=yes /usr/bin/node --input-type=module < deploy/verify-backup.mjs
+sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp -p WorkingDirectory=/opt/isp/server -p EnvironmentFile=/etc/isp/server.env -p RuntimeDirectory=aram-restore-test -p RuntimeDirectoryMode=0700 -p PrivateNetwork=yes -p ProtectSystem=strict -p NoNewPrivileges=yes /usr/bin/node /opt/isp/server/verify-backup.mjs
 ```
 
 6. على الجهاز البديل فقط مع توقف الخدمة وعدم وجود server.db أو ملفات WAL أو SHM، استعد الملف الذي اجتاز الفحص. استبدل NAME باسمه الفعلي. لا تستخدم هذا الأمر على النظام الأصلي.
