@@ -78,3 +78,19 @@ jobs:
         with:
           persist-credentials: false
       - run: bash deploy/test-bundle-recovery.sh
+  disaster-recovery:
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare disposable runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wireguard-tools iptables
+          sudo install -m755 "$(command -v node)" /usr/bin/node
+      - run: bash deploy/test-disaster.sh
