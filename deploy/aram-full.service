@@ -1,0 +1,11 @@
+[Unit]
+Description=ARAM-TEK encrypted recovery snapshot
+After=isp-server.service
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/aram-full/settings
+ExecStart=/bin/bash /usr/local/lib/aram-full/full-backup.sh
+UMask=0077
+TimeoutStartSec=1h
+PrivateNetwork=yes
+NoNewPrivileges=yes

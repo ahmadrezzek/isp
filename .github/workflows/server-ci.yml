@@ -1,0 +1,96 @@
+name: Server and WireGuard
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+        working-directory: server
+      - run: python3 -B -m unittest test_hub test_socket
+        working-directory: deploy
+      - run: for f in deploy/*.sh; do bash -n "$f" || exit 1; done
+      - run: bash deploy/test-recovery.sh
+  clean-install:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare disposable runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wireguard-tools iptables
+          sudo install -m755 "$(command -v node)" /usr/bin/node
+      - name: Install without activating services
+        run: |
+          sudo bash deploy/install-clean.sh --new-host
+          sudo test -f /opt/isp/server/src/index.js
+          sudo test -f /opt/isp/server/verify-backup.mjs
+          sudo test ! -e /etc/isp/server.env
+          sudo test ! -e /opt/isp/data/server.db
+          test "$(stat -c '%U:%G' /opt/isp/data)" = isp:isp
+          for unit in isp-server.service aram-wg.service isp-backup.timer isp-backup.service; do
+            test "$(systemctl show -p ActiveState --value "$unit")" = inactive
+            state=$(systemctl is-enabled "$unit" || true)
+            echo "$unit: $state"
+            if [ "$unit" = isp-backup.service ]; then
+              test "$state" = static
+            else
+              test "$state" = disabled
+            fi
+          done
+      - name: Reject installation over existing files
+        run: |
+          if sudo bash deploy/install-clean.sh --new-host > /tmp/aram-install-refusal.log 2>&1; then
+            exit 1
+          fi
+          grep -Fx 'Refusing existing /opt/isp' /tmp/aram-install-refusal.log
+      - name: Restore synthetic database using installed files
+        run: |
+          sudo install -m600 /dev/null /etc/isp/server.env
+          sudo bash -c 'printf "NODE_ENV=production\nMASTER_KEY=%s\nADMIN_KEY=%s\nDB_PATH=/opt/isp/data/server.db\n" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > /etc/isp/server.env'
+          sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp -p WorkingDirectory=/opt/isp/server -p EnvironmentFile=/etc/isp/server.env -p PrivateNetwork=yes /usr/bin/node --input-type=module -e "import {openDb} from './src/db.js'; import {createApp} from './src/app.js'; import {loadConfig} from './src/config.js'; import {NoneAdapter} from './src/wg.js'; import {backupDatabase} from './src/backup.js'; const db=openDb(':memory:'); createApp(db,loadConfig(process.env,{licenceKeyPath:':memory:',dbPath:':memory:'}),new NoneAdapter()); backupDatabase(db,process.env.MASTER_KEY,'/opt/isp/backups'); db.close(); process.exit(0)"
+          sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp -p WorkingDirectory=/opt/isp/server -p EnvironmentFile=/etc/isp/server.env -p RuntimeDirectory=aram-restore-test -p RuntimeDirectoryMode=0700 -p PrivateNetwork=yes -p ProtectSystem=strict -p NoNewPrivileges=yes /usr/bin/node /opt/isp/server/verify-backup.mjs
+          backup=$(sudo find /opt/isp/backups -maxdepth 1 -type f -name 'server-*.db.enc' -print -quit)
+          test -n "$backup"
+          sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp -p WorkingDirectory=/opt/isp/server -p EnvironmentFile=/etc/isp/server.env -p PrivateNetwork=yes /usr/bin/node src/backup.js restore "$backup" /opt/isp/data/server.db
+          sudo test -s /opt/isp/data/server.db
+          test "$(sudo stat -c '%a %U:%G' /opt/isp/data/server.db)" = '600 isp:isp'
+  recovery-bundle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash deploy/test-bundle-recovery.sh
+  disaster-recovery:
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare disposable runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wireguard-tools iptables
+          sudo install -m755 "$(command -v node)" /usr/bin/node
+      - run: bash deploy/test-disaster.sh
