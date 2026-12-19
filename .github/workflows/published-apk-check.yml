@@ -4,7 +4,8 @@ on:
     branches: [ops/recovery-108]
     paths: ['.github/workflows/published-apk-check.yml']
   workflow_dispatch:
-permissions: {}
+permissions:
+  actions: read
 jobs:
   install-published:
     runs-on: ubuntu-24.04
@@ -34,6 +35,24 @@ jobs:
               readelf -lW native.so | awk '$1=="LOAD"{print $NF}'
             fi
           done
+      - name: Find signed release builds before 1.0.8
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.name|test("^ARAM-TEK-[vV]?1[.]0[.][0-7]$")) | [.id,.name,.expired] | @tsv' > versions
+          cat versions
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          mkdir previous
+          awk '$3=="false" && !seen[$2]++' versions | while read -r id name expired; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > archive.zip
+            unzip -p archive.zip '*.apk' > "$name.apk"
+            echo "$name"
+            "$tools/apksigner" verify --print-certs "$name.apk" | grep 'certificate SHA-256 digest'
+            "$tools/aapt" dump badging "$name.apk" > prior
+            grep -F "package: name='com.ispmanager.app'" prior
+            mv "$name.apk" previous/
+          done
       - name: Install the unchanged website download on a 16 KB emulator
         run: |
           set -euo pipefail
@@ -62,5 +81,19 @@ jobs:
           trap 'adb emu kill || true' EXIT
           timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") == 1 ]]; do sleep 3; done' || { tail -40 "$RUNNER_TEMP/boot.log"; exit 1; }
           adb shell getconf PAGE_SIZE | tr -d "\r" | grep -Fx 16384
+          shopt -s nullglob
+          failed=0
+          for apk in previous/*.apk; do
+            echo "Upgrade test $apk"
+            adb install --no-incremental "$apk"
+            if adb install --no-incremental -r mobile.apk; then
+              adb shell dumpsys package com.ispmanager.app | grep -E 'versionCode=|versionName='
+            else
+              failed=1
+            fi
+            # Reset disposable emulator between independent cases only.
+            adb uninstall com.ispmanager.app
+          done
+          test "$failed" = 0
           adb install --no-incremental mobile.apk
           adb shell dumpsys package com.ispmanager.app | grep -E 'versionCode=|versionName='
