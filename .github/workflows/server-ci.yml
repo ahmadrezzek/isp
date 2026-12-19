@@ -36,6 +36,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y wireguard-tools iptables
           sudo install -m755 "$(command -v node)" /usr/bin/node
+      - name: Exercise real WireGuard peers without external networking
+        run: sudo unshare --net python3 -B deploy/check-wg-kernel.py
       - name: Install without activating services
         run: |
           sudo bash deploy/install-clean.sh --new-host
