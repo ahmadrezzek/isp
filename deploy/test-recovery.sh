@@ -16,6 +16,7 @@ root="$tmp/root"
 for f in \
   opt/isp/server/src/index.js \
   opt/isp/server/src/backup.js \
+  opt/isp/server/verify-backup.mjs \
   opt/isp/server/package.json \
   usr/local/lib/aram-wg/hub.py \
   usr/local/lib/aram-wg/stop.sh \
