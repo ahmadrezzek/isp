@@ -39,10 +39,20 @@ for name in ("etc/isp/server.env", "etc/wireguard/wg-isp.conf", "opt/isp/data/li
 for name in ("opt/isp/data/apk", "opt/isp/data/router-backups", "opt/isp/backups"):
     if not (root / name).is_dir():
         raise ValueError("Missing required directory")
-if not any(p.is_file() for p in (root / "opt/isp/backups").glob("server-*.db.enc")):
+if not any(p.is_file() and p.stat().st_size for p in (root / "opt/isp/backups").glob("server-*.db.enc")):
     raise ValueError("Missing encrypted database")
 for name in ("server.db", "server.db-wal", "server.db-shm"):
     if (root / "opt/isp/data" / name).exists():
         raise ValueError("Unexpected live database")
-with (root / ".recovery-sha256.json").open("x") as output:
-    json.dump(hashes, output, sort_keys=True, indent=2)
+# Consume tar padding so GPG can finish its integrity check even on large streams.
+while sys.stdin.buffer.read(1048576):
+    pass
+manifest = root / ".recovery-sha256.json"
+if manifest.is_file():
+    hashes.pop(manifest.name)
+    if manifest.read_bytes() != json.dumps(hashes, sort_keys=True).encode():
+        raise ValueError("Recovery manifest mismatch")
+elif os.environ.get("ARAM_ALLOW_LEGACY") == "1" and not manifest.exists():
+    print("WARNING: legacy bundle without original hashes", file=sys.stderr)
+else:
+    raise ValueError("Missing recovery manifest")
