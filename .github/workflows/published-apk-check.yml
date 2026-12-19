@@ -34,11 +34,15 @@ jobs:
               readelf -lW native.so | awk '$1=="LOAD"{print $NF}'
             fi
           done
-      - name: Install the unchanged website download on Android 15
+      - name: Install the unchanged website download on a 16 KB emulator
         run: |
           set -euo pipefail
-          image="system-images;android-35;google_apis;x86_64"
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          sdkmanager --list > "$RUNNER_TEMP/images"
+          grep -iE 'system-images;android-3[56];.*16k.*;x86_64' "$RUNNER_TEMP/images" | head -10
+          image=$(awk '$1 ~ /^system-images;android-3[56];.*16k.*;x86_64$/ {print $1}' "$RUNNER_TEMP/images" | sort -u | head -1)
+          test -n "$image"
+          echo "$image"
           sdkmanager "emulator" "$image" >/dev/null
           export ANDROID_USER_HOME="$HOME/.android"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
@@ -57,6 +61,6 @@ jobs:
           kill -0 "$pid" || { tail -40 "$RUNNER_TEMP/boot.log"; exit 1; }
           trap 'adb emu kill || true' EXIT
           timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") == 1 ]]; do sleep 3; done' || { tail -40 "$RUNNER_TEMP/boot.log"; exit 1; }
-          adb shell getconf PAGE_SIZE
+          adb shell getconf PAGE_SIZE | tr -d "\r" | grep -Fx 16384
           adb install --no-incremental mobile.apk
           adb shell dumpsys package com.ispmanager.app | grep -E 'versionCode=|versionName='
