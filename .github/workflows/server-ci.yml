@@ -71,3 +71,10 @@ jobs:
           sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp -p WorkingDirectory=/opt/isp/server -p EnvironmentFile=/etc/isp/server.env -p PrivateNetwork=yes /usr/bin/node src/backup.js restore "$backup" /opt/isp/data/server.db
           sudo test -s /opt/isp/data/server.db
           test "$(sudo stat -c '%a %U:%G' /opt/isp/data/server.db)" = '600 isp:isp'
+  recovery-bundle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash deploy/test-bundle-recovery.sh
