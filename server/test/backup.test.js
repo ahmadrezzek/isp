@@ -80,3 +80,42 @@ test('prune keeps only the newest backups', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('invalid retention preserves snapshots and pruning ignores manual copies', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'retention-'));
+  try {
+    const names = ['server-manual.db.enc','server-20261201-000000.db.enc','server-20261202-000000.db.enc'];
+    for (const name of names) writeFileSync(join(dir,name),'original');
+    for (const keep of [0,-1,NaN,Infinity,1.5]) {
+      assert.throws(() => prune(dir,keep), /BACKUP_KEEP/);
+      assert.throws(() => backupDatabase(null,KEY,dir,keep), /BACKUP_KEEP/);
+    }
+    assert.equal(readdirSync(dir).length,3);
+    assert.equal(prune(dir,1),1);
+    assert.equal(prune(dir,14),0);
+    for (const name of [names[0],names[2]]) assert.equal(readFileSync(join(dir,name),'utf8'),'original');
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('failed restores leave no database or staging files and allow retry', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'retry-'));
+  const out = join(dir,'target.db');
+  try {
+    const empty = new DatabaseSync(':memory:');
+    const invalid = backupDatabase(empty,KEY,join(dir,'bad'));
+    empty.close();
+    assert.throws(() => restoreBackup(KEY,invalid,out), /Invalid ISP/);
+    assert.equal(existsSync(out),false);
+    const db = seed(join(dir,'original.db'));
+    const file = backupDatabase(db,KEY,join(dir,'good'));
+    db.close();
+    writeFileSync(out+'-wal','preserve');
+    assert.throws(() => restoreBackup(KEY,file,out), /sidecar/);
+    assert.equal(readFileSync(out+'-wal','utf8'),'preserve');
+    assert.equal(existsSync(out),false);
+    rmSync(out+'-wal');
+    restoreBackup(KEY,file,out);
+    assert.ok(existsSync(out));
+    assert.ok(!readdirSync(dir).some(name=>name.startsWith('.restore-')));
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});
