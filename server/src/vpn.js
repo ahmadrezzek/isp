@@ -32,7 +32,7 @@ export function createVpnAccess(db, cfg, wg, log = console) {
   function entitled(accountId) {
     const a = db.prepare('SELECT disabled, activated_at FROM accounts WHERE id = ?').get(accountId);
     if (!a || a.disabled || !a.activated_at) return false;
-    return !!db.prepare("SELECT 1 FROM licences WHERE account_id = ? AND status = 'active' AND starts_at<expires_at AND julianday(expires_at)+(CASE WHEN plan='demo3' THEN 0 ELSE 3 END)>julianday(?) LIMIT 1").get(accountId, nowIso());
+    return !!db.prepare("SELECT 1 FROM licences WHERE account_id = ? AND status = 'active' AND julianday(starts_at)<=julianday('now') AND julianday(expires_at)>julianday(starts_at) AND julianday(expires_at)+(CASE WHEN plan='demo3' THEN 0 ELSE 3 END)>julianday('now') LIMIT 1").get(accountId);
   }
 
   const routerAddresses = (accountId) =>
