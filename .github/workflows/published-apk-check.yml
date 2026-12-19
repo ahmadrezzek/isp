@@ -83,17 +83,20 @@ jobs:
           adb shell getconf PAGE_SIZE | tr -d "\r" | grep -Fx 16384
           shopt -s nullglob
           failed=0
+          builds=(previous/*.apk)
+          test "${#builds[@]}" -gt 0
           for apk in previous/*.apk; do
             echo "Upgrade test $apk"
-            adb install --no-incremental "$apk"
-            if adb install --no-incremental -r mobile.apk; then
+            adb install --no-streaming --no-incremental "$apk"
+            if adb install --no-streaming --no-incremental -r mobile.apk; then
               adb shell dumpsys package com.ispmanager.app | grep -E 'versionCode=|versionName='
             else
               failed=1
             fi
             # Reset disposable emulator between independent cases only.
             adb uninstall com.ispmanager.app
+            sleep 4
           done
           test "$failed" = 0
-          adb install --no-incremental mobile.apk
+          adb install --no-streaming --no-incremental mobile.apk
           adb shell dumpsys package com.ispmanager.app | grep -E 'versionCode=|versionName='
