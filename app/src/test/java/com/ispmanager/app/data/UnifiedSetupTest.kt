@@ -32,4 +32,37 @@ class UnifiedSetupTest {
         assertEquals(SetupMode.Review,mode(groupOnly=true))
         assertEquals(SetupMode.Repair,mode(user="",scheduler=true))
     }
+
+    @Test fun retryOnceOnAutomaticLanOnly() {
+        kotlinx.coroutines.runBlocking {
+            var attempts = 0
+            var pauses = 0
+            val ok = localRouteReady(0, true, true, { pauses++ }) {
+                if (++attempts == 1) throw RouterUnreachable("timeout")
+                true
+            }
+            assertEquals(true, ok)
+            assertEquals(2, attempts)
+            assertEquals(1, pauses)
+            for ((mode, lan) in listOf(1 to true, 0 to false)) {
+                assertEquals(false, localRouteReady(mode,true,lan,{ error("unwanted retry") }) {
+                    throw RouterUnreachable("timeout")
+                })
+            }
+            assertEquals(false,localRouteReady(2,true,true) { error("VPN only") })
+            assertEquals(false,localRouteReady(0,false,true) { error("no local address") })
+            assertEquals(false,localRouteReady(0,true,true,{ error("identity rejected") }) { false })
+        }
+    }
+
+    @Test fun cancelledRouteCheckDoesNotBecomeVpnFallback() {
+        kotlinx.coroutines.runBlocking {
+            val result=runCatching {
+                localRouteReady(0,true,true,{ error("cancelled") }) {
+                    throw kotlinx.coroutines.CancellationException("route changed")
+                }
+            }
+            assertEquals(true,result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        }
+    }
 }

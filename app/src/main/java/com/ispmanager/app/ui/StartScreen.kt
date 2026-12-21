@@ -59,7 +59,7 @@ fun RouteMonitor(vm:AppViewModel) {
         val cm=ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val session=try { withContext(Dispatchers.IO){Session(ctx)} } catch(e:CancellationException){throw e} catch(_:Exception){vm.routeState.value="Disconnected";return@LaunchedEffect}
         val pin=c.certFingerprint.orEmpty()
-        suspend fun probe(target:RouterConn):Boolean {
+        suspend fun probe(target:RouterConn, reportUnreachable:Boolean=false):Boolean {
             return try {
                 val actual=RouterApi(target,4,2).identity().serial
                 val known=session.knownBoard(pin)
@@ -67,7 +67,9 @@ fun RouteMonitor(vm:AppViewModel) {
                     if(known==null && !actual.isNullOrBlank()) session.rememberBoard(pin,actual)
                     true
                 }
-            } catch(e:CancellationException){throw e} catch(_:Exception){false}
+            } catch(e:CancellationException){throw e}
+            catch(e:RouterUnreachable){if(reportUnreachable) throw e else false}
+            catch(_:Exception){false}
         }
         suspend fun choose():String {
             if(!withContext(Dispatchers.IO){session.permits(c.tunnelHost)}) {
@@ -79,7 +81,15 @@ fun RouteMonitor(vm:AppViewModel) {
                 if(!session.permits(c.tunnelHost)) return "Licence unavailable"
             }
             if(!c.useHttps || pin.isBlank()) return "Verify HTTPS in router settings"
-            if(mode!=2 && c.host!=c.tunnelHost && probe(c)) {
+            val hasLan = cm.allNetworks.any { network ->
+                val caps = cm.getNetworkCapabilities(network)
+                caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                    (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+            }
+            if(localRouteReady(mode,c.host.isNotBlank() && c.host!=c.tunnelHost,hasLan) {
+                    probe(c,reportUnreachable=true)
+                }) {
                 withContext(Dispatchers.IO){runCatching { if(PhoneVpn.isUp(ctx)) PhoneVpn.down(ctx) }}
                 return "Local network"
             }
@@ -116,7 +126,7 @@ fun RouteMonitor(vm:AppViewModel) {
                     if(next==0L || physical!=last) vm.routeState.value="Connecting…"
                     val result=try { choose() } catch(e:CancellationException){throw e} catch(_:Exception){"Disconnected"}
                     ensureActive()
-                    if(vm.activeId.value!=c.id) return@repeatOnLifecycle
+                    if(vm.activeConn()!=c || vm.routeMode.value!=mode || vm.retryRoute.value!=retry) return@repeatOnLifecycle
                     val changed=result!=old || vm.routeState.value=="Connecting…"
                     vm.routeState.value=result
                     if(changed && result in listOf("Local network","Connected via VPN")) vm.beginSession(result=="Connected via VPN")

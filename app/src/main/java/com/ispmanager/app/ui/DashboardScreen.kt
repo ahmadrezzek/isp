@@ -89,7 +89,7 @@ fun DashboardScreen(
     val connected = route=="Local network" || route=="Connected via VPN"
 
     val routerKey by vm.activeId.collectAsStateWithLifecycle()
-    val counts by androidx.compose.runtime.produceState<Pair<Int,Int>?>(null, routerKey, connected, owner) {
+    val counts by androidx.compose.runtime.produceState<Pair<Int,Int>?>(null, routerKey, route, owner) {
         value = null
         if (connected) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
@@ -100,7 +100,7 @@ fun DashboardScreen(
     }
 
     // Live data: a sample every 2 seconds, the client list again every 30 seconds, only while visible.
-    LaunchedEffect(connected,routerKey) {
+    LaunchedEffect(route,routerKey,owner) {
         if (!connected) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             vm.loadDashboard()
