@@ -5,6 +5,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun reminderMatchesNameAccountAndFormattedNumbers(){
+        fun matches(q:String)=matchesReminder(q,"أحمد","Client32","093 700","96393700")
+        for(q in listOf("","أحم","client٣٢","٠٩٣-٧","۹۶۳۹۳")) assertEquals(true,matches(q))
+        assertEquals(false,matches("unrelated93"))
+    }
     @Test fun widgetKeepsPriorityAndPaginates(){
         assertEquals(listOf(listOf(5),listOf(2),listOf(0)),widgetPages("5,2,5,0,9",96))
         assertEquals(listOf(listOf(5,2,0)),widgetPages("5,2,0",200))

@@ -79,6 +79,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
     val top = totals.maxOrNull()?.takeIf { it > 0 } ?: 1.0
 
     val router by vm.activeId.collectAsStateWithLifecycle()
+    var searching by remember(router){mutableStateOf(false)}
     var query by remember(router){mutableStateOf("")}
     var selected by remember(router){mutableStateOf(emptySet<String>())}
     val eligible=unpaid.filter { whatsappNumber(it.info.phone).isNotEmpty() }.map { it.id }.toSet()
@@ -245,16 +246,15 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
             if (unpaid.isEmpty()) {
                 Text("Nobody is late this month.", color = Ui.Muted)
             }
-            androidx.compose.material3.OutlinedTextField(value=query,onValueChange={query=it},
+            OutlinedButton(onClick={searching=!searching;query=""}){
+                Text(if(searching) phrase("إغلاق البحث","Close search") else phrase("بحث","Search"))
+            }
+            if(searching) androidx.compose.material3.OutlinedTextField(value=query,onValueChange={query=it},
                 modifier=Modifier.fillMaxWidth(),singleLine=true,
                 label={Text(phrase("بحث بالاسم أو المستخدم أو الهاتف","Name, username or phone"))},
                 trailingIcon={if(query.isNotEmpty()) androidx.compose.material3.TextButton(onClick={query=""}){Text("×")}})
-            val needle=normalizeDigits(query.trim())
-            val digits=needle.filter{it.isDigit()}
             val visible=unpaid.filter { s ->
-                normalizeDigits(s.label).contains(needle,true) || normalizeDigits(s.username).contains(needle,true) ||
-                (digits.isNotEmpty() && needle.none{it.isLetter()} &&
-                    (whatsappNumber(s.info.phone).contains(digits) || normalizeDigits(s.info.phone).filter{it.isDigit()}.contains(digits)))
+                com.ispmanager.app.data.matchesReminder(query,s.label,s.username,s.info.phone,whatsappNumber(s.info.phone))
             }.sortedBy { it.info.day ?: 99 }
             val recipients=unpaid.filter{it.id in selected && it.id in eligible}
             if(recipients.isNotEmpty()) Row {

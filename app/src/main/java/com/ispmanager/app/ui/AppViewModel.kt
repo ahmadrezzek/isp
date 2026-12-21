@@ -182,6 +182,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val resource = MutableStateFlow<ResourceInfo?>(null)
     val backups = MutableStateFlow<List<RouterFile>>(emptyList())
     val events = MutableStateFlow<List<AlertEvent>>(emptyList())
+    private var runningOperations=0
     val loading = MutableStateFlow(false)
     val message = MutableStateFlow<String?>(null)
 
@@ -857,15 +858,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         viewModelScope.launch {
+            runningOperations++
             loading.value = true
             try {
                 block(a)
                 ok?.let { message.value = it }
                 onDone?.invoke()
             } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
-                message.value = e.message ?: tr("Request failed")
+                if(apiCache?.second===a) message.value = when(e){
+                    is com.ispmanager.app.data.RouterUnreachable -> if(language.value==Lang.AR) "تعذر الوصول إلى الراوتر. افحص الاتصال." else "Router unreachable. Check the connection."
+                    is com.ispmanager.app.data.RouterException -> if(e.code in listOf(401,403)) e.message ?: tr("Request failed") else tr("Router error %s.",e.code)
+                    is java.io.IOException, is org.json.JSONException -> tr("Request failed")
+                    else -> e.message?.takeIf{it.length<180 && !it.contains("Exception")} ?: tr("Request failed")
+                }
             } finally {
-                loading.value = false
+                runningOperations--
+                loading.value = runningOperations>0
             }
         }
     }
@@ -1034,6 +1042,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "logout.html" to com.ispmanager.app.data.buildLogoutPage(skin, data)
         )
         viewModelScope.launch {
+            runningOperations++
             loading.value = true
             try {
                 val directory = hotspotHtmlDirectoryOrDefault(a)
@@ -1047,10 +1056,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 logAct(tr("Hotspot pages pushed to the router"), "hotspot.pages_push", true)
                 onDone(Result.success(Unit))
-            } catch (e: Exception) {
+            } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) {
                 onDone(Result.failure(e))
             } finally {
-                loading.value = false
+                runningOperations--
+                loading.value = runningOperations>0
             }
         }
     }
@@ -1069,6 +1079,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         viewModelScope.launch {
+            runningOperations++
             loading.value = true
             try {
                 val directory = hotspotHtmlDirectoryOrDefault(a)
@@ -1078,10 +1089,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 logAct(tr("Hotspot pages restored"), "hotspot.pages_restore", true)
                 onDone(Result.success(Unit))
-            } catch (e: Exception) {
+            } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) {
                 onDone(Result.failure(e))
             } finally {
-                loading.value = false
+                runningOperations--
+                loading.value = runningOperations>0
             }
         }
     }
@@ -1549,7 +1561,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         if (now - gatewayAt > 60_000 || (monitorGateway.value == null && now - gatewayAt > 15_000)) {
             gatewayAt = now
-            try { monitorGateway.value = a.defaultGateway() } catch (e: Exception) { /* keep the last one */ }
+            try {
+                val gateway=a.defaultGateway()
+                if(apiCache?.second!==a) return
+                monitorGateway.value=gateway
+            } catch(e:kotlinx.coroutines.CancellationException){throw e} catch(_:Exception){}
         }
         val targets = mapOf(
             "google" to "8.8.8.8",
@@ -1584,7 +1600,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }.awaitAll()
         }
-        monitor.value = readings.toMap()
+        if(apiCache?.second===a) monitor.value = readings.toMap()
     }
 
     // ---- profiles ----------------------------------------------------------
@@ -1659,7 +1675,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun tickDashboard() {
         val a = api() ?: return
         try {
-            if (wanName.value == null) wanName.value = resolveWan(a)
+            if (wanName.value == null) {
+                val resolved=resolveWan(a)
+                if(apiCache?.second!==a) return
+                wanName.value=resolved
+            }
             val wan = wanName.value
             if (wan != null) {
                 val t = a.trafficNow(listOf(wan))[wan]
@@ -1843,6 +1863,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun clearRouterData() {
         routerLatencyMs.value=null
         lastRefresh.value=null
+        monitor.value=emptyMap()
+        monitorGateway.value=null
+        gatewayAt=0L
         dashError.value = null
         salesStore=salesFor(activeId.value)
         sales.value=salesStore.all()

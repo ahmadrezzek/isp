@@ -171,12 +171,15 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     LaunchedEffect(message) {
         message?.let {
+            if(it.contains("Coroutine was cancelled",true) || it.contains("CancellationException")){
+                vm.message.value=null
+                return@LaunchedEffect
+            }
             val canUndo = vm.undo.value != null
             vm.message.value = null
             scope.launch {
                 val result = snackbar.showSnackbar(
-                    if(it.contains("Coroutine was cancelled",true) || it.contains("CancellationException"))
-                        tr("Request failed") else it,
+                    it,
                     actionLabel = if (canUndo) tr("Undo") else null,
                     duration = if (canUndo) SnackbarDuration.Long else SnackbarDuration.Short
                 )
