@@ -67,6 +67,23 @@ try:
     hub.apply(rows)
     check()
     print('Two isolated account paths verified',flush=True)
+    # Simulate a router getting a new UDP mapping on WAN recovery.
+    # The other customer's tunnel must remain usable throughout.
+    def endpoint():
+        return dict(line.split('\t',1) for line in
+                    run('wg','show',hub.IF,'endpoints').splitlines())[rows[0]['pub']]
+    old=endpoint()
+    # Use an available port different from all active peers in this isolated namespace.
+    used={int(run(*ns,'wg','show','test'+str(i),'listen-port')) for i,ns in enumerate(nodes)}
+    port=next(n for n in range(29000,29010) if n not in used)
+    run(*nodes[0],'wg','set','test0','listen-port',str(port))
+    ping(nodes[3],rows[1]['ip'])
+    ping(nodes[0],'10.99.0.1')
+    hub.apply(rows)
+    if endpoint()==old or not endpoint().endswith(':'+str(port)):
+        raise RuntimeError('Hub failed to retain the new router endpoint')
+    check()
+    print('Router UDP endpoint change and account isolation verified',flush=True)
     hub.apply([])
     if hub.live():
         raise RuntimeError('stale peers after controller timeout cleanup')

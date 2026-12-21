@@ -43,6 +43,9 @@ export function pushService(db,cfg,live,send=cfg.pushSender){
   CREATE TABLE IF NOT EXISTS push_watch(router INTEGER PRIMARY KEY REFERENCES routers(id) ON DELETE CASCADE, snapshot TEXT);
   CREATE TRIGGER IF NOT EXISTS push_relogin AFTER UPDATE OF token_hash ON devices BEGIN DELETE FROM push_devices WHERE device=OLD.id; END;
   CREATE TRIGGER IF NOT EXISTS push_replaced AFTER UPDATE OF serial ON routers BEGIN DELETE FROM push_watch WHERE router=OLD.id; END;`);
+  // A server outage also ages last_seen. Allow one 60s heartbeat plus a
+  // 30s scan interval before evaluating missed heartbeats after restart.
+  const routerReadyAt=Date.now()+90000;
   let busy=false,last='idle';
   if(!send&&process.env.CREDENTIALS_DIRECTORY&&process.env.ARAM_FCM==='1'){
     try{send=googleSender(process.env.CREDENTIALS_DIRECTORY+'/firebase.json')}
@@ -88,6 +91,7 @@ export function pushService(db,cfg,live,send=cfg.pushSender){
       if(days!==1&&(days!==3||l.plan==='demo3'))continue;
       queue(l.account_id,'licence','ينتهي ترخيص الراوتر '+l.serial+(days===1?' خلال 24 ساعة':' خلال 3 أيام'),'lic:'+l.id+':'+l.expires_at+':'+days,null,4*86400000);
     }
+    if(now<routerReadyAt)return;
     for(const r of db.prepare("SELECT * FROM routers WHERE public_key IS NOT NULL AND last_seen IS NOT NULL AND julianday(last_seen)<=julianday('now')-3.0/1440").all()){
       if(eligible(db,r)?.status==='active')queue(r.account_id,'router','انقطع اتصال الخادم بالراوتر '+r.name+' منذ 3 دقائق أو أكثر','router:'+r.id+':'+r.last_seen,null,30*86400000);
     }
@@ -120,7 +124,10 @@ export function pushService(db,cfg,live,send=cfg.pushSender){
     busy=true;
     try{
       const now=Date.now();
-      const rows=db.prepare('SELECT * FROM push_queue WHERE due<=? AND expires>? ORDER BY due,id LIMIT 100').all(now,now);
+      // Filter before LIMIT so old outage alerts cannot block other jobs.
+      const rows=db.prepare(`SELECT * FROM push_queue WHERE due<=? AND expires>?
+        AND (? OR event NOT LIKE 'router:%') ORDER BY due,id LIMIT 100`)
+        .all(now,now,Number(now>=routerReadyAt));
       for(let i=0;i<rows.length;i+=8)await Promise.all(rows.slice(i,i+8).map(deliver));
     }finally{busy=false}
   }
