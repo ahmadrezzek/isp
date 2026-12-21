@@ -19,7 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import com.ispmanager.app.data.tr
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -78,6 +78,11 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
     val totals = months.map { d -> active.filter { paidIn(it, d) }.sumOf { fee(it) } }
     val top = totals.maxOrNull()?.takeIf { it > 0 } ?: 1.0
 
+    val router by vm.activeId.collectAsStateWithLifecycle()
+    var query by remember(router){mutableStateOf("")}
+    var selected by remember(router){mutableStateOf(emptySet<String>())}
+    val eligible=unpaid.filter { whatsappNumber(it.info.phone).isNotEmpty() }.map { it.id }.toSet()
+    LaunchedEffect(eligible){selected=selected.intersect(eligible)}
     fun remind(s: Subscriber) {
         val number = whatsappNumber(s.info.phone)
         if (number.isEmpty()) {
@@ -103,6 +108,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
         val uri = Uri.parse("https://wa.me/$number?text=" + Uri.encode(text))
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+            selected=selected-s.id
         } catch (e: ActivityNotFoundException) {
             vm.message.value = tr("No app can open WhatsApp links.")
         }
@@ -239,7 +245,26 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
             if (unpaid.isEmpty()) {
                 Text("Nobody is late this month.", color = Ui.Muted)
             }
-            unpaid.sortedBy { it.info.day ?: 99 }.forEach { s ->
+            androidx.compose.material3.OutlinedTextField(value=query,onValueChange={query=it},
+                modifier=Modifier.fillMaxWidth(),singleLine=true,
+                label={Text(phrase("بحث بالاسم أو المستخدم أو الهاتف","Name, username or phone"))},
+                trailingIcon={if(query.isNotEmpty()) androidx.compose.material3.TextButton(onClick={query=""}){Text("×")}})
+            val needle=normalizeDigits(query.trim())
+            val digits=needle.filter{it.isDigit()}
+            val visible=unpaid.filter { s ->
+                normalizeDigits(s.label).contains(needle,true) || normalizeDigits(s.username).contains(needle,true) ||
+                (digits.isNotEmpty() && needle.none{it.isLetter()} &&
+                    (whatsappNumber(s.info.phone).contains(digits) || normalizeDigits(s.info.phone).filter{it.isDigit()}.contains(digits)))
+            }.sortedBy { it.info.day ?: 99 }
+            val recipients=unpaid.filter{it.id in selected && it.id in eligible}
+            if(recipients.isNotEmpty()) Row {
+                OutlinedButton(onClick={remind(recipients.first())}){
+                    Text(phrase("فتح التالي في واتساب","Next in WhatsApp")+" ("+recipients.size+")")
+                }
+                androidx.compose.material3.TextButton(onClick={selected=emptySet()}){Text(phrase("إلغاء","Clear"))}
+            }
+            if(visible.isEmpty() && unpaid.isNotEmpty()) Text(phrase("لا توجد نتائج","No matches"))
+            visible.forEach { s ->
                 Surface(
                     color = Ui.Card,
                     shape = RoundedCornerShape(14.dp),
@@ -260,7 +285,9 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                                 fontSize = 12.sp
                             )
                         }
-                        OutlinedButton(onClick = { remind(s) }) { Text("WhatsApp", fontSize = 13.sp) }
+                        androidx.compose.material3.Checkbox(checked=s.id in selected,enabled=s.id in eligible,
+                            onCheckedChange={selected=if(it) selected+s.id else selected-s.id})
+                        OutlinedButton(enabled=selected.isEmpty() || s.id in selected,onClick = { remind(s) }) { Text("WhatsApp", fontSize = 13.sp) }
                     }
                 }
             }

@@ -26,7 +26,14 @@ fun ConnectionBadge(vm:AppViewModel) {
     var details by remember { mutableStateOf(false) }
     val c=vm.activeConn() ?: return
     val color=when(state){"Local network"->Ui.Good;"Connected via VPN"->Color(0xff3185ee);"Connecting…"->Color(0xffcf8700);else->Ui.Bad}
-    OutlinedButton(onClick={details=true}) { Text("● "+tr(state),color=color) }
+    val latency by vm.routerLatencyMs.collectAsStateWithLifecycle()
+    OutlinedButton(onClick={details=true}) {
+        Column {
+            Text("● "+tr(state),color=color)
+            if(state=="Local network" || state=="Connected via VPN")
+                latency?.let { Text("Ping · "+it+" ms",color=Ui.Muted) }
+        }
+    }
     val mode by vm.routeMode.collectAsStateWithLifecycle()
     if(details) androidx.compose.material3.AlertDialog(
         onDismissRequest={details=false},
@@ -125,6 +132,15 @@ fun RouteMonitor(vm:AppViewModel) {
             return "Disconnected"
         }
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val events=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+            val callback=object:ConnectivityManager.NetworkCallback(){
+                override fun onAvailable(network:Network){events.trySend(Unit)}
+                override fun onLost(network:Network){events.trySend(Unit)}
+                override fun onLinkPropertiesChanged(network:Network,linkProperties:LinkProperties){events.trySend(Unit)}
+            }
+            val watching=runCatching { cm.registerNetworkCallback(NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),callback) }.isSuccess
+            try {
             var last=""
             var next=0L
             while(isActive) {
@@ -144,7 +160,11 @@ fun RouteMonitor(vm:AppViewModel) {
                     last=physical
                     next=android.os.SystemClock.elapsedRealtime()+if(result=="Disconnected") 10000L else 30000L
                 }
-                delay(3000)
+                if(withTimeoutOrNull(if(watching) 10000L else 3000L){events.receive()}!=null) delay(350L)
+            }
+            } finally {
+                if(watching) runCatching { cm.unregisterNetworkCallback(callback) }
+                events.close()
             }
         }
     }

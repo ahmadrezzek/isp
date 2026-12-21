@@ -102,11 +102,12 @@ fun ConnectionMonitorCard(vm: AppViewModel) {
     val owner = LocalLifecycleOwner.current
     var edit by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    val router by vm.activeId.collectAsStateWithLifecycle()
+    LaunchedEffect(router,owner) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 vm.tickMonitor()
-                delay(4000)
+                delay(20000)
             }
         }
     }

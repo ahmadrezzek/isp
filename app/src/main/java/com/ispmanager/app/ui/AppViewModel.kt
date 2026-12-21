@@ -194,6 +194,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Live traffic of the subscriber page, as (download, upload) bits per second. */
     val subTraffic = MutableStateFlow<List<Pair<Long, Long>>>(emptyList())
 
+    val routerLatencyMs=MutableStateFlow<Long?>(null)
+    val lastRefresh=MutableStateFlow<Long?>(null)
+    private val loadLock=kotlinx.coroutines.sync.Mutex()
+    private var refreshing:RouterApi?=null
     private var apiCache: Pair<RouterConn, RouterApi>? = null
     private var portTick = 0
     private var dashTick = 0
@@ -221,6 +225,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Called once the way to reach the router is ready. */
     fun beginSession(outsideNetwork: Boolean) {
         dashError.value = null
+        routerLatencyMs.value=null
         appPrefs.outsideNetwork = outsideNetwork
         outside.value = outsideNetwork
         apiCache = null
@@ -866,6 +871,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun load(a: RouterApi) {
+        loadLock.lock()
+        try { if(apiCache?.second===a) loadSnapshot(a) } finally { loadLock.unlock() }
+    }
+
+    private suspend fun loadSnapshot(a: RouterApi) {
         val secrets = a.listSecrets()
         val active = a.listActive().associateBy { it.optString("name") }
         val profs = a.listProfiles()
@@ -908,17 +918,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 lastReason = o.optString("last-disconnect-reason")
             )
         }.sortedBy { it.label.lowercase() }
+        lastRefresh.value=System.currentTimeMillis()
         widget.save(subscribers.value.count { it.online }, subscribers.value.size, sectors.value.count { it.isDown })
         StatusWidget.refresh(application)
     }
 
-    fun refresh() = exec { a -> load(a) }
+    fun refresh() = exec { a -> refreshOnce(a) }
+    private suspend fun refreshOnce(a:RouterApi) {
+        if(refreshing===a) return
+        refreshing=a
+        try { load(a) } finally { if(refreshing===a) refreshing=null }
+    }
 
     /** Refresh without the loading bar, used by the dashboard timer. */
     fun refreshQuiet() {
         val a = api() ?: return
         viewModelScope.launch {
-            try { load(a) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { /* the next tick tries again */ }
+            try { refreshOnce(a) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { /* the next tick tries again */ }
         }
     }
 
@@ -1645,16 +1661,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (wan != null) {
                 val t = a.trafficNow(listOf(wan))[wan]
                 // On the WAN port, rx is what comes in from the provider (download).
+                if(apiCache?.second!==a) return
                 if (t != null) wanHistory.value = (wanHistory.value + (t.first to t.second)).takeLast(WAN_SAMPLES)
             }
             if (dashTick % 5 == 0) {
-                resource.value = a.resources()
+                val start=android.os.SystemClock.elapsedRealtime()
+                val sample=a.resources()
+                if(apiCache?.second!==a) return
+                routerLatencyMs.value=android.os.SystemClock.elapsedRealtime()-start
+                resource.value = sample
                 updateTopUsers(a)
             }
             dashError.value = null
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if (apiCache?.second !== a) return
+            routerLatencyMs.value=null
             dashError.value = when ((e as? com.ispmanager.app.data.RouterException)?.code) {
                 401 -> tr("Wrong username or password (401).")
                 403 -> tr("This user has no permission for that action (403).")
@@ -1816,6 +1838,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearRouterData() {
+        routerLatencyMs.value=null
+        lastRefresh.value=null
         dashError.value = null
         salesStore=salesFor(activeId.value)
         sales.value=salesStore.all()

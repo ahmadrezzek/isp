@@ -61,6 +61,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     vm: AppViewModel,
@@ -132,7 +133,12 @@ fun DashboardScreen(
 
     val dateText = today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale(language.code)))
 
-    Column(Modifier.fillMaxSize()) {
+    val updated by vm.lastRefresh.collectAsStateWithLifecycle()
+    androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+        isRefreshing=loading,
+        onRefresh={ if(connected) vm.refresh() else vm.retryRoute.value++ },
+        modifier=Modifier.fillMaxSize()
+    ) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(0.dp)
@@ -148,11 +154,13 @@ fun DashboardScreen(
                             )
                         )
                     )
-                    .padding(horizontal = 20.dp, vertical = 20.dp)
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    InlineSupport()
-                    RouterSelector(vm)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)){RouterSelector(vm)}
+                        InlineSupport()
+                    }
                     // Top row: lang + settings
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -174,9 +182,17 @@ fun DashboardScreen(
                     // Title + router status
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.weight(1f)) {
-                            Text("Overview", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = Ui.Text)
+                            Text("Overview", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Ui.Text)
                         }
                         ConnectionBadge(vm)
+                    }
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Box(Modifier.weight(1f)){
+                            Text(phrase("آخر تحديث ","Updated ")+(updated?.let {
+                                java.text.SimpleDateFormat("HH:mm:ss",Locale.getDefault()).format(java.util.Date(it))
+                            } ?: "—"),fontSize=12.sp,color=Ui.Muted)
+                        }
+                        Diagnostics(vm)
                     }
                 }
             }
@@ -406,10 +422,10 @@ internal fun RouterSelector(vm:AppViewModel, enabled:Boolean=true) {
     val list by vm.connections.collectAsStateWithLifecycle()
     val current by vm.activeId.collectAsStateWithLifecycle()
     val dialog=remember { androidx.compose.runtime.mutableStateOf(false) }
-    if(list.size<2) return
+    if(list.isEmpty()) return
     val selected=list.firstOrNull { it.id==current }
-    OutlinedButton(onClick={dialog.value=true},enabled=enabled,modifier=Modifier.fillMaxWidth()){
-        Text(phrase("تبديل الراوتر · ","Switch router · ")+(selected?.name ?: tr("Select a linked router"))+" · "+(selected?.tunnelHost ?: selected?.host.orEmpty()))
+    OutlinedButton(onClick={dialog.value=true},enabled=enabled && list.size>1){
+        Text((selected?.name?.takeIf{it.isNotBlank()} ?: selected?.host ?: tr("Select a linked router"))+if(list.size>1) " ▾" else "")
     }
     if(dialog.value) ChoiceDialog(title=tr("My routers"),options=list,
         optionLabel={it.name+" · "+(it.tunnelHost ?: it.host)},
