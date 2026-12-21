@@ -14,7 +14,8 @@ import sys
 import tempfile
 
 SOURCE = Path('/root/aram-migration/migration.py')
-PIN = '8ab8673625edbdb1835441bcf11b7984588777dd89ccd4c9c73e507c72bfec27'
+PIN = 'e090327282808f78c50b3a96db5f6066c4131018b8e181be826dfc8776ae926b'
+LEGACY_PIN = '8ab8673625edbdb1835441bcf11b7984588777dd89ccd4c9c73e507c72bfec27'
 BASE = Path('/etc/aram-local')
 PROGRAM = BASE/'local-backup.py'
 UNIT = Path('/etc/systemd/system/aram-local.service')
@@ -51,12 +52,13 @@ def require(ok, msg):
         raise SystemExit(msg)
 
 def engine(src):
-    require(hashlib.sha256(src.read_bytes()).hexdigest()==PIN,'Unexpected migration.py')
+    require(hashlib.sha256(src.read_bytes()).hexdigest() in (PIN,LEGACY_PIN),'Unexpected migration.py')
     spec = importlib.util.spec_from_file_location('migration',src)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     # DIRS still captures all Netplan files. Desktop need not have cloud-init.
-    m.FILES.remove('etc/netplan/50-cloud-init.yaml')
+    if 'etc/netplan/50-cloud-init.yaml' in m.FILES:
+        m.FILES.remove('etc/netplan/50-cloud-init.yaml')
     return m
 
 def digest(path):
