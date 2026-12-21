@@ -22,10 +22,11 @@ UNITS = 'etc/systemd/system/'
 FILES = ['etc/isp/server.env', 'etc/isp/firebase.json', 'etc/wireguard/wg-isp.conf',
          'etc/caddy/Caddyfile', 'opt/isp/data/licence-signing.pem',
          'usr/local/lib/aram-wg/hub.py', 'usr/local/lib/aram-wg/stop.sh',
-         'etc/netplan/50-cloud-init.yaml', 'etc/default/ufw',
+         'etc/default/ufw',
          'usr/lib/systemd/system/caddy.service'] + [UNITS + x for x in (
              'isp-server.service', 'isp-server.service.d/70-aram-fcm.conf',
              'aram-wg.service', 'isp-backup.service', 'isp-backup.timer')]
+# Include all Netplan files without requiring a cloud-init filename on Desktop.
 DIRS = ['opt/isp/server', 'opt/isp/data/apk', 'opt/isp/data/router-backups',
         'opt/isp/backups', 'etc/isp', 'etc/wireguard', 'etc/caddy', 'var/lib/caddy',
         'usr/local/lib/aram-wg', 'etc/netplan', 'etc/ufw', UNITS+'isp-server.service.d']
