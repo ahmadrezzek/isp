@@ -154,7 +154,7 @@ jobs:
             readelf -lW "$lib" | awk '$1=="LOAD"{print $NF}' | python3 -c 'import sys; values=[int(x,16) for x in sys.stdin]; print(values); sys.exit(not values or min(values)<16384)' || bad=1
           done
           test "$bad" = 0
-      - name: Install and update with an ephemeral test signer on Android 15
+      - name: Sign two test builds without production keys
         run: |
           set -euo pipefail
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
@@ -167,8 +167,36 @@ jobs:
           sign_test first
           gradle :app:assembleRelease -PversionCode=3 --console=plain
           sign_test second
-          image="system-images;android-35;google_apis;x86_64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ephemeral-install-test
+          retention-days: 1
+          path: |
+            ${{ runner.temp }}/first.apk
+            ${{ runner.temp }}/second.apk
+  android-install:
+    needs: apk-compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        api: [26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ephemeral-install-test
+          path: ${{ runner.temp }}
+      - name: Install, upgrade and launch
+        env:
+          API: ${{ matrix.api }}
+        run: |
+          set -euo pipefail
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          image="system-images;android-$API;google_apis;x86_64"
+          sdkmanager --list > "$RUNNER_TEMP/images"
+          if ! grep -Fq "$image " "$RUNNER_TEMP/images"; then image="system-images;android-$API;default;x86_64"; fi
           sdkmanager "emulator" "$image" >/dev/null
           export ANDROID_USER_HOME="$HOME/.android"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
@@ -187,7 +215,11 @@ jobs:
           kill -0 "$pid" || { tail -40 "$RUNNER_TEMP/boot.log"; exit 1; }
           trap 'adb emu kill || true' EXIT
           timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") == 1 ]]; do sleep 3; done' || { tail -40 "$RUNNER_TEMP/boot.log"; exit 1; }
-          adb shell getconf PAGE_SIZE
+          adb shell getconf PAGE_SIZE || true
           adb install "$RUNNER_TEMP/first.apk"
           adb install -r "$RUNNER_TEMP/second.apk"
           adb shell dumpsys package com.ispmanager.app | grep 'versionCode=3 '
+          adb shell am start -W -n com.ispmanager.app/.MainActivity | grep 'Status: ok'
+          sleep 5
+          adb shell pidof com.ispmanager.app
+
