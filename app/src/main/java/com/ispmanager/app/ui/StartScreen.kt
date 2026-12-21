@@ -2,6 +2,8 @@ package com.ispmanager.app.ui
 
 import android.net.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -19,30 +21,39 @@ import kotlinx.coroutines.*
 private val modes=listOf("Automatic connection","Local network only","VPN only")
 
 @Composable
-fun StartScreen(vm:AppViewModel,onReady:()->Unit) {
-    val mode by vm.routeMode.collectAsStateWithLifecycle()
-    Column(Modifier.fillMaxSize().padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        Bar("Connection mode")
-        modes.forEachIndexed { index,label ->
-            OutlinedButton(onClick={vm.changeRoute(index);onReady()},modifier=Modifier.fillMaxWidth()){
-                Text((if(index==mode) "✓ " else "")+tr(label))
-            }
-        }
-    }
-}
-
-@Composable
 fun ConnectionBadge(vm:AppViewModel) {
     val state by vm.routeState.collectAsStateWithLifecycle()
     var details by remember { mutableStateOf(false) }
     val c=vm.activeConn() ?: return
     val color=when(state){"Local network"->Ui.Good;"Connected via VPN"->Color(0xff3185ee);"Connecting…"->Color(0xffcf8700);else->Ui.Bad}
     OutlinedButton(onClick={details=true}) { Text("● "+tr(state),color=color) }
-    if(details) ConfirmDialog(tr("Connection mode"),listOf(c.name,tr(state),when(state){
-        "Local network"->c.host
-        "Connected via VPN"->c.tunnelHost.orEmpty()
-        else->""
-    }).joinToString("\n"),tr("Try again"),onConfirm={details=false;vm.retryRoute.value++},onDismiss={details=false})
+    val mode by vm.routeMode.collectAsStateWithLifecycle()
+    if(details) androidx.compose.material3.AlertDialog(
+        onDismissRequest={details=false},
+        title={Text(tr("Connection mode"))},
+        text={
+            Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text(c.name)
+                Text(tr(state),color=color)
+                val address=when(state){
+                    "Local network"->c.host
+                    "Connected via VPN"->c.tunnelHost.orEmpty()
+                    else->""
+                }
+                if(address.isNotBlank()) Text(address)
+                modes.forEachIndexed { index,label ->
+                    OutlinedButton(onClick={details=false;vm.changeRoute(index)},modifier=Modifier.fillMaxWidth()){
+                        Text((if(index==mode) "✓ " else "")+tr(label))
+                    }
+                }
+            }
+        },
+        confirmButton={
+            androidx.compose.material3.TextButton(onClick={details=false;vm.retryRoute.value++}) {
+                Text(tr("Try again"))
+            }
+        }
+    )
 }
 
 @Composable

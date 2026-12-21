@@ -72,8 +72,6 @@ sealed interface Screen {
     data object AddRouter : Screen
     data object Routers : Screen
     data class RouterScript(val id: Int) : Screen
-    /** Connection preferences. */
-    data object Start : Screen
     /** First-time router setup done by the app itself. */
     data object SetupWizard : Screen
     data object ServerBackups : Screen
@@ -199,7 +197,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 Screen.DishTools -> Screen.List
                 is Screen.Detail -> Screen.List
                 is Screen.RouterScript -> Screen.Routers
-                Screen.RouterSettings, Screen.Activity, Screen.ApiGuide, Screen.AddRouter, Screen.Routers, Screen.Start, Screen.SetupWizard, Screen.ServerBackups -> Screen.Settings
+                Screen.RouterSettings, Screen.Activity, Screen.ApiGuide, Screen.AddRouter, Screen.Routers, Screen.SetupWizard, Screen.ServerBackups -> Screen.Settings
                 else -> Screen.Home
             }
         )
@@ -280,7 +278,6 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                     onApiGuide = { go(Screen.ApiGuide) },
                     onAddRouter = { go(Screen.AddRouter) },
                     onRouters = { go(Screen.Routers) },
-                    onChooseLocation = { go(Screen.Start) },
                     onServerBackups = { go(Screen.ServerBackups) }
                 )
                 is Screen.Detail -> DetailScreen(
@@ -319,7 +316,6 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 Screen.Activity -> ActivityScreen(vm, onBack = { go(Screen.Settings) })
                 Screen.ApiGuide -> ApiGuideScreen(onBack = { go(Screen.Settings) })
                 Screen.AddRouter -> AddRouterScreen(onDone = { go(Screen.Routers) })
-                Screen.Start -> StartScreen(vm, onReady = { go(Screen.Home) })
                 Screen.ServerBackups -> ServerBackupsScreen(vm=vm,tunnel=vm.activeConn()?.tunnelHost,onBack = { go(Screen.Settings) })
                 Screen.Routers -> RoutersScreen(
                     onBack = { go(Screen.Settings) },

@@ -108,7 +108,7 @@ private fun SettingsHub(onPage: (String) -> Unit, summary: String) {
 }
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit, onAddRouter: () -> Unit, onRouters: () -> Unit, onChooseLocation: () -> Unit, onServerBackups: () -> Unit) {
+fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit, onAddRouter: () -> Unit, onRouters: () -> Unit, onServerBackups: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { MonitorPrefs(context) }
     val subs by vm.subscribers.collectAsStateWithLifecycle()
@@ -224,10 +224,6 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
                 Text("Build " + version, color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp))
             } else when (page) {
                 "router" -> {
-                    SectionCard("Connection mode") {
-                        ConnectionBadge(vm)
-                        OutlinedButton(onClick=onChooseLocation,modifier=Modifier.fillMaxWidth()){Text("Connection mode")}
-                    }
                     MenuItem(Icons.Filled.Router, "Router setup wizard", "Link or repair a router", onSetupWizard)
                     MenuItem(Icons.Filled.Router, "Router connection", "Address, port, username and password. Switch between routers", onRouter)
                     MenuItem(Icons.Filled.VpnKey, "Limited router user", "Create a safer user for this app instead of admin", onApiGuide)
