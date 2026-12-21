@@ -175,7 +175,8 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
             vm.message.value = null
             scope.launch {
                 val result = snackbar.showSnackbar(
-                    it,
+                    if(it.contains("Coroutine was cancelled",true) || it.contains("CancellationException"))
+                        tr("Request failed") else it,
                     actionLabel = if (canUndo) tr("Undo") else null,
                     duration = if (canUndo) SnackbarDuration.Long else SnackbarDuration.Short
                 )

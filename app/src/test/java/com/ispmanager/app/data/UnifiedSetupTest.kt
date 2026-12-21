@@ -5,6 +5,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun widgetKeepsPriorityAndPaginates(){
+        assertEquals(listOf(listOf(5),listOf(2),listOf(0)),widgetPages("5,2,5,0,9",96))
+        assertEquals(listOf(listOf(5,2,0)),widgetPages("5,2,0",200))
+        assertEquals(listOf(0,1,2,3),widgetPages("",0).flatten())
+    }
     private fun mode(registered:Boolean=false, tunnel:Boolean=false, scheduler:Boolean=false,
                      user:String?=null, cert:Boolean=false, groupOnly:Boolean=false, saved:Boolean=false) =
         RouterLifecycle.setupMode(registered,tunnel,scheduler,user,cert,groupOnly,saved)

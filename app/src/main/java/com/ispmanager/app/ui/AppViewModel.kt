@@ -920,7 +920,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }.sortedBy { it.label.lowercase() }
         lastRefresh.value=System.currentTimeMillis()
         widget.save(subscribers.value.count { it.online }, subscribers.value.size, sectors.value.count { it.isDown })
-        StatusWidget.refresh(application)
+        activeConn()?.let { c ->
+            StatusWidget.publish(application,c.id,subscribers.value.count{it.online},subscribers.value.size,
+                subscribers.value.count{!it.disabled && !it.online},sectors.value.count{it.isDown},wanHistory.value.lastOrNull())
+        }
     }
 
     fun refresh() = exec { a -> refreshOnce(a) }
