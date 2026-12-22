@@ -85,6 +85,18 @@ class UnifiedSetupTest {
         assertEquals(SetupMode.Repair,mode(user="",scheduler=true))
     }
 
+    @Test fun handoverIgnoresOrderingAndKeepsRetryDeadlines(){
+        val a=routeFingerprint(mapOf("1" to listOf("b","a"),"2" to emptyList()))
+        assertEquals(a,routeFingerprint(mapOf("2" to emptyList(),"1" to listOf("a","b"))))
+        assertEquals(false,a==routeFingerprint(mapOf("1" to listOf("a","b"))))
+        assertEquals(false,a==routeFingerprint(mapOf("1" to listOf("c"),"2" to emptyList())))
+        assertEquals(30000L,routePollDelay(true,false,30000L))
+        assertEquals(10000L,routePollDelay(true,true,30000L))
+        assertEquals(3000L,routePollDelay(false,false,30000L))
+        assertEquals(800L,routePollDelay(true,false,800L))
+        assertEquals(350L,routePollDelay(true,false,-1L))
+    }
+
     @Test fun retryOnceOnAutomaticLanOnly() {
         kotlinx.coroutines.runBlocking {
             var attempts = 0

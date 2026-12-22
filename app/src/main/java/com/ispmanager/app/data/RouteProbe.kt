@@ -38,3 +38,12 @@ internal fun List<LicenceCheck.Window>.routerGrants(ip:String?, serial:String?, 
 
 internal fun List<LicenceCheck.Window>.uniqueTunnel(serial:String,now:Long):String? =
     routerGrants(null,serial,now).map{it.ip}.filter{it.isNotBlank() && it!="null"}.distinct().singleOrNull()
+
+// Network enumeration order can change without a real handover.
+internal fun routeFingerprint(networks:Map<String,List<String>>):String =
+    networks.toSortedMap().entries.joinToString("|"){ (id,addresses) ->
+        id+"="+addresses.sorted().joinToString(",")
+    }
+
+internal fun routePollDelay(watching:Boolean,vpn:Boolean,remaining:Long):Long =
+    remaining.coerceIn(350L,when { !watching -> 3000L; vpn -> 10000L; else -> 30000L })

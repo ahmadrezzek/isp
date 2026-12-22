@@ -233,7 +233,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- the router's ARAM-TEK setup, checked every time the app connects ------------------------
 
-    private var setupChecking = false
+    private var setupChecking:RouterApi? = null
 
     /**
      * Looks at what the router should have for ARAM-TEK (the tunnel, the heartbeat, the two backup schedulers) and
@@ -242,14 +242,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun checkSetup() {
         val a = api() ?: return
-        if (setupChecking) return
-        setupChecking = true
+        if (setupChecking===a) return
+        setupChecking = a
+        val selected=activeConn() ?: return
+        val generation=retryRoute.value
+        fun current()=generation==retryRoute.value && selected==activeConn() && apiCache?.second===a && routeState.value in listOf("Local network","Connected via VPN")
         viewModelScope.launch {
             try {
                 val token = session.token ?: return@launch
                 val rows = withContext(Dispatchers.IO) { ServerApi.routers(token) }
                 if (rows.length() == 0) return@launch
-                val host=activeConn()?.tunnelHost
+                if(!current() || session.token!=token)return@launch
+                val host=selected.tunnelHost
                 val row=(0 until rows.length()).map { rows.getJSONObject(it) }.singleOrNull {
                     if(host.isNullOrBlank()) rows.length()==1 else it.optString("tunnel_ip")==host
                 } ?: return@launch
@@ -260,8 +264,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val linkedSerial = if (row.isNull("serial")) "" else row.optString("serial")
                 if (serial != null && linkedSerial.isNotBlank() && !serial.equals(linkedSerial, ignoreCase = true)) return@launch
                 if (!a.matchesHubIdentity(row.optString("public_key"))) return@launch
+                if(!current() || session.token!=token)return@launch
                 val specs = withContext(Dispatchers.IO) { ServerApi.schedulerSpecs(token, routerId) }
+                if(!current() || session.token!=token)return@launch
                 val report = a.inspectSetup(specs)
+                if(!current() || session.token!=token)return@launch
                 if (!report.tunnelThere) {
                     message.value = tr("The router's tunnel is missing, so the app cannot reach it from outside. Run the router setup again.")
                 }
@@ -271,7 +278,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     message.value = tr("The router's backup schedules are missing and cannot be restored from here: %s. Run the router setup again.", names)
                     return@launch
                 }
+                if(!current() || session.token!=token)return@launch
                 val fixed = a.repairSchedulers(report.problems, report.token)
+                if(!current() || session.token!=token)return@launch
                 val text = fixed.joinToString(" · ") { SetupHealth.label(it) }
                 message.value = tr("The router's setup was corrected: %s", text)
                 logAct(tr("Corrected the router's setup: %s", text), "router.setup.repair", true)
@@ -282,9 +291,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: com.ispmanager.app.data.ServerException) {
                 // The server is not reachable, or does not have this yet; the next connection checks again.
             } catch (e: Exception) {
-                message.value = tr("Could not check the router's setup: %s", e.message ?: tr("Request failed"))
+                if(current()) message.value = tr("Could not check the router's setup: %s", e.message ?: tr("Request failed"))
             } finally {
-                setupChecking = false
+                if(setupChecking===a)setupChecking=null
             }
         }
     }
