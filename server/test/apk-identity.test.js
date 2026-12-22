@@ -13,7 +13,7 @@ test('missing signer configuration blocks publishing',async()=>{
   await assert.rejects(verify(signer,manifest,{}),{status:503});
 });
 test('rejects unexpected signer, extra signer and missing v2',async()=>{
-  for(const signed of [signer.replaceAll('ab','cd'),signer+'\n'+signer,signer.replace('true','false')])
+  for(const signed of [signer.replaceAll('ab','cd'),signer+'\n'+signer.replace('ab','cd'),signer+'\nNumber of signers: 2',signer.replace('true','false')])
     await assert.rejects(verify(signed),{status:422});
 });
 test('rejects incorrect package, version, code, debug and unparseable manifest',async()=>{

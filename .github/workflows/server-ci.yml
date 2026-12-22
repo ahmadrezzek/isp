@@ -176,7 +176,10 @@ jobs:
           gradle :app:assembleRelease -PversionCode=3 --console=plain
           sign_test second
           export ANDROID_TOOLS_DIR="$tools"
-          export APK_SIGNER_SHA256=$("$tools/apksigner" verify --print-certs "$RUNNER_TEMP/first.apk" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')
+          "$tools/apksigner" verify --verbose --print-certs "$RUNNER_TEMP/first.apk"
+          "$tools/aapt" dump badging "$RUNNER_TEMP/second.apk" | grep '^package:'
+          APK_SIGNER_SHA256=$(keytool -exportcert -alias ci -keystore "$RUNNER_TEMP/ci.jks" -storepass ephemeral | sha256sum | cut -d' ' -f1)
+          export APK_SIGNER_SHA256
           node --input-type=module <<'JS'
           import {verifyApkIdentity} from './server/src/apk-identity.js';
           import assert from 'node:assert/strict';
