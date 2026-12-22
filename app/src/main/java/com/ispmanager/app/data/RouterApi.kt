@@ -22,7 +22,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
-open class RouterException(message: String, val code: Int = 0) : Exception(message)
+open class RouterException(message: String, val code: Int = 0, val endpoint:String="") : Exception(message)
 
 /** The router did not answer at all (no connection, timeout, TLS failure), as opposed to answering with an error. */
 class RouterUnreachable(message: String) : RouterException(message)
@@ -105,7 +105,7 @@ class RouterApi(
             try {
                 client.newCall(request).execute().use { response ->
                     val text = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) throw RouterException(errorText(response.code, text), response.code)
+                    if (!response.isSuccessful) throw RouterException(errorText(response.code, text), response.code,setupEndpoint(path))
                     text
                 }
             } catch (e: RouterException) {
@@ -714,8 +714,16 @@ class RouterApi(
     // Used only by the setup wizard, with the router's admin login typed in by the person. Nothing here is saved.
     // Every call can be repeated safely: it finds what is already there and updates it.
 
+    private var setupResource:JSONObject?=null
+    internal suspend fun verifySetupResource() {
+        val resource=setupRead("/system/resource")
+        resource.getString("version")
+        setupResource=resource
+    }
+
     suspend fun identity(): RouterIdentity {
-        val res = JSONObject(call("GET", "/system/resource"))
+        val res = setupResource ?: JSONObject(call("GET", "/system/resource"))
+        setupResource=null
         val board = try { JSONObject(call("GET", "/system/routerboard")) } catch (e: RouterException) { null }
         val serial = board?.optString("serial-number")?.trim()?.takeIf { it.isNotBlank() }
         return RouterIdentity(serial, res.optString("board-name", "RouterOS"), res.optString("version"))

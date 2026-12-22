@@ -5,6 +5,37 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun setupReadRecoversOnlyAReadOnly500(){
+        kotlinx.coroutines.runBlocking {
+            val calls=mutableListOf<String>()
+            val result=setupRead("/system/resource"){method,path->
+                calls.add("$method $path")
+                if(method=="GET")throw RouterException("internal",500)
+                """[{"version":"7.20.8"}]"""
+            }
+            assertEquals("7.20.8",result.getString("version"))
+            assertEquals(listOf("GET /system/resource","POST /system/resource/print"),calls)
+            for(code in listOf(401,403,404)){
+                val failure=runCatching{setupRead("/system/clock"){method,_->
+                    assertEquals("GET",method)
+                    throw RouterException("private",code)
+                }}.exceptionOrNull()
+                assertEquals(code,(failure as RouterException).code)
+            }
+            assertEquals(true,runCatching{setupRead("/certificate/import"){_,_->error("write")}}.exceptionOrNull() is IllegalArgumentException)
+            assertEquals("REST /system/clock",setupEndpoint("/system/clock/print?private"))
+            assertEquals("REST",setupEndpoint("/unknown/private"))
+        }
+    }
+    @Test fun promptOnlyForConfirmedLegacyTrustSetting(){
+        val settings=singletonReply("""[{"builtin-trust-anchors":"not-trusted"}]""")
+        assertEquals(true,legacyTrust("7.20.8 (long-term)",settings))
+        assertEquals(false,legacyTrust("7.21",settings))
+        assertEquals(false,legacyTrust("7.18",settings))
+        assertEquals(false,legacyTrust("7.20.8",settings.put("builtin-trust-anchors","trusted")))
+        assertEquals(true,runCatching{singletonReply("[{},{}]")}.isFailure)
+    }
+
     @Test fun setupDoesNotRequireDefaultAdminOrFullGroupName(){
         fun check(group:String,policy:String)=missingSetupPolicies("operator",listOf(
             org.json.JSONObject().put("name","operator").put("group",group)

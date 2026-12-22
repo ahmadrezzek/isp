@@ -121,6 +121,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
     var progress by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
     var restPrompt by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
+    var trustRetry by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
     var rootPrompt by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
     var confirmSetup by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -198,6 +199,10 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                         val answer=kotlinx.coroutines.CompletableDeferred<Boolean>()
                         restPrompt=answer
                         try { answer.await() } finally { restPrompt=null }
+                    }, retryTrust={
+                        val answer=kotlinx.coroutines.CompletableDeferred<Boolean>()
+                        trustRetry=answer
+                        try { answer.await() } finally { trustRetry=null }
                     }, approveRoot={
                         val answer=kotlinx.coroutines.CompletableDeferred<Boolean>()
                         rootPrompt=answer
@@ -390,6 +395,14 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     text={ Text(phrase("الوصول الآمن معطل. هل تسمح بتفعيل rest-secure؟ تأكد أن جدار الحماية يحصر الوصول بشبكة الإدارة أو VPN.","Enable rest-secure? Confirm your firewall limits access to the management network or VPN.")) },
                     confirmButton={TextButton(onClick={answer.complete(true)}){Text(phrase("تفعيل","Enable"))}},
                     dismissButton={TextButton(onClick={answer.complete(false)}){Text("Cancel")}})
+            }
+            trustRetry?.let { answer ->
+                androidx.compose.material3.AlertDialog(onDismissRequest={answer.complete(false)},
+                    title={Text(phrase("تعذّر التحقق من شهادة الخادم","Server certificate not trusted"))},
+                    text={Text(phrase("الثقة بالجذور المدمجة معطلة. يمكن لمدير الراوتر مراجعة builtin-trust-anchors في WinBox. تفعيلها يوسّع الثقة لخدمات أخرى. لن يغيّر التطبيق هذا الإعداد. بعد المراجعة أعد الفحص أو انتقل لخيار الشهادة المنفردة.",
+                        "Built-in roots are disabled. An administrator can review builtin-trust-anchors in WinBox. Enabling it expands trust for other services. The app will not change it. Retry after review or see the single certificate option."))},
+                    confirmButton={TextButton(onClick={answer.complete(true)}){Text(phrase("إعادة الفحص","Retry check"))}},
+                    dismissButton={TextButton(onClick={answer.complete(false)}){Text(phrase("خيار الشهادة","Certificate option"))}})
             }
             rootPrompt?.let { answer ->
                 androidx.compose.material3.AlertDialog(onDismissRequest={answer.complete(false)},title={ Text("Trust ISRG Root X1 on this router?") },

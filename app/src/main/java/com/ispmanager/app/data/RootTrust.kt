@@ -73,12 +73,21 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     private suspend fun roots(api:RouterApi)=api.objects(api.call("GET","/certificate?.proplist=.id,fingerprint,trusted"))
         .filter { it.optString("fingerprint").replace(":","").equals(digest,true) }
 
-    suspend fun check(api:RouterApi,approve:suspend ()->Boolean) {
-        val clock=JSONObject(api.call("GET","/system/clock"))
+    suspend fun check(api:RouterApi,version:String,retryTrust:suspend ()->Boolean,approve:suspend ()->Boolean) {
+        val clock=api.setupRead("/system/clock")
         if(runCatching { clockOK(clock,Instant.now()) }.getOrNull()==false)
             throw SetupFailure(tr("Check the phone and router clocks. Sync the time before retrying."))
-        try { probe(api); return } catch(e:RouterException) {
+        suspend fun verified():Boolean = try { probe(api); true } catch(e:RouterException) {
             if(!missing(e.message.orEmpty()) || e.code==401 || e.code==403)throw e
+            false
+        }
+        if(verified())return
+        if(RouterSetup.versionAtLeast(version,7,19) && !RouterSetup.versionAtLeast(version,7,21)){
+            val settings=try{api.setupRead("/certificate/settings")}
+                catch(e:RouterUnreachable){throw e}
+                catch(e:RouterException){if(e.code==401)throw e else null}
+                catch(_:SetupFailure){null}
+            if(settings!=null && legacyTrust(version,settings) && retryTrust() && verified())return
         }
         if(roots(api).isNotEmpty())throw SetupFailure(tr("ISRG Root X1 already exists. Check its trust settings and the server chain."))
         if(!approve())throw SetupFailure(tr("Certificate import cancelled."))

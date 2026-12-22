@@ -109,12 +109,13 @@ object RouterSetup {
             val api=RouterApi(conn,readSeconds=120,connectSeconds=input.policy.timeout.toLong())
             attempts.add((if(https)"HTTPS" else "HTTP")+":$port")
             try {
-                api.systemSummary()
+                api.verifySetupResource()
                 return api
             } catch(e:RouterException) {
                 if(known!=null && api.seenFingerprint?.equals(known,ignoreCase=true)==false)
                     throw SetupFailure(tr("Router certificate mismatch."))
                 when(e.code) {
+                    500 -> throw SetupFailure("REST /system/resource [500] · "+tr("Request failed"))
                     401 -> throw SetupFailure(tr("Wrong username or password (401)."))
                     403 -> if(https && input.method==SetupMethod.Auto && register!=null && input.allowPlainHttp) return null else throw SetupFailure(tr("This login has no permission for the setup. Use the admin login of the router."))
                 }
@@ -167,7 +168,7 @@ object RouterSetup {
      * Runs the whole setup. [report] is told about each step as it starts and ends.
      * Returns the connection to save: the limited user, the secure port, the pinned certificate and the tunnel address.
      */
-    suspend fun run(input: SetupInput, session: Session, repair:Boolean=true, approveRest:suspend ()->Boolean={false}, approveRoot:suspend ()->Boolean={false}, report: (SetupStep, StepState, String) -> Unit): RouterConn {
+    suspend fun run(input: SetupInput, session: Session, repair:Boolean=true, approveRest:suspend ()->Boolean={false}, approveRoot:suspend ()->Boolean={false}, retryTrust:suspend ()->Boolean={false}, report: (SetupStep, StepState, String) -> Unit): RouterConn {
         val token = session.token ?: throw SetupFailure(tr("Sign in again"))
         var step = SetupStep.Connect
         var temporary:SetupBridge?=null
@@ -182,9 +183,7 @@ object RouterSetup {
             if(!adminApi.connection().useHttps){
                 val path="/ip/service/webserver"
                 suspend fun secure():String {
-                    val raw=adminApi.call("GET",path).trim()
-                    val obj=if(raw.startsWith("[")) org.json.JSONArray(raw).optJSONObject(0) else JSONObject(raw)
-                    return obj?.optString("rest-secure").orEmpty()
+                    return adminApi.setupRead(path).optString("rest-secure")
                 }
                 val value=try { secure() } catch(e:RouterException){
                     if(e.code==404 || (e.code==400 && e.message.orEmpty().contains("no such command",true))) "" else throw e
@@ -198,7 +197,7 @@ object RouterSetup {
                 }
             }
             try {
-                RootTrust.check(adminApi,approveRoot)
+                RootTrust.check(adminApi,ident.version,retryTrust,approveRoot)
             } catch(e:RouterException) {
                 val ar=I18n.current==Lang.AR
                 if(e is RouterUnreachable)throw SetupFailure(fetchMessage(FetchIssue.LINK,0,ar))
@@ -208,7 +207,7 @@ object RouterSetup {
                     RootTrust.missing(e.message.orEmpty()) -> fetchMessage(FetchIssue.TLS,e.code,ar)
                     else -> if(ar)"تعذّر إكمال فحص الساعة والشهادات." else "Clock and certificate checks could not complete."
                 }
-                throw SetupFailure(reason+" ["+e.code+"]")
+                throw SetupFailure(e.endpoint+" ["+e.code+"] · "+reason)
             }
             report(step, StepState.Done, "${ident.model} · v${ident.version} · REST ${adminApi.connection().port}")
 
@@ -385,7 +384,7 @@ object RouterSetup {
             report(step, StepState.Failed, msg)
             throw SetupFailure(msg)
         } catch (e: RouterException) {
-            val msg = e.message ?: tr("Request failed")
+            val msg = if(step==SetupStep.Connect && e.code>0) e.endpoint+" ["+e.code+"] · "+tr("Request failed") else e.message ?: tr("Request failed")
             report(step, StepState.Failed, msg)
             throw SetupFailure(msg)
         } finally {
