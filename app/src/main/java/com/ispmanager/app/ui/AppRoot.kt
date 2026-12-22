@@ -323,7 +323,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 Screen.Activity -> ActivityScreen(vm, onBack = { go(Screen.Settings) })
                 Screen.ApiGuide -> ApiGuideScreen(onBack = { go(Screen.Settings) })
                 Screen.AddRouter -> AddRouterScreen(onDone = { go(Screen.Routers) })
-                Screen.ServerBackups -> ServerBackupsScreen(vm=vm,tunnel=vm.activeConn()?.tunnelHost,onBack = { go(Screen.Settings) })
+                Screen.ServerBackups -> ServerBackupsScreen(vm=vm,onBack = { go(Screen.Settings) })
                 Screen.Routers -> RoutersScreen(
                     onBack = { go(Screen.Settings) },
                     onAdd = { go(Screen.AddRouter) },

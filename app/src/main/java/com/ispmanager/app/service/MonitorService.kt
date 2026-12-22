@@ -140,7 +140,7 @@ class MonitorService : Service() {
                     val sampled=if(prefs.liveWan)widgetRate?.current(accountScope,conn.id,
                         AppPrefs(this).wanPort,android.os.SystemClock.elapsedRealtime()) else null
                     runCatching { StatusWidget.publish(this,conn.id,online,total,offline,snap.sectors.count{it.isDown},sampled,monitor=true) }
-                    maybeBackup(api)
+                    maybeBackup(api,::stillCurrent)
                     if(stillCurrent())maybeSalesReports(api)
                     if (System.currentTimeMillis() - lastSectorRead > 120_000L && !readingSectors) {
                         lastSectorRead = System.currentTimeMillis()
@@ -256,21 +256,31 @@ class MonitorService : Service() {
     }
 
     /** Once a day, when the user turned it on: save a backup on the router and keep the last 7. */
-    private suspend fun maybeBackup(api: RouterApi) {
+    private suspend fun maybeBackup(api: RouterApi,current:()->Boolean) {
         val prefs = AppPrefs(this)
         if (!prefs.autoBackup) return
         val times=getSharedPreferences(accountFile("report_times_"+api.connection().id),0)
         if (System.currentTimeMillis() - times.getLong("backup",0L) < 23 * 3600_000L) return
+        if(System.currentTimeMillis()-times.getLong("backupAttempt",0L) in 0L until 900000L)return
         try {
-            api.createBackup("isp-auto-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm")))
-            times.edit().putLong("backup",System.currentTimeMillis()).apply()
-            val autos = api.listBackupFiles().filter { it.name.startsWith("isp-auto-") }
-                .sortedByDescending { it.name }
-            // Each backup is two files (.backup and .rsc), so 14 files = 7 days.
-            autos.drop(14).forEach { try { api.deleteFile(it.id) } catch (e: Exception) { /* keep going */ } }
-        } catch (e: Exception) {
-            // Try again at the next check.
-        }
+            com.ispmanager.app.data.BackupGate.exclusive {
+                if(!current())return@exclusive
+                times.edit().putLong("backupAttempt",System.currentTimeMillis()).apply()
+                val name="isp-auto-"+LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
+                api.createBackup(name)
+                if(!current())return@exclusive
+                val files=api.listBackupFiles()
+                if(!current() || !com.ispmanager.app.data.backupPairExists(files,name))return@exclusive
+                times.edit().putLong("backup",System.currentTimeMillis()).apply()
+                val old=com.ispmanager.app.data.expiredAutoBackups(files)
+                if(old.any{it.name.startsWith(name+".")})return@exclusive
+                for(file in old){
+                    if(!current())return@exclusive
+                    api.deleteFile(file.id)
+                }
+            }
+        } catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){ /* Never prune if backup or listing failed. */ }
     }
 
     private fun contentIntent(): PendingIntent = PendingIntent.getActivity(

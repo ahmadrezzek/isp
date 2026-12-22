@@ -5,6 +5,41 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun restoreNeverRetriesAndRejectsStaleTargets(){
+        kotlinx.coroutines.runBlocking {
+            var calls=0
+            assertEquals(RestoreOutcome.UNKNOWN,requestRestore({true}){calls++;throw RouterUnreachable("timeout")})
+            assertEquals(1,calls)
+            assertEquals(RestoreOutcome.REJECTED,requestRestore({true}){throw RouterException("denied",403)})
+            assertEquals(RestoreOutcome.UNKNOWN,requestRestore({true}){throw RouterException("unknown",500)})
+            assertEquals(RestoreOutcome.ACCEPTED,requestRestore({true}){})
+            assertEquals(true,runCatching{requestRestore({false}){calls++}}.isFailure)
+            assertEquals(1,calls)
+            val cancel=kotlinx.coroutines.CancellationException()
+            assertEquals(cancel,runCatching{BackupGate.exclusive{throw cancel}}.exceptionOrNull())
+            assertEquals(true,BackupGate.exclusive{assertEquals(false,BackupGate.exclusive{error("overlap")})})
+        }
+    }
+
+    @Test fun incompleteOrAmbiguousTransfersCannotRestartRouter(){
+        val row=org.json.JSONObject().put("name","a.backup").put("size","123")
+        val files=org.json.JSONArray().put(row)
+        assertEquals(true,stagedBackupMatches(files,"a.backup",123))
+        assertEquals(false,stagedBackupMatches(files,"a.backup",124))
+        assertEquals(false,stagedBackupMatches(files,"b.backup",123))
+        assertEquals(false,stagedBackupMatches(files.put(row),"a.backup",123))
+    }
+
+    @Test fun retentionCountsCompletePairsAndIgnoresOtherFiles(){
+        fun pair(base:String)=listOf("backup","rsc").map { RouterFile("$base.$it",12L,"","$base.$it") }
+        val sets=(1..8).flatMap{pair("isp-auto-2026010$it-1200")}
+        val unowned=pair("isp-auto-manual")+pair("isp-app-20260109-1200")+pair("isp-auto-20251332-2561")
+        val partial=pair("isp-auto-20260109-120000").take(1)
+        val empty=pair("isp-auto-20260110-120000").map{it.copy(sizeBytes=0)}
+        assertEquals(sets.take(2),expiredAutoBackups(sets+unowned+partial+empty))
+        assertEquals(emptyList<RouterFile>(),expiredAutoBackups(sets.drop(2)+partial+empty))
+    }
+
     @Test fun sectorStorageNeverGuessesBetweenRoutersWithSameHost(){
         assertEquals("one",legacySectorOwner("one",listOf("one")))
         assertEquals("",legacySectorOwner("one",listOf("one","two")))

@@ -1886,12 +1886,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- backup, events ------------------------------------------------------
 
     fun createBackup() = exec(tr("Backup saved on the router")) { a ->
-        val name = "isp-app-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
-        a.createBackup(name)
-        backups.value = a.listBackupFiles()
+        val started=com.ispmanager.app.data.BackupGate.exclusive {
+            val name="isp-app-"+LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))+"-"+java.util.UUID.randomUUID().toString().take(6)
+            a.createBackup(name)
+            if(apiCache?.second!==a)return@exclusive
+            val files=a.listBackupFiles()
+            if(apiCache?.second!==a)return@exclusive
+            backups.value=files
+            check(com.ispmanager.app.data.backupPairExists(files,name)){
+                phrase("تعذر تأكيد اكتمال ملفي النسخة. راجع الملفات قبل إعادة المحاولة.","Both backup files could not be verified. Check Files before retrying.")
+            }
+        }
+        check(started){phrase("توجد عملية نسخ أو استعادة قيد التنفيذ.","A backup or restore is already running.")}
     }
 
-    fun loadBackups() = exec { a -> backups.value = a.listBackupFiles() }
+    fun loadBackups() = exec { a -> backups.readFor(a){a.listBackupFiles()} }
 
     fun refreshEvents() {
         events.value = eventLog.all()
@@ -1965,6 +1974,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         gatewayAt=0L
         dashError.value = null
         undo.value=null
+        backups.value=emptyList()
         cards.value=emptyList()
         bindings.value=emptyList()
         salesStore=salesFor(activeId.value)
