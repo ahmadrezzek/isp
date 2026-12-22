@@ -124,3 +124,34 @@ test('router still missing after restart receives one alert, then recovery rearm
   p.scan();await p.flush();
   assert.equal(sent.length,2);
 });
+
+test('pending update becomes obsolete after the phone updates or the release changes',async t=>{
+  const {p,sent,db,activate}=setup(t);
+  activate({version_code:2,version_name:'2.0'});
+  p.scan();
+  const binding=db.prepare('SELECT binding FROM push_devices WHERE device=1').get().binding;
+  assert.ok(p.register(1,{token:'1'.repeat(50),binding,build:2}));
+  await p.flush();
+  assert.equal(sent.length,0);
+  activate({version_code:3,version_name:'3.0'});
+  p.scan();
+  activate({version_code:2,version_name:'2.0'});
+  await p.flush();
+  assert.equal(sent.length,0);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM push_queue WHERE due IS NOT NULL").get().n,0);
+});
+
+test('a queued outage is dropped if the router licence ends before delivery',async t=>{
+  const {p,sent,db}=setup(t);
+  db.exec("INSERT INTO routers(account_id,name,serial,tunnel_index,tunnel_ip,public_key,last_seen,created_at) VALUES(1,'Test','ABC',2,'10.99.0.2','pub',datetime('now','-4 minute'),'2025')");
+  db.exec("INSERT INTO licences(account_id,serial,plan,status,starts_at,expires_at,created_at) VALUES(1,'ABC','paid','active','2025-01-01',datetime('now','+10 days'),'2025')");
+  const ready=Date.now()+91000;
+  t.mock.method(Date,'now',()=>ready);
+  p.scan();
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM push_queue WHERE event LIKE 'router:%'").get().n,1);
+  db.exec("INSERT INTO licences(account_id,serial,plan,status,starts_at,expires_at,created_at) VALUES(1,'OTHER','paid','active','2025-01-01',datetime('now','+10 days'),'2025')");
+  db.exec("UPDATE licences SET expires_at=datetime('now','-7 days')");
+  await p.flush();
+  assert.equal(sent.length,0);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM push_queue WHERE event LIKE 'router:%'").get().n,0);
+});

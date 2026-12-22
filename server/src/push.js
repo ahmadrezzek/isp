@@ -99,13 +99,22 @@ export function pushService(db,cfg,live,send=cfg.pushSender){
   async function deliver(row){
     const current=db.prepare('SELECT p.*,d.account_id,a.disabled FROM push_devices p JOIN devices d ON d.id=p.device JOIN accounts a ON a.id=d.account_id WHERE p.device=?').get(row.device);
     let status='skipped';
-    if(row.event.startsWith('router:')&&!db.prepare("SELECT 1 FROM routers WHERE id=? AND last_seen=? AND public_key IS NOT NULL").get(Number(row.event.split(':')[1]),row.event.split(':').slice(2).join(':'))) {
-      db.prepare('DELETE FROM push_queue WHERE id=?').run(row.id);
-      return;
+    // Recheck against current records after retries and between delivery batches.
+    if(!db.prepare("SELECT 1 FROM push_queue WHERE id=? AND device=? AND due IS NOT NULL AND expires>?").get(row.id,row.device,Date.now()))return;
+    const discard=()=>{db.prepare('DELETE FROM push_queue WHERE id=?').run(row.id)};
+    if(!current)return discard();
+    if(row.event.startsWith('apk:')){
+      const code=Number(row.event.slice(4));
+      if(code!==live()?.version_code || current.build>=code)return discard();
     }
-    if(row.event.startsWith('lic:')&&!db.prepare("SELECT 1 FROM licences WHERE id=? AND expires_at=? AND status='active' AND julianday(expires_at)>julianday('now')").get(Number(row.event.split(':')[1]),row.event.split(':').slice(2,-1).join(':'))) {
-      db.prepare('DELETE FROM push_queue WHERE id=?').run(row.id);
-      return;
+    if(row.event.startsWith('router:')){
+      const [,id,...seen]=row.event.split(':');
+      const router=db.prepare("SELECT id,account_id,serial FROM routers WHERE id=? AND account_id=? AND last_seen=? AND public_key IS NOT NULL")
+        .get(Number(id),current.account_id,seen.join(':'));
+      if(!router || eligible(db,router)?.status!=='active')return discard();
+    }
+    if(row.event.startsWith('lic:')&&!db.prepare("SELECT 1 FROM licences WHERE id=? AND account_id=? AND expires_at=? AND status='active' AND julianday(expires_at)>julianday('now')").get(Number(row.event.split(':')[1]),current.account_id,row.event.split(':').slice(2,-1).join(':'))) {
+      return discard();
     }
     if(current&&!current.disabled&&!expiredAccount(db,current.account_id)){
       try{
