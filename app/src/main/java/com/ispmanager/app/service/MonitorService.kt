@@ -74,7 +74,7 @@ class MonitorService : Service() {
         } else {
             startForeground(ONGOING_ID, note)
         }
-        if(!account.permits(null)){ stopSelf();return START_NOT_STICKY }
+        if(!account.hasActiveLicence()){ stopSelf();return START_NOT_STICKY }
         val settings = MonitorPrefs(this)
         if (!settings.enabled) { job?.cancel(); job = null }
         else if (job?.isActive != true) job = scope.launch { loop() }
@@ -102,11 +102,11 @@ class MonitorService : Service() {
         var lastSectorRead = 0L
 
         while (kotlin.coroutines.coroutineContext.isActive && prefs.enabled) {
-            if(accountScope!=accountFile("widget_v2") || !account.permits(null)){stopSelf();return}
+            if(accountScope!=accountFile("widget_v2") || !account.hasActiveLicence()){stopSelf();return}
             val outside = try { com.ispmanager.app.data.AppPrefs(this).outsideNetwork } catch (e: Exception) { false }
             val conn = try {
                 val store = ConnectionStore(this)
-                store.loadAll().firstOrNull { it.id == store.loadActiveId() }?.takeIf { account.permits(it.tunnelHost) }?.forMode(outside)
+                store.loadAll().firstOrNull { it.id == store.loadActiveId() }?.takeIf { account.permitsRouter(it) }?.takeIf { !outside || !it.tunnelHost.isNullOrBlank() }?.forMode(outside)
             } catch (e: Exception) {
                 null // the encrypted store can fail to open on some phones; try again next round
             }
@@ -124,7 +124,7 @@ class MonitorService : Service() {
                     lastSectorRead=0L
                 }
                 fun stillCurrent()=accountScope==accountFile("widget_v2") &&
-                    runCatching { ConnectionStore(this).loadActiveId()==conn.id && account.permits(conn.tunnelHost) }.getOrDefault(false)
+                    runCatching { ConnectionStore(this).loadActiveId()==conn.id && account.permitsRouter(conn) }.getOrDefault(false)
                 try {
                     val api = RouterApi(conn)
                     val snap = Monitor.poll(api)
@@ -138,7 +138,7 @@ class MonitorService : Service() {
                     // The monitor does not sample WAN traffic. Never label an older speed as fresh.
                     runCatching { StatusWidget.publish(this,conn.id,online,total,offline,snap.sectors.count{it.isDown},null,monitor=true) }
                     maybeBackup(api)
-                    maybeSalesReports(api)
+                    if(stillCurrent())maybeSalesReports(api)
                     if (System.currentTimeMillis() - lastSectorRead > 120_000L && !readingSectors) {
                         lastSectorRead = System.currentTimeMillis()
                         readingSectors = true
@@ -200,27 +200,34 @@ class MonitorService : Service() {
     private suspend fun maybeSalesReports(api: RouterApi) {
         val prefs = AppPrefs(this)
         if (!prefs.salesReports) return
+        val router=api.connection()
+        val scopeName=accountFile("report_times_"+router.id)
+        val times=getSharedPreferences(scopeName,0)
         val now = LocalDateTime.now()
         val today = now.toLocalDate()
         val late = now.toLocalTime() >= java.time.LocalTime.of(23, 55)
         val dayTarget = if (late) today else today.minusDays(1)
         val monthTarget = if (late && today.plusDays(1).month != today.month) java.time.YearMonth.from(today) else java.time.YearMonth.from(today).minusMonths(1)
         // The first run only marks the current position, so nothing old is reported.
-        if (prefs.lastDailyReport.isEmpty()) { prefs.lastDailyReport = dayTarget.toString(); prefs.lastMonthlyReport = monthTarget.toString(); return }
-        val dayDue = prefs.lastDailyReport < dayTarget.toString()
-        val monthDue = prefs.lastMonthlyReport < monthTarget.toString()
+        if (!times.contains("day")) {
+            times.edit().putString("day",dayTarget.toString()).putString("month",monthTarget.toString()).apply()
+            return
+        }
+        val dayDue = times.getString("day","").orEmpty() < dayTarget.toString()
+        val monthDue = times.getString("month","").orEmpty() < monthTarget.toString()
         if (!dayDue && !monthDue) return
 
-        val store = com.ispmanager.app.data.SalesStore(this)
-        try { store.recordCards(api.listCards()) } catch (e: Exception) { /* no hotspot on this router */ }
+        val store = com.ispmanager.app.data.SalesStore.forRouter(this,router.id)
+        try { store.recordCards(api.listCards()) } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { /* no hotspot on this router */ }
+        if(scopeName!=accountFile("report_times_"+router.id) || ConnectionStore(this).loadActiveId()!=router.id)return
         val unit = com.ispmanager.app.data.CardTemplate(this).unit()
         if (dayDue) {
-            sendReport(tr("Sales of %s", dayTarget.toString()), salesLine(store.all().filter { it.date == dayTarget.toString() }, unit), 7001)
-            prefs.lastDailyReport = dayTarget.toString()
+            sendReport(router.name+" · "+tr("Sales of %s", dayTarget.toString()), salesLine(store.all().filter { it.date == dayTarget.toString() }, unit), 7001,scopeName)
+            times.edit().putString("day",dayTarget.toString()).apply()
         }
         if (monthDue) {
-            sendReport(tr("Sales of month %s", monthTarget.toString()), salesLine(store.all().filter { it.date.startsWith(monthTarget.toString()) }, unit), 7002)
-            prefs.lastMonthlyReport = monthTarget.toString()
+            sendReport(router.name+" · "+tr("Sales of month %s", monthTarget.toString()), salesLine(store.all().filter { it.date.startsWith(monthTarget.toString()) }, unit), 7002,scopeName)
+            times.edit().putString("month",monthTarget.toString()).apply()
         }
     }
 
@@ -232,7 +239,7 @@ class MonitorService : Service() {
             tr("Broadband: %s payments, $%s", bb.size, f(bb.sumOf { it.amount }))
     }
 
-    private fun sendReport(title: String, text: String, id: Int) {
+    private fun sendReport(title: String, text: String, id: Int,tag:String) {
         val n = NotificationCompat.Builder(this, AlertTone.id(this))
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle(title)
@@ -241,17 +248,18 @@ class MonitorService : Service() {
             .setAutoCancel(true)
             .setContentIntent(contentIntent())
             .build()
-        try { getSystemService(NotificationManager::class.java).notify(id, n) } catch (ex: SecurityException) { /* notifications denied */ }
+        try { getSystemService(NotificationManager::class.java).notify(tag,id, n) } catch (ex: SecurityException) { /* notifications denied */ }
     }
 
     /** Once a day, when the user turned it on: save a backup on the router and keep the last 7. */
     private suspend fun maybeBackup(api: RouterApi) {
         val prefs = AppPrefs(this)
         if (!prefs.autoBackup) return
-        if (System.currentTimeMillis() - prefs.lastBackup < 23 * 3600_000L) return
+        val times=getSharedPreferences(accountFile("report_times_"+api.connection().id),0)
+        if (System.currentTimeMillis() - times.getLong("backup",0L) < 23 * 3600_000L) return
         try {
             api.createBackup("isp-auto-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm")))
-            prefs.lastBackup = System.currentTimeMillis()
+            times.edit().putLong("backup",System.currentTimeMillis()).apply()
             val autos = api.listBackupFiles().filter { it.name.startsWith("isp-auto-") }
                 .sortedByDescending { it.name }
             // Each backup is two files (.backup and .rsc), so 14 files = 7 days.
@@ -286,13 +294,13 @@ class MonitorService : Service() {
         var port = ""
         var expires = 0L
         while (kotlin.coroutines.coroutineContext.isActive && settings.liveWan) {
-            if(!account.permits(null)){stopSelf();return}
+            if(!account.hasActiveLicence()){stopSelf();return}
             var visible:Pair<Long,Long>?=null
             val note = try {
                 val outside = app.outsideNetwork
                 val store = connections
                 val id = store.loadActiveId()
-                val router = store.loadAll().firstOrNull { it.id == id }?.takeIf { account.permits(it.tunnelHost) }
+                val router = store.loadAll().firstOrNull { it.id == id }?.takeIf { account.permitsRouter(it) }
                 if (router == null) ongoing(tr("No router configured"))
                 else if (outside && (router.tunnelHost.isNullOrBlank() || !com.ispmanager.app.data.PhoneVpn.isUp(this)))
                     ongoing(tr("Waiting for the secure tunnel"))

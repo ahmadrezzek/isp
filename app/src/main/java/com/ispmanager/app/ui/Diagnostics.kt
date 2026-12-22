@@ -43,7 +43,7 @@ internal fun Diagnostics(vm:AppViewModel) {
         }
         check("ARAM-TEK"){ServerApi.health()=="Healthy"}
         check(label("الترخيص المحلي","Cached licence")){
-            c?.let { Session(ctx).permits(it.tunnelHost) }
+            c?.let { Session(ctx).permitsRouter(it) }
         }
         check(label("الشبكة المحلية","Local router")){
             when {
@@ -52,7 +52,7 @@ internal fun Diagnostics(vm:AppViewModel) {
                 else -> {
                     val session=Session(ctx)
                     val serial=session.knownBoard(c.certFingerprint.orEmpty())
-                    if(serial.isNullOrBlank() || !session.permits(c.tunnelHost)) null
+                    if(serial.isNullOrBlank() || !session.permitsRouter(c)) null
                     else serial.equals(RouterApi(c,4,2).identity().serial,true)
                 }
             }

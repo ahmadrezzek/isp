@@ -43,9 +43,11 @@ object PhoneVpn {
             priv = kp.privateKey.toBase64()
             val pub = kp.publicKey.toBase64()
             info = ServerApi.registerVpn(token, pub)
+            if(session.token!=token)throw ServerException("Sign in again")
             session.vpnPrivateKey = priv
             session.vpnInfo = info.toString()
         }
+        if(session.token!=token)throw ServerException("Sign in again")
         backend(context).setState(PhoneTunnel, Tunnel.State.UP, buildConfig(priv!!, info!!))
     }
 
@@ -54,15 +56,17 @@ object PhoneVpn {
     }
 
     /** The address of the account's router inside the tunnel, as the server knows it. Null when the router is not linked yet. */
-    fun routerTunnelIp(session: Session): String? {
+    fun routerTunnelIp(session: Session, serial:String?): String? {
+        if(!serial.isNullOrBlank()){
+            session.windows().uniqueTunnel(serial,System.currentTimeMillis())?.let{return it}
+        }
         val token = session.token ?: return null
         val list = ServerApi.routers(token)
-        if(list.length()!=1) return null
-        for (i in 0 until list.length()) {
-            val ip = list.getJSONObject(i).optString("tunnel_ip")
-            if (ip.isNotBlank() && ip != "null") return ip
-        }
-        return null
+        if(session.token!=token)return null
+        if(serial.isNullOrBlank() && list.length()!=1)return null
+        return (0 until list.length()).map{list.getJSONObject(it)}
+            .filter{serial.isNullOrBlank() || it.optString("serial").equals(serial,true)}
+            .singleOrNull()?.optString("tunnel_ip")?.takeIf{it.isNotBlank() && it!="null"}
     }
 
     private fun buildConfig(privateKey: String, info: JSONObject): Config {

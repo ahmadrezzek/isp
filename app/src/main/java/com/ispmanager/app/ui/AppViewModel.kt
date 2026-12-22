@@ -161,12 +161,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val security = MutableStateFlow<SecurityInfo?>(null)
     val connections = MutableStateFlow(store.loadAll())
     val activeId = MutableStateFlow(store.loadActiveId())
-    private fun salesFor(id:String?): com.ispmanager.app.data.SalesStore {
-        val prefs=application.getSharedPreferences(application.accountFile("sales_v1"),0)
-        if(id!=null && !prefs.contains("originalRouter")) prefs.edit().putString("originalRouter",id).apply()
-        val original=prefs.getString("originalRouter",null)
-        return com.ispmanager.app.data.SalesStore(application,if(id==original) null else id)
-    }
+    private fun salesFor(id:String?)=com.ispmanager.app.data.SalesStore.forRouter(application,id)
     private var salesStore=salesFor(activeId.value)
     val sales = MutableStateFlow(salesStore.all())
     val subscribers = MutableStateFlow<List<Subscriber>>(emptyList())
@@ -394,11 +389,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         undo.value = null
         exec(tr("Undone")) { a ->
             for (s in u.snaps) {
+                if(apiCache?.second!==a)return@exec
                 try {
                     a.patchSecret(s.id, mapOf("disabled" to s.disabled.toString(), "profile" to s.profile, "comment" to s.comment))
                     if (s.online) a.kick(s.username)
                 } catch (e: Exception) { /* skip this one */ }
             }
+            if(apiCache?.second!==a)return@exec
             logAct(tr("Undone: %s", u.label), "undo")
             load(a)
         }
@@ -861,6 +858,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             loading.value = true
             try {
                 block(a)
+                if(apiCache?.second!==a)return@launch
                 ok?.let { message.value = it }
                 onDone?.invoke()
             } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
@@ -1154,19 +1152,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Broadband: the sale is the day the month is marked paid. Marking it unpaid again takes it back out. */
-    private fun recordPayment(s: Subscriber, year: Int, month: Int, paid: Boolean) {
+    private fun recordPayment(ledger:com.ispmanager.app.data.SalesStore,s: Subscriber, year: Int, month: Int, paid: Boolean) {
         val id = "bb:" + s.username + ":" + year + "-" + month
-        sales.value = if (paid) salesStore.addNew(listOf(com.ispmanager.app.data.SaleEntry(id, LocalDate.now().toString(), com.ispmanager.app.data.SaleEntry.BROADBAND, s.info.net ?: 0.0, s.username)))
-        else salesStore.remove(id)
+        val updated = if (paid) ledger.addNew(listOf(com.ispmanager.app.data.SaleEntry(id, LocalDate.now().toString(), com.ispmanager.app.data.SaleEntry.BROADBAND, s.info.net ?: 0.0, s.username)))
+        else ledger.remove(id)
+        if(ledger===salesStore)sales.value=updated
     }
 
-    fun loadCards() = exec { a -> cards.value = a.listCards().also { recordCardSales(it) } }
+    private suspend fun refreshCards(a:RouterApi) {
+        val list=a.listCards()
+        if(apiCache?.second!==a)return
+        recordCardSales(list)
+        cards.value=list
+    }
+    fun loadCards() = exec { a -> refreshCards(a) }
 
     fun deleteCards(list: List<com.ispmanager.app.data.HotspotCard>) = exec(tr("Removed")) { a ->
         logAct(tr("%s hotspot cards removed", list.size), "hotspot.cards_remove")
         recordCardSales(list)
         list.forEach { a.deleteHotspotUser(it.id) }
-        cards.value = a.listCards()
+        refreshCards(a)
     }
 
     /** Cards worked out on the phone and shown in the A4 preview. Nothing is on the router until [sendCardDraft]. */
@@ -1215,7 +1220,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     logAct(tr("%s hotspot cards created", made), "hotspot.cards_create")
                     message.value = tr("%s cards created", made)
                 }
-                cards.value = a.listCards()
+                refreshCards(a)
             }
         }
     }
@@ -1369,8 +1374,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean) = exec(tr("Payment updated")) { a ->
         offerUndo(tr("Payment of %s", s.label), listOf(s))
         logAct(if (paid) tr("%s: month %s marked paid", s.label, month) else tr("%s: month %s marked unpaid", s.label, month), "sub.paid")
+        val ledger=salesStore
         a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
-        recordPayment(s, year, month, paid)
+        recordPayment(ledger,s, year, month, paid)
         load(a)
     }
 
@@ -1443,7 +1449,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             offerUndo(label, list)
             logAct(tr("%s: %s subscribers", label, list.size), "sub.bulk")
             for (s in list) {
-                try { step(a, s); done++ } catch (e: Exception) { failed++ }
+                if(apiCache?.second!==a)return@exec
+                try { step(a, s); done++ } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { failed++ }
             }
             message.value = tr("%s: %s done", label, done) + if (failed > 0) tr(", %s failed", failed) else ""
             load(a)
@@ -1463,8 +1470,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun bulkPaid(list: List<Subscriber>, year: Int, month: Int, paid: Boolean, onDone: () -> Unit) =
         bulk(list, if (paid) tr("Marked paid") else tr("Marked unpaid"), onDone) { a, s ->
+            val ledger=salesStore
             a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
-            recordPayment(s, year, month, paid)
+            recordPayment(ledger,s, year, month, paid)
         }
 
     fun bulkSector(list: List<Subscriber>, sector: Int, onDone: () -> Unit) =
@@ -1868,6 +1876,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         monitorGateway.value=null
         gatewayAt=0L
         dashError.value = null
+        undo.value=null
+        cards.value=emptyList()
+        bindings.value=emptyList()
         salesStore=salesFor(activeId.value)
         sales.value=salesStore.all()
         hotspotInfo.value=null

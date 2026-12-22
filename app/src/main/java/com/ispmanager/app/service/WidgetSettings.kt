@@ -33,7 +33,7 @@ class WidgetSettings:ComponentActivity(){
                 try {
                     val mode=getSharedPreferences("connection-mode",0).getInt("mode",0)
                     val pin=router.certFingerprint.orEmpty()
-                    require(router.useHttps && pin.isNotBlank() && session.permits(router.tunnelHost))
+                    require(router.useHttps && pin.isNotBlank() && session.permitsRouter(router))
                     val serial=session.knownBoard(pin)
                     require(!serial.isNullOrBlank())
                     val targets=mutableListOf<RouterConn>()

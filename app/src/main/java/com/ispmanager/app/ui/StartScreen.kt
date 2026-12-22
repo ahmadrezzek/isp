@@ -77,11 +77,12 @@ fun RouteMonitor(vm:AppViewModel) {
         val cm=ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val session=try { withContext(Dispatchers.IO){Session(ctx)} } catch(e:CancellationException){throw e} catch(_:Exception){vm.routeState.value="Disconnected";return@LaunchedEffect}
         val pin=c.certFingerprint.orEmpty()
-        suspend fun probe(target:RouterConn, reportUnreachable:Boolean=false):Boolean {
+        suspend fun probe(target:RouterConn, reportUnreachable:Boolean=false, binding:RouterConn=c):Boolean {
             return try {
                 val actual=RouterApi(target,4,2).identity().serial
                 val known=session.knownBoard(pin)
-                if(known!=null && !known.equals(actual,true)) false else {
+                if(known!=null && !known.equals(actual,true)) false
+                else if(!withContext(Dispatchers.IO){session.permitsRouter(binding,actual)}) false else {
                     if(known==null && !actual.isNullOrBlank()) session.rememberBoard(pin,actual)
                     true
                 }
@@ -90,13 +91,16 @@ fun RouteMonitor(vm:AppViewModel) {
             catch(_:Exception){false}
         }
         suspend fun choose():String {
-            if(!withContext(Dispatchers.IO){session.permits(c.tunnelHost)}) {
+            // An old LAN-only record may lack both fields. Allow identity discovery only.
+            fun canProbe()=if(c.tunnelHost.isNullOrBlank() && session.knownBoard(pin)==null)
+                session.hasActiveLicence() else session.permitsRouter(c)
+            if(!withContext(Dispatchers.IO){canProbe()}) {
                 val auth=session.token ?: return "Licence unavailable"
                 withContext(Dispatchers.IO){
                     val grants=ServerApi.licenceResponse(auth).getJSONArray("licences")
                     if(session.token==auth)session.licenceTokens=grants.toString()
                 }
-                if(!session.permits(c.tunnelHost)) return "Licence unavailable"
+                if(!withContext(Dispatchers.IO){canProbe()}) return "Licence unavailable"
             }
             if(!c.useHttps || pin.isBlank()) return "Verify HTTPS in router settings"
             val hasLan = cm.allNetworks.any { network ->
@@ -112,8 +116,10 @@ fun RouteMonitor(vm:AppViewModel) {
                 return "Local network"
             }
             if(mode==1) return "Disconnected"
-            val ip=c.tunnelHost?.takeIf{it.isNotBlank()} ?: withContext(Dispatchers.IO){PhoneVpn.routerTunnelIp(session)}
+            val ip=c.tunnelHost?.takeIf{it.isNotBlank()} ?: withContext(Dispatchers.IO){PhoneVpn.routerTunnelIp(session,session.knownBoard(pin))}
                 ?: return "No linked router"
+            val binding=c.copy(tunnelHost=ip)
+            if(!withContext(Dispatchers.IO){session.permitsRouter(binding)}) return "Licence unavailable"
             if(VpnService.prepare(ctx)!=null) {
                 if(!permissionAsked) {
                     permissionAsked=true
@@ -124,7 +130,7 @@ fun RouteMonitor(vm:AppViewModel) {
             withContext(Dispatchers.IO){if(!PhoneVpn.isUp(ctx)) PhoneVpn.up(ctx,session)}
             for(i in 0..2) {
                 if(i>0) delay(900)
-                if(probe(c.copy(host=ip))) {
+                if(probe(c.copy(host=ip),binding=binding)) {
                     if(ip!=c.tunnelHost) vm.setTunnelHost(c.id,ip)
                     return "Connected via VPN"
                 }

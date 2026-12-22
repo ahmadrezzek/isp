@@ -5,6 +5,26 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun salesLedgerRetainsOriginalHistoryAndSeparatesOtherRouters(){
+        assertEquals("sales_v1",SalesStore.ledgerName("A","A"))
+        assertEquals("sales_v1_B",SalesStore.ledgerName("B","A"))
+        assertEquals("sales_v1_C",SalesStore.ledgerName("C","A"))
+    }
+    @Test fun routeGrantNeedsConsistentIdentityAndLiveDeadlines(){
+        val a=LicenceCheck.Window("BOARD1",90,120,110,"10.99.0.2")
+        val b=a.copy(serial="BOARD2",ip="10.99.0.3")
+        val rows=listOf(a,b,a.copy(serial="",ip=""))
+        assertEquals("10.99.0.3",rows.uniqueTunnel("board2",100))
+        assertEquals(listOf(a),rows.routerGrants(a.ip,null,100))
+        assertEquals(listOf(a),rows.routerGrants(null,a.serial,100))
+        assertEquals(0,rows.routerGrants(null,null,100).size)
+        assertEquals(0,rows.routerGrants(a.ip,b.serial,100).size)
+        assertEquals(0,rows.routerGrants("10.99.0.9",null,100).size)
+        assertEquals(0,rows.routerGrants(a.ip,a.serial,110).size)
+        assertEquals(0,listOf(a.copy(offline=200)).routerGrants(a.ip,a.serial,120).size)
+        assertEquals(null,(rows+a.copy(ip="10.99.0.8")).uniqueTunnel(a.serial,100))
+        assertEquals(listOf(a.copy(ip="")),listOf(a.copy(ip="")).routerGrants(a.ip,a.serial,100))
+    }
     @Test fun widgetCountsSubscribersOnceAndDistinguishesUnavailableSessions(){
         val users=setOf("client","offline","disabled")
         val sessions=listOf("client","client","unknown")

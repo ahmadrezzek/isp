@@ -16,10 +16,22 @@ data class SaleEntry(val id: String, val date: String, val kind: String, val amo
  * The sales ledger. It is kept on the phone so deleting expired cards or changing a subscriber's months does not erase
  * what was sold. An entry has a fixed id, so recording the same sale twice changes nothing.
  */
-class SalesStore(context: Context, router:String?=null) {
-    private val prefs = context.getSharedPreferences(context.accountFile(if(router==null) "sales_v1" else "sales_v1_$router"), Context.MODE_PRIVATE)
+class SalesStore private constructor(context: Context, router:String?) {
+    companion object {
+        private val lock=Any()
+        internal fun ledgerName(id:String?,original:String?) =
+            if(id==null || id==original) "sales_v1" else "sales_v1_$id"
+        fun forRouter(context:Context,id:String?):SalesStore = synchronized(lock) {
+            val prefs=context.getSharedPreferences(context.accountFile("sales_v1"),0)
+            if(id!=null && !prefs.contains("originalRouter"))
+                prefs.edit().putString("originalRouter",id).apply()
+            SalesStore(context,id)
+        }
+    }
+    private val original=context.getSharedPreferences(context.accountFile("sales_v1"),0).getString("originalRouter",null)
 
-    @Synchronized
+    private val prefs = context.getSharedPreferences(context.accountFile(ledgerName(router,original)), Context.MODE_PRIVATE)
+
     fun all(): List<SaleEntry> {
         val text = prefs.getString("entries", null) ?: return emptyList()
         return try {
@@ -40,13 +52,12 @@ class SalesStore(context: Context, router:String?=null) {
     }
 
     /** Adds entries that are not there yet. An existing id keeps its first date and amount. */
-    @Synchronized
-    fun addNew(entries: List<SaleEntry>): List<SaleEntry> {
+    fun addNew(entries: List<SaleEntry>): List<SaleEntry> = synchronized(lock) {
         val current = all()
         val known = current.map { it.id }.toSet()
         val fresh = entries.filter { it.id !in known }.distinctBy { it.id }
         if (fresh.isNotEmpty()) save(current + fresh)
-        return current + fresh
+        current + fresh
     }
 
     /** Records the cards used for the first time, at the price written on the card. */
@@ -59,10 +70,9 @@ class SalesStore(context: Context, router:String?=null) {
         return addNew(entries)
     }
 
-    @Synchronized
-    fun remove(id: String): List<SaleEntry> {
+    fun remove(id: String): List<SaleEntry> = synchronized(lock) {
         val left = all().filter { it.id != id }
         save(left)
-        return left
+        left
     }
 }

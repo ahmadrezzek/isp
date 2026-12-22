@@ -19,10 +19,16 @@ class Session(private val context: Context) {
     fun windows():List<LicenceCheck.Window> = runCatching {
         LicenceCheck.windows(JSONArray(licenceTokens ?: "[]"),publicKeyPem.orEmpty())
     }.getOrDefault(emptyList())
-    fun permits(ip:String?):Boolean {
+    fun hasActiveLicence():Boolean {
         if(token==null)return false
         val now=System.currentTimeMillis()
-        return windows().any { now<it.end && now<it.offline && (ip.isNullOrBlank() || it.ip.isBlank() || it.ip==ip) }
+        return windows().any { now<it.end && now<it.offline }
+    }
+    internal fun permitsRouter(router:RouterConn,actual:String?=null):Boolean {
+        if(token==null)return false
+        val known=router.certFingerprint?.takeIf{it.isNotBlank()}?.let{knownBoard(it)}
+        if(known!=null && actual!=null && !known.equals(actual,true))return false
+        return windows().routerGrants(router.tunnelHost,known ?: actual,System.currentTimeMillis()).isNotEmpty()
     }
 
     private val prefs: SharedPreferences = EncryptedSharedPreferences.create(
