@@ -147,7 +147,7 @@ class MonitorService : Service() {
                         readingSectors = true
                         val sectors = snap.sectors.filter { it.isUp }
                         scope.launch {
-                            try { readSectors(sectors) } finally { readingSectors = false }
+                            try { readSectors(sectors,conn.id,::stillCurrent) } finally { readingSectors = false }
                         }
                     }
                     if (unreachableSent) {
@@ -183,13 +183,17 @@ class MonitorService : Service() {
     @Volatile private var readingSectors = false
 
     /** Reads every sector radio that has a saved SSH login, so the saved report stays fresh without the app open. */
-    private suspend fun readSectors(sectors: List<com.ispmanager.app.data.Sector>) {
-        val secrets = com.ispmanager.app.data.SectorSecrets(this)
-        val store = com.ispmanager.app.data.SectorReportStore(this)
+    private suspend fun readSectors(sectors: List<com.ispmanager.app.data.Sector>,id:String,current:()->Boolean) {
+        if(!current())return
+        val data=com.ispmanager.app.data.SectorData(this,id,ConnectionStore(this).loadAll().map{it.id})
+        val secrets=data.secrets
         for (sec in sectors) {
+            if(!current())return
             val creds = secrets.get(sec.host) ?: continue
             try {
-                store.save(sec.host, com.ispmanager.app.data.SectorSsh.fetch(sec.host, sec.brand, creds, secrets))
+                val report=com.ispmanager.app.data.SectorSsh.fetch(sec.host, sec.brand, creds, secrets)
+                if(current() && secrets.get(sec.host)==creds)data.reports.save(sec.host,report)
+            } catch(e:kotlinx.coroutines.CancellationException){throw e
             } catch (e: Exception) {
                 // The radio may be unreachable from this network; try again next round.
             }

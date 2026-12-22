@@ -51,17 +51,18 @@ fun stationFor(rep: SectorReport?, s: Subscriber): Station? =
 
 @Composable
 fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
+    val router by vm.activeId.collectAsStateWithLifecycle()
     val reports by vm.sectorReports.collectAsStateWithLifecycle()
     val busy by vm.sectorBusy.collectAsStateWithLifecycle()
     val rep = reports[sector.host]
-    var login by remember { mutableStateOf(false) }
-    var showPw by remember { mutableStateOf(false) }
+    var login by remember(router,sector.host) { mutableStateOf(false) }
+    var showPw by remember(router,sector.host) { mutableStateOf(false) }
     val creds = vm.sshCreds(sector.host)
-    var linkFor by remember { mutableStateOf<Station?>(null) }
+    var linkFor by remember(router,sector.host) { mutableStateOf<Station?>(null) }
     val allSubs by vm.subscribers.collectAsStateWithLifecycle()
 
     // While this page is open the radio is read again every two minutes.
-    androidx.compose.runtime.LaunchedEffect(sector.host, creds != null) {
+    androidx.compose.runtime.LaunchedEffect(router,sector.host, creds != null) {
         if (creds == null) return@LaunchedEffect
         while (true) {
             vm.reloadSectorReports()
@@ -140,7 +141,7 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
     }
 
     linkFor?.let { st ->
-        var q by remember { mutableStateOf("") }
+        var q by remember(router,sector.host) { mutableStateOf("") }
         val taken = members.map { it.id }.toSet()
         val list = allSubs.filter {
             q.isBlank() || it.label.contains(q, true) || it.username.contains(q, true)
@@ -173,9 +174,9 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
     }
 
     if (login) {
-        var user by remember { mutableStateOf(creds?.user ?: "ubnt") }
-        var pass by remember { mutableStateOf(creds?.password.orEmpty()) }
-        var port by remember { mutableStateOf((creds?.port ?: 22).toString()) }
+        var user by remember(router,sector.host) { mutableStateOf(creds?.user ?: "ubnt") }
+        var pass by remember(router,sector.host) { mutableStateOf(creds?.password.orEmpty()) }
+        var port by remember(router,sector.host) { mutableStateOf((creds?.port ?: 22).toString()) }
         AlertDialog(
             onDismissRequest = { login = false },
             title = { Text("SSH login of the radio") },

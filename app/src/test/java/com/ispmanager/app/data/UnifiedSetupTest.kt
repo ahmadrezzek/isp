@@ -5,6 +5,24 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun sectorStorageNeverGuessesBetweenRoutersWithSameHost(){
+        assertEquals("one",legacySectorOwner("one",listOf("one")))
+        assertEquals("",legacySectorOwner("one",listOf("one","two")))
+        assertEquals("",legacySectorOwner("two",listOf("one")))
+        assertEquals("",sectorSuffix("one","one"))
+        assertEquals(false,sectorSuffix("one","")==sectorSuffix("two",""))
+        assertEquals(false,sectorSuffix(null,null)=="")
+        assertEquals(false,sectorSuffix("../router","").contains("/"))
+    }
+
+    @Test fun speedAddonsKeepDnsWhenTheOtherUsesIt(){
+        val list=Addons.specs.getValue(Addons.SPEED_FREE).dns!!.list
+        for(state in listOf(AddonState.ON,AddonState.PARTIAL)){
+            assertEquals(setOf(list),Addons.keepLists(Addons.SPEED_FREE,mapOf(Addons.SPEED_BLOCK to state)))
+        }
+        assertEquals(emptySet<String>(),Addons.keepLists(Addons.SPEED_FREE,mapOf(Addons.SPEED_BLOCK to AddonState.OFF)))
+    }
+
     @Test fun billingKeepsCentsAndClosesOnlyCompletedPeriods(){
         assertEquals("$12.50",billingMoney(12.5))
         assertEquals("$1,250",billingMoney(1250.0))
