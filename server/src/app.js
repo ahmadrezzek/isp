@@ -175,6 +175,40 @@ export function createApp(db, cfg, wgAdapter) {
     db.prepare('INSERT INTO audit (at, account_id, actor, action, detail) VALUES (?, ?, ?, ?, ?)')
       .run(nowIso(), accountId, actor, action, detail);
 
+  function issueWait(id, clientId) {
+    const ticket = token();
+    db.prepare('DELETE FROM activation_wait WHERE expires<=?').run(Date.now());
+    db.prepare('INSERT OR REPLACE INTO activation_wait(account_id,digest,client_id,expires) VALUES(?,?,?,?)')
+      .run(id, sha256(ticket), clientId, Date.now() + 72 * 3600000);
+    return { pending: true, activation_ticket: ticket };
+  }
+
+  // No await between validating a ticket and issuing the device session.
+  function finishLogin(res, account, clientId, deviceName, legacyId, denied, ip, passwordLogin) {
+    if(slots.expiredAccount(db,account.id)) return denied(403,'licence expired','expired');
+    // Check device cap.
+    const deviceCount = db.prepare('SELECT COUNT(*) AS n FROM devices WHERE account_id = ?').get(account.id).n;
+    const limit=account.device_limit??cfg.maxDevices;
+    const lookup=db.prepare('SELECT * FROM devices WHERE account_id=? AND client_id=?');
+    let existing=lookup.get(account.id,clientId);
+    if(!existing && /^at1_[a-f0-9]{48}$/.test(clientId) && /^[a-f0-9-]{36}$/.test(legacyId)){
+      existing=lookup.get(account.id,legacyId);
+    }
+    if (!existing && deviceCount >= limit) return denied(403,`device limit reached (${limit})`,"devices");
+    if (passwordLogin) loginLimiter.clear(ip);
+    const raw = token();
+    const h = sha256(raw);
+    const now = nowIso();
+    if (existing) {
+      db.prepare('UPDATE devices SET token_hash = ?, name = ?, last_seen = ?, client_id=? WHERE id = ?').run(h, deviceName, now, clientId, existing.id);
+    } else {
+      db.prepare('INSERT INTO devices (account_id, client_id, name, token_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)').run(account.id, clientId, deviceName, h, now, now);
+    }
+    db.prepare('DELETE FROM activation_wait WHERE account_id=?').run(account.id);
+    audit(account.id, account.email, 'login', deviceName);
+    return ok(res, { token: raw });
+  }
+
   async function handle(req, res) {
     const ip = req.socket.remoteAddress ?? 'unknown';
 
@@ -289,7 +323,31 @@ export function createApp(db, cfg, wgAdapter) {
           'INSERT INTO accounts (email, phone, password_hash, full_name, network_name, created_at) VALUES (?, ?, ?, ?, ?, ?)',
         ).run(email, phone, hashPassword(pass), fullName, networkName, nowIso()).lastInsertRowid);
         audit(id, email, 'account.signup', networkName);
+        const clientId = cleanName(body.client_id ?? '', 60);
+        if (body.wait_for_activation === true && clientId) {
+          res.setHeader('Cache-Control', 'no-store');
+          return json(res, 201, { id, ...issueWait(id, clientId) });
+        }
         return json(res, 201, { id, pending: true, message: 'account created; it becomes active after the owner confirms it' });
+      }
+
+      if (method === 'POST' && parts.length === 2 && parts[0] === 'auth' && parts[1] === 'activation') {
+        res.setHeader('Cache-Control', 'no-store');
+        const body = (await readBody(req, 2048)) ?? {};
+        const clientId = cleanName(body.client_id ?? '', 60);
+        const ticket = body.activation_ticket;
+        if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) return err(res,401,'invalid activation');
+        const account = db.prepare(`SELECT a.* FROM activation_wait w JOIN accounts a ON a.id=w.account_id
+          WHERE w.digest=? AND w.client_id=? AND w.expires>?`).get(sha256(ticket),clientId,Date.now());
+        if (!account || account.disabled) return err(res,401,'invalid activation');
+        if (body.cancel === true) {
+          db.prepare('DELETE FROM activation_wait WHERE account_id=?').run(account.id);
+          return ok(res,{cancelled:true});
+        }
+        if (!account.activated_at) return ok(res,{pending:true});
+        if (body.status_only === true) return ok(res,{pending:false});
+        return finishLogin(res, account, clientId, cleanName(body.device_name ?? 'phone',60),
+          null, (code,message)=>err(res,code,message), ip, false);
       }
 
       // ---- login -------------------------------------------------------------------
@@ -314,28 +372,12 @@ export function createApp(db, cfg, wgAdapter) {
         const passOk = verifyPassword(pass, hash);
         if (!account || !passOk) { loginLimiter.hit(ip); return denied(401,'invalid credentials',account?'wrong':'unknown'); }
         if (account.disabled) return denied(403,'account disabled','disabled');
+        if (!account.activated_at && body.wait_for_activation === true && clientId && clientId !== 'unknown') {
+          res.setHeader('Cache-Control','no-store');
+          return json(res,202,issueWait(account.id,clientId));
+        }
         if (!account.activated_at) return denied(403,'account pending activation','pending');
-        if(slots.expiredAccount(db,account.id)) return denied(403,'licence expired','expired');
-        // Check device cap.
-        const deviceCount = db.prepare('SELECT COUNT(*) AS n FROM devices WHERE account_id = ?').get(account.id).n;
-        const limit=account.device_limit??cfg.maxDevices;
-        const lookup=db.prepare('SELECT * FROM devices WHERE account_id=? AND client_id=?');
-        let existing=lookup.get(account.id,clientId);
-        if(!existing && /^at1_[a-f0-9]{48}$/.test(clientId) && /^[a-f0-9-]{36}$/.test(body.legacy_id)){
-          existing=lookup.get(account.id,body.legacy_id);
-        }
-        if (!existing && deviceCount >= limit) return denied(403,`device limit reached (${limit})`,"devices");
-        loginLimiter.clear(ip);
-        const raw = token();
-        const h = sha256(raw);
-        const now = nowIso();
-        if (existing) {
-          db.prepare('UPDATE devices SET token_hash = ?, name = ?, last_seen = ?, client_id=? WHERE id = ?').run(h, deviceName, now, clientId, existing.id);
-        } else {
-          db.prepare('INSERT INTO devices (account_id, client_id, name, token_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)').run(account.id, clientId, deviceName, h, now, now);
-        }
-        audit(account.id, email, 'login', deviceName);
-        return ok(res, { token: raw });
+        return finishLogin(res, account, clientId, deviceName, body.legacy_id, denied, ip, true);
       }
 
       if(parts[0]==='setup' && parts.length===2){

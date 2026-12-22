@@ -240,6 +240,14 @@ function migrate(db) {
   if (!mcols.includes('cpu')) db.exec('ALTER TABLE metrics ADD COLUMN cpu INTEGER');
   if (!mcols.includes('mem_free_kb')) db.exec('ALTER TABLE metrics ADD COLUMN mem_free_kb INTEGER');
   if (!mcols.includes('mem_total_kb')) db.exec('ALTER TABLE metrics ADD COLUMN mem_total_kb INTEGER');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS activation_wait (
+      account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+      digest TEXT NOT NULL UNIQUE, client_id TEXT NOT NULL, expires INTEGER NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS revoke_activation_wait AFTER UPDATE OF password_hash, disabled, email ON accounts
+    BEGIN DELETE FROM activation_wait WHERE account_id=OLD.id; END;
+  `);
   db.exec('CREATE INDEX IF NOT EXISTS metrics_router_latest ON metrics(router_id, id)');
   if(!db.prepare('PRAGMA table_info(licences)').all().some(c=>c.name==='pending_days'))
     db.exec('ALTER TABLE licences ADD COLUMN pending_days INTEGER NOT NULL DEFAULT 0');

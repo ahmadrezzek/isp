@@ -32,7 +32,7 @@ function makeClient(base) {
 
 // ---- shared server setup -----------------------------------------------------------
 
-let server, client, base;
+let server, client, base, testDb;
 const ADMIN_KEY = 'admin-key-for-testing-at-least-24-chars';
 const ADMIN = { 'x-admin-key': ADMIN_KEY };
 
@@ -63,7 +63,7 @@ before(async () => {
     licenceKeyPath: ':memory:',
     loginPerMinute: 1000,
   });
-  const db = openDb(':memory:');
+  const db = testDb = openDb(':memory:');
   const wg = new NoneAdapter();
   server = createApp(db, cfg, wg);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -438,5 +438,49 @@ describe('licence tokens', () => {
   test('a token is refused without a device session', async () => {
     const r = await client.get('/licence/tokens');
     assert.equal(r.status, 401);
+  });
+});
+
+describe('activation handoff', () => {
+  const fields = { phone:'963955998811', email:'waiting@example.org', password:'signup-test-456',
+    full_name:'New client', network_name:'Network', client_id:'first-phone', wait_for_activation:true };
+  const check = body => client.post('/auth/activation', body);
+  test('requires approval, binds to phone, never grants access with ticket and consumes once', async () => {
+    const signup = await client.post('/auth/signup',fields);
+    assert.equal(signup.status,201);
+    const {id,activation_ticket} = signup.body;
+    const body = {activation_ticket,client_id:fields.client_id};
+    assert.ok(activation_ticket);
+    assert.notEqual(testDb.prepare('SELECT digest FROM activation_wait WHERE account_id=?').get(id).digest,activation_ticket);
+    assert.equal((await client.get('/licence/tokens',client.auth(activation_ticket))).status,401);
+    assert.deepEqual((await check(body)).body,{pending:true});
+    assert.equal((await check({...body,client_id:'other'})).status,401);
+    assert.equal((await client.post('/auth/login',{...fields,wait_for_activation:false})).status,403);
+    assert.equal((await client.post('/auth/login',{...fields,password:'bad'})).status,401);
+    testDb.prepare('UPDATE accounts SET activated_at=?,device_limit=1 WHERE id=?').run(new Date().toISOString(),id);
+    assert.deepEqual((await check({...body,status_only:true})).body,{pending:false});
+    testDb.prepare("INSERT INTO devices(account_id,client_id,name,token_hash,created_at,last_seen) VALUES(?,'other','other','other','now','now')").run(id);
+    assert.equal((await check(body)).status,403);
+    testDb.prepare('DELETE FROM devices WHERE account_id=?').run(id);
+    const results = await Promise.all([check(body),check(body)]);
+    assert.deepEqual(results.map(r=>r.status).sort(),[200,401]);
+    const auth = client.auth(results.find(r=>r.status===200).body.token);
+    assert.equal((await client.get('/licence/tokens',auth)).body.account_id,id);
+  });
+  test('revokes stale, expired, cancelled and reset waits',async()=>{
+    const input={...fields,email:'otherwait@example.org',phone:'963955998812'};
+    const {id,activation_ticket}= (await client.post('/auth/signup',input)).body;
+    const renew=async()=>({client_id:fields.client_id,activation_ticket:(await client.post('/auth/login',input)).body.activation_ticket});
+    const first=await renew();
+    assert.equal((await check({...first,activation_ticket})).status,401);
+    assert.equal((await check({...first,cancel:true})).status,200);
+    assert.equal((await check(first)).status,401);
+    for(const sql of ['UPDATE activation_wait SET expires=0 WHERE account_id=?',
+      'UPDATE accounts SET password_hash=password_hash WHERE id=?','UPDATE accounts SET disabled=1 WHERE id=?']){
+      const ticket=await renew();
+      assert.ok(ticket.activation_ticket);
+      testDb.prepare(sql).run(id);
+      assert.equal((await check(ticket)).status,401);
+    }
   });
 });

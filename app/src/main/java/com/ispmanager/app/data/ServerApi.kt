@@ -97,17 +97,20 @@ object ServerApi {
 
     fun publicKey(): String = call("GET", "/licence/public-key").getString("public_key")
 
-    /** Returns the session token. Throws ServerException (403 "account pending activation" while waiting). */
-    fun login(email: String, password: String, clientId: String, deviceName: String): String =
-        call("POST", "/auth/login", JSONObject()
-            .put("email", email).put("password", password)
-            .put("client_id", phoneKey ?: clientId).put("legacy_id",clientId).put("device_name", deviceName)).getString("token")
+    fun login(email:String,password:String,clientId:String,deviceName:String):JSONObject =
+        call("POST","/auth/login",JSONObject().put("email",email).put("password",password)
+            .put("client_id",phoneKey ?: clientId).put("legacy_id",clientId)
+            .put("device_name",deviceName).put("wait_for_activation",true))
 
-    fun signup(email: String, phone: String, fullName: String, networkName: String, password: String) {
-        call("POST", "/auth/signup", JSONObject()
-            .put("email", email).put("phone", phone).put("full_name", fullName)
-            .put("network_name", networkName).put("password", password))
-    }
+    fun signup(email:String,phone:String,fullName:String,networkName:String,password:String,clientId:String):JSONObject =
+        call("POST","/auth/signup",JSONObject().put("email",email).put("phone",phone)
+            .put("full_name",fullName).put("network_name",networkName).put("password",password)
+            .put("client_id",phoneKey ?: clientId).put("wait_for_activation",true))
+
+    fun activation(ticket:String,clientId:String,statusOnly:Boolean=false,cancel:Boolean=false):JSONObject =
+        call("POST","/auth/activation",JSONObject().put("activation_ticket",ticket)
+            .put("client_id",phoneKey ?: clientId).put("device_name",android.os.Build.MODEL ?: "phone")
+            .put("status_only",statusOnly).put("cancel",cancel))
 
     /** One signed licence token per active licence of the account. */
     fun licenceResponse(token:String):JSONObject = call("GET","/licence/tokens",token=token)
