@@ -61,8 +61,7 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     private suspend fun probe(api:RouterApi) {
         checkedFetch(I18n.current==Lang.AR,modeDisabled={
             try {
-                val mode=JSONObject(api.call("GET","/system/device-mode"))
-                mode.optString("fetch").lowercase() in setOf("false","no","0")
+                fetchDisabled(api.call("GET","/system/device-mode"))
             } catch(e:kotlinx.coroutines.CancellationException){throw e}
               catch(_:RouterException){false}
               catch(_:org.json.JSONException){false}

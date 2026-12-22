@@ -137,6 +137,21 @@ class UnifiedSetupTest {
         }
     }
 
+    @Test fun distinguishRouterLinkFromFetchAndReadSingletonMode(){
+        assertEquals(true,fetchDisabled("""[{"fetch":"no"}]"""))
+        assertEquals(true,fetchDisabled("""{"fetch":false}"""))
+        assertEquals(false,fetchDisabled("""[{"fetch":"yes"}]"""))
+        assertEquals(false,fetchDisabled("[]"))
+        assertEquals(false,fetchDisabled("""[{"fetch":false},{}]"""))
+        assertEquals(FetchIssue.RIGHTS,fetchIssue(500,"insufficient permissions"))
+        kotlinx.coroutines.runBlocking {
+            val failure=runCatching { checkedFetch(true,{error("mode")},{error("retry")}) {
+                throw RouterUnreachable("timeout private details")
+            }}.exceptionOrNull()
+            assertEquals(fetchMessage(FetchIssue.LINK,0,true),failure?.message)
+        }
+    }
+
     @Test fun setupProbeKeepsTrustFlowAndCancellation(){
         kotlinx.coroutines.runBlocking {
             val blocked=runCatching{ checkedFetch(false,{true}){

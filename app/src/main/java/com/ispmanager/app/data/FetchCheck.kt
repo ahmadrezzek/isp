@@ -2,7 +2,7 @@ package com.ispmanager.app.data
 
 import kotlinx.coroutines.delay
 
-internal enum class FetchIssue { LOGIN, MODE, RIGHTS, DNS, TLS, TIMEOUT, NETWORK, UNKNOWN }
+internal enum class FetchIssue { LINK, LOGIN, MODE, RIGHTS, DNS, TLS, TIMEOUT, NETWORK, UNKNOWN }
 
 internal fun fetchIssue(code:Int,detail:String):FetchIssue {
     val msg=detail.lowercase()
@@ -10,7 +10,7 @@ internal fun fetchIssue(code:Int,detail:String):FetchIssue {
     return when {
         code==401 -> FetchIssue.LOGIN
         has("device-mode","device mode") -> FetchIssue.MODE
-        code==403 || has("not enough permissions","not permitted","permission denied","not allowed by policy") -> FetchIssue.RIGHTS
+        code==403 || has("not enough permission","insufficient permission","not enough rights","not permitted","permission denied","not allowed by policy") -> FetchIssue.RIGHTS
         has("dns","resolve host","resolving hostname","could not resolve","name resolution") -> FetchIssue.DNS
         has("certificate","ssl handshake","tls handshake") -> FetchIssue.TLS
         has("timeout","timed out") -> FetchIssue.TIMEOUT
@@ -22,6 +22,7 @@ internal fun fetchIssue(code:Int,detail:String):FetchIssue {
 internal fun fetchMessage(issue:FetchIssue,code:Int,ar:Boolean):String {
     fun lang(a:String,b:String)=if(ar)a else b
     val hint=when(issue){
+        FetchIssue.LINK -> lang("انقطع الاتصال بالراوتر أثناء الفحص. تحقق من اتصال الهاتف بالراوتر ثم أعد المحاولة.","Lost contact with the router during setup. Check the phone connection to the router and retry.")
         FetchIssue.LOGIN -> lang("رفض الراوتر تسجيل الدخول. تحقق من حساب الإعداد.","Router login rejected. Check the setup account.")
         FetchIssue.MODE -> lang("وضع الجهاز في RouterOS يمنع Fetch. يلزم مراجعة Device Mode على الراوتر.","RouterOS device mode blocks Fetch. Review Device Mode on the router.")
         FetchIssue.RIGHTS -> lang("رفض الراوتر طلب Fetch. راجع صلاحيات حساب الإعداد وسياسة الجهاز.","Fetch denied. Check the setup account and device policy.")
@@ -31,6 +32,7 @@ internal fun fetchMessage(issue:FetchIssue,code:Int,ar:Boolean):String {
         FetchIssue.NETWORK -> lang("تعذّر الاتصال بالخادم من الراوتر. راجع المسار ومنفذ HTTPS.","Router cannot reach server. Check route and HTTPS port.")
         FetchIssue.UNKNOWN -> lang("لم يكتمل فحص HTTPS من الراوتر. السبب غير محدد.","Router HTTPS check failed. Cause unknown.")
     }
+    if(issue==FetchIssue.LINK)return hint
     return "Fetch"+(if(code>0)" ($code)" else "")+" · "+hint
 }
 
@@ -39,6 +41,7 @@ internal suspend fun checkedFetch(ar:Boolean, modeDisabled:suspend ()->Boolean,
     pause:suspend ()->Unit={delay(1200)}, request:suspend ()->Unit) {
     repeat(2){ attempt ->
         try { request();return } catch(e:RouterException){
+            if(e is RouterUnreachable)throw SetupFailure(fetchMessage(FetchIssue.LINK,0,ar))
             val detail=e.message.orEmpty()
             val issue=fetchIssue(e.code,detail)
             if(issue==FetchIssue.TLS && RootTrust.missing(detail))throw e
@@ -50,4 +53,15 @@ internal suspend fun checkedFetch(ar:Boolean, modeDisabled:suspend ()->Boolean,
             }
         }
     }
+}
+
+// RouterOS may represent a singleton as one object or a one-row array.
+internal fun fetchDisabled(raw:String):Boolean {
+    val value=raw.trim()
+    val mode=if(value.startsWith("[")){
+        val rows=org.json.JSONArray(value)
+        if(rows.length()!=1)return false
+        rows.optJSONObject(0) ?: return false
+    } else org.json.JSONObject(value)
+    return mode.optString("fetch").trim().lowercase() in setOf("false","no","0")
 }

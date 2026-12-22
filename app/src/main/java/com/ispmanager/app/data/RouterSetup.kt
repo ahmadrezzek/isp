@@ -200,6 +200,7 @@ object RouterSetup {
                 RootTrust.check(adminApi,approveRoot)
             } catch(e:RouterException) {
                 val ar=I18n.current==Lang.AR
+                if(e is RouterUnreachable)throw SetupFailure(fetchMessage(FetchIssue.LINK,0,ar))
                 val reason=when {
                     e.code==401 -> tr("Wrong username or password (401).")
                     e.code==403 -> if(ar)"لا يملك حساب الإعداد صلاحية فحص الساعة أو الشهادات." else "Setup account denied access to clock or certificate operations."
