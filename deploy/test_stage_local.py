@@ -18,6 +18,11 @@ with tempfile.TemporaryDirectory(dir='.') as d:
     desktop = os.getenv("ARAM_DESKTOP_FIXTURE") == "1"
     netplan = base/'etc/netplan'/('90-NM-test.yaml' if desktop else '50-cloud-init.yaml')
     netplan.write_text('network: {version: 2}')
+    if desktop:
+        for name in m.DESKTOP+[m.UNITS+'caddy.service.d/90-aram-recovery.conf','etc/aram-local/backup.cred']:
+            path=base/name
+            path.parent.mkdir(exist_ok=True,parents=True)
+            path.write_text("sample")
     import runpy
     engine = runpy.run_path(str(Path(__file__).with_name('local-backup.py')))['engine']
     generator = engine(Path(__file__).with_name('migration.py')) if desktop else m
@@ -33,6 +38,10 @@ with tempfile.TemporaryDirectory(dir='.') as d:
     generator.run('backup',arc,pw,base=base)
     m.run('verify',arc,pw)
     m.run('restore',arc,pw,target)
+    if desktop:
+        for name in m.DESKTOP+[m.UNITS+'caddy.service.d/90-aram-recovery.conf']:
+            assert (target/name).read_text()=="sample"
+        assert not (target/'etc/aram-local/backup.cred').exists()
     assert (target/netplan.relative_to(base)).read_bytes()==netplan.read_bytes()
     stage = runpy.run_path(str(Path(__file__).with_name('stage-migration.py')))['stage']
     accounts = dict.fromkeys(('root','isp','caddy'), (os.getuid(),os.getgid()))

@@ -148,10 +148,10 @@ class RouterApi(
 
     suspend fun listSecrets(): List<JSONObject> = objects(call("GET", "/ppp/secret"))
 
-    /** Light version of the secret list for the background monitor (name + comment only). */
-    suspend fun secretComments(): List<Pair<String, String>> =
-        objects(call("GET", "/ppp/secret?.proplist=name,comment"))
-            .map { it.optString("name") to it.optString("comment") }
+    /** Light version of the secret list for the background monitor (name, comment and disabled flag). */
+    suspend fun secretComments(): List<Triple<String, String, Boolean>> =
+        objects(call("GET", "/ppp/secret?.proplist=name,comment,disabled"))
+            .map { Triple(it.optString("name"),it.optString("comment"),it.optBoolean("disabled")) }
 
     suspend fun listActive(): List<JSONObject> = objects(call("GET", "/ppp/active"))
 

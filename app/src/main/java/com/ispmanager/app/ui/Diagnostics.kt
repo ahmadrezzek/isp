@@ -47,7 +47,6 @@ internal fun Diagnostics(vm:AppViewModel) {
         }
         check(label("الشبكة المحلية","Local router")){
             when {
-                route=="Local network" -> true
                 c==null || mode==2 || c.host.isBlank() || c.host==c.tunnelHost ||
                     !c.useHttps || c.certFingerprint.isNullOrBlank() -> null
                 else -> {

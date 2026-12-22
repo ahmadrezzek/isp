@@ -5,6 +5,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun widgetCountsSubscribersOnceAndDistinguishesUnavailableSessions(){
+        val users=setOf("client","offline","disabled")
+        val sessions=listOf("client","client","unknown")
+        assertEquals(1 to 1,widgetTotals(users,sessions,true,setOf("disabled")))
+        assertEquals(null to null,widgetTotals(users,emptyList(),false,emptySet()))
+    }
     @Test fun reminderMatchesNameAccountAndFormattedNumbers(){
         fun matches(q:String)=matchesReminder(q,"أحمد","Client32","093 700","96393700")
         for(q in listOf("","أحم","client٣٢","٠٩٣-٧","۹۶۳۹۳")) assertEquals(true,matches(q))

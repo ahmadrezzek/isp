@@ -90,7 +90,8 @@ fun DashboardScreen(
     val connected = route=="Local network" || route=="Connected via VPN"
 
     val routerKey by vm.activeId.collectAsStateWithLifecycle()
-    val counts by androidx.compose.runtime.produceState<Pair<Int,Int>?>(null, routerKey, route, owner) {
+    val manual=remember(routerKey){androidx.compose.runtime.mutableIntStateOf(0)}
+    val counts by androidx.compose.runtime.produceState<Pair<Int,Int>?>(null, routerKey, route, owner,manual.intValue) {
         value = null
         if (connected) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
@@ -136,7 +137,7 @@ fun DashboardScreen(
     val updated by vm.lastRefresh.collectAsStateWithLifecycle()
     androidx.compose.material3.pulltorefresh.PullToRefreshBox(
         isRefreshing=loading,
-        onRefresh={ if(connected) vm.refresh() else vm.retryRoute.value++ },
+        onRefresh={ if(connected){ if(!loading){ manual.intValue++;vm.refresh() } } else vm.retryRoute.value++ },
         modifier=Modifier.fillMaxSize()
     ) {
         Column(

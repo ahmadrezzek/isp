@@ -36,8 +36,16 @@ class StatusWidget:AppWidgetProvider(){
         edit.apply()
     }
     companion object {
-        fun publish(ctx:Context,key:String,online:Int,total:Int,offline:Int,down:Int?,speed:Pair<Long,Long>?) {
-            ctx.widgetPrefs().edit().putString("values$key",listOf(online,total,offline,down,speed?.first,speed?.second).joinToString(","))
+        fun publish(ctx:Context,key:String,online:Int?,total:Int,offline:Int?,down:Int?,speed:Pair<Long,Long>?,monitor:Boolean=false) {
+            val prefs=ctx.widgetPrefs()
+            val now=System.currentTimeMillis()
+            val edit=prefs.edit()
+            val old=prefs.getString("values$key","").orEmpty().split(",")
+            val recent=monitor && now-prefs.getLong("speed$key",0L) in 0L..30000L
+            if(!monitor)edit.putLong("speed$key",if(speed==null)0L else now)
+            val rx=if(recent)old.getOrNull(4)?.toLongOrNull() else speed?.first
+            val tx=if(recent)old.getOrNull(5)?.toLongOrNull() else speed?.second
+            edit.putString("values$key",listOf(online,total,offline,down,rx,tx).joinToString(","))
                 .putLong("time$key",System.currentTimeMillis()).putBoolean("failed$key",false).apply()
             refresh(ctx)
         }

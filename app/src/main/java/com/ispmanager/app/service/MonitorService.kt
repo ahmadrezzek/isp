@@ -29,7 +29,8 @@ import com.ispmanager.app.data.Monitor
 import com.ispmanager.app.data.MonitorPrefs
 import com.ispmanager.app.data.RouterApi
 import com.ispmanager.app.data.Snapshot
-import com.ispmanager.app.data.WidgetState
+import com.ispmanager.app.data.widgetTotals
+import com.ispmanager.app.data.accountFile
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CoroutineScope
@@ -91,6 +92,7 @@ class MonitorService : Service() {
     }
 
     private suspend fun loop() {
+        val accountScope=accountFile("widget_v2")
         val log = EventLog(this)
         val prefs = MonitorPrefs(this)
         var prev: Snapshot? = null
@@ -100,7 +102,7 @@ class MonitorService : Service() {
         var lastSectorRead = 0L
 
         while (kotlin.coroutines.coroutineContext.isActive && prefs.enabled) {
-            if(!account.permits(null)){stopSelf();return}
+            if(accountScope!=accountFile("widget_v2") || !account.permits(null)){stopSelf();return}
             val outside = try { com.ispmanager.app.data.AppPrefs(this).outsideNetwork } catch (e: Exception) { false }
             val conn = try {
                 val store = ConnectionStore(this)
@@ -117,17 +119,24 @@ class MonitorService : Service() {
                 if (conn.id != prevConnId) {
                     prev = null
                     prevConnId = conn.id
+                    failures=0
+                    unreachableSent=false
+                    lastSectorRead=0L
                 }
+                fun stillCurrent()=accountScope==accountFile("widget_v2") &&
+                    runCatching { ConnectionStore(this).loadActiveId()==conn.id && account.permits(conn.tunnelHost) }.getOrDefault(false)
                 try {
                     val api = RouterApi(conn)
                     val snap = Monitor.poll(api)
+                    if(!stillCurrent()){delay(1000);continue}
                     val events = Monitor.diff(prev, snap)
                     log.add(events)
                     events.filter { it.kind in NOTIFY_KINDS }.forEach { notifyEvent(it) }
                     prev = snap
                     val total = snap.subs.size
-                    WidgetState(this).save(snap.activeNames.distinct().size, total, snap.sectors.count { it.isDown })
-                    StatusWidget.refresh(this)
+                    val (online,offline)=widgetTotals(snap.subs.keys,snap.activeNames,snap.activeKnown,snap.disabledUsers)
+                    // The monitor does not sample WAN traffic. Never label an older speed as fresh.
+                    runCatching { StatusWidget.publish(this,conn.id,online,total,offline,snap.sectors.count{it.isDown},null,monitor=true) }
                     maybeBackup(api)
                     maybeSalesReports(api)
                     if (System.currentTimeMillis() - lastSectorRead > 120_000L && !readingSectors) {
@@ -147,11 +156,17 @@ class MonitorService : Service() {
                     updateOngoing(
                         if (down > 0) tr("%s sector(s) down", down) else tr("All good · %s sectors up", snap.sectors.size)
                     )
-                } catch (e: Exception) {
+                } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch (e: Exception) {
+                    if(!stillCurrent()){delay(1000);continue}
                     failures++
                     updateOngoing(tr("Cannot reach the router"))
                     if (failures >= 3 && !unreachableSent) {
                         unreachableSent = true
+                        runCatching {
+                            widgetPrefs().edit().putBoolean("failed"+conn.id,true).apply()
+                            StatusWidget.refresh(this)
+                        }
                         val ev = AlertEvent(System.currentTimeMillis(), "router_down", listOf(e.message.orEmpty().take(120)))
                         log.add(listOf(ev))
                         notifyEvent(ev)

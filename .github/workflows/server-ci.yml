@@ -28,6 +28,14 @@ jobs:
         working-directory: deploy
       - run: for f in deploy/*.sh; do bash -n "$f" || exit 1; done
       - run: bash deploy/test-recovery.sh
+      - name: Check optional desktop migration and legacy archives
+        if: matrix.node == '24'
+        working-directory: deploy
+        run: |
+          python3 -B test_stage_local.py
+          ARAM_DESKTOP_FIXTURE=1 python3 -B test_stage_local.py
+          python3 -B test-aram-health.py
+          bash -n restore-desktop.sh
   clean-install:
     runs-on: ubuntu-24.04
     steps:

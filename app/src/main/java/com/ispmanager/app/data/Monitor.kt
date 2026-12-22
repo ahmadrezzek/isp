@@ -15,13 +15,15 @@ data class Snapshot(
     val rogueDhcp: List<RogueDhcp> = emptyList(),
     /** Hotspot cards by name: (profile, state). */
     val cards: Map<String, Pair<String, CardState>> = emptyMap(),
-    val cardsKnown: Boolean = false
+    val cardsKnown: Boolean = false,
+    val disabledUsers: Set<String> = emptySet()
 )
 
 object Monitor {
     suspend fun poll(api: RouterApi): Snapshot {
         val (sectors, dishes) = api.watchLists()
-        val subs = api.secretComments().associate { (user, comment) ->
+        val entries=api.secretComments()
+        val subs = entries.associate { (user, comment) ->
             val info = CommentCodec.parse(comment)
             user to (info.name.ifBlank { user } to info.sector)
         }
@@ -39,7 +41,7 @@ object Monitor {
         return Snapshot(
             sectors, dishes, subs,
             ports.map { p -> rates[p.name]?.let { p.copy(rate = it.first, fullDuplex = it.second) } ?: p },
-            active, activeKnown, rogue, cards, cardsKnown
+            active, activeKnown, rogue, cards, cardsKnown,entries.filter{it.third}.map{it.first}.toSet()
         )
     }
 

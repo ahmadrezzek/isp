@@ -34,6 +34,15 @@ EXTRA = ['etc/sysctl.conf', 'etc/sysctl.d', 'etc/default/caddy'] + [
     UNITS + x + '.d' for x in ('isp-backup.service','isp-backup.timer','aram-wg.service','caddy.service')]
 
 
+# Optional desktop features, never copy machine-bound systemd credentials.
+DESKTOP = [
+    'etc/UPower/UPower.conf', 'etc/aram-local/owner', 'etc/aram-local/local-backup.py',
+    'etc/aram-local/migration.py', 'usr/local/lib/aram-health.py',
+    UNITS+'aram-health.service', UNITS+'aram-health.timer',
+    UNITS+'aram-local.service', UNITS+'aram-local.timer',
+]
+EXTRA += DESKTOP
+
 def check(root):
     for name in FILES + [DB]:
         p = root/name

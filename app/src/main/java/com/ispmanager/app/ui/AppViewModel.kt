@@ -38,7 +38,6 @@ import com.ispmanager.app.data.ActivityLog
 import com.ispmanager.app.data.QualitySample
 import com.ispmanager.app.data.QualityStore
 import com.ispmanager.app.data.SecurityInfo
-import com.ispmanager.app.data.WidgetState
 import com.ispmanager.app.data.PayKind
 import com.ispmanager.app.data.rosSeconds
 import com.ispmanager.app.data.durationAr
@@ -144,7 +143,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val sectorReports = MutableStateFlow(sectorStore.all())
     /** Host of the sector being read over SSH, or null. */
     val sectorBusy = MutableStateFlow<String?>(null)
-    private val widget = WidgetState(app)
     private val application = app
 
     val language = MutableStateFlow(appPrefs.language)
@@ -195,6 +193,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Live traffic of the subscriber page, as (download, upload) bits per second. */
     val subTraffic = MutableStateFlow<List<Pair<Long, Long>>>(emptyList())
 
+    private var wanSampleAt=0L
     val routerLatencyMs=MutableStateFlow<Long?>(null)
     val lastRefresh=MutableStateFlow<Long?>(null)
     private val loadLock=kotlinx.coroutines.sync.Mutex()
@@ -890,10 +889,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (apiCache?.second !== a) return
         profiles.value = profs
         val prices = profs.mapNotNull { pr -> pr.price?.let { pr.name to it } }.toMap()
+        var downNow:Int?=null
         // Netwatch is optional: a missing permission must not break the client list.
         try {
             val (sec, dish) = a.watchLists()
             if (apiCache?.second !== a) return
+            downNow=sec.count{it.isDown}
             sectors.value = sec.sortedBy { it.num }
             dishes.value = dish
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
@@ -927,10 +928,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             )
         }.sortedBy { it.label.lowercase() }
         lastRefresh.value=System.currentTimeMillis()
-        widget.save(subscribers.value.count { it.online }, subscribers.value.size, sectors.value.count { it.isDown })
         activeConn()?.let { c ->
             StatusWidget.publish(application,c.id,subscribers.value.count{it.online},subscribers.value.size,
-                subscribers.value.count{!it.disabled && !it.online},sectors.value.count{it.isDown},wanHistory.value.lastOrNull())
+                subscribers.value.count{!it.disabled && !it.online},downNow,wanHistory.value.lastOrNull()?.takeIf{android.os.SystemClock.elapsedRealtime()-wanSampleAt in 0L..10000L})
         }
     }
 
@@ -1685,6 +1685,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val t = a.trafficNow(listOf(wan))[wan]
                 // On the WAN port, rx is what comes in from the provider (download).
                 if(apiCache?.second!==a) return
+                if(t!=null)wanSampleAt=android.os.SystemClock.elapsedRealtime()
                 if (t != null) wanHistory.value = (wanHistory.value + (t.first to t.second)).takeLast(WAN_SAMPLES)
             }
             if (dashTick % 5 == 0) {
