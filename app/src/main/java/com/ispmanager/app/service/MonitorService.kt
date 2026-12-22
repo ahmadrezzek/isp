@@ -206,11 +206,8 @@ class MonitorService : Service() {
         val router=api.connection()
         val scopeName=accountFile("report_times_"+router.id)
         val times=getSharedPreferences(scopeName,0)
-        val now = LocalDateTime.now()
-        val today = now.toLocalDate()
-        val late = now.toLocalTime() >= java.time.LocalTime.of(23, 55)
-        val dayTarget = if (late) today else today.minusDays(1)
-        val monthTarget = if (late && today.plusDays(1).month != today.month) java.time.YearMonth.from(today) else java.time.YearMonth.from(today).minusMonths(1)
+        // Close only complete periods, including transactions in the last five minutes.
+        val (dayTarget,monthTarget)=com.ispmanager.app.data.closedReportDates(java.time.LocalDate.now())
         // The first run only marks the current position, so nothing old is reported.
         if (!times.contains("day")) {
             times.edit().putString("day",dayTarget.toString()).putString("month",monthTarget.toString()).apply()
@@ -221,7 +218,7 @@ class MonitorService : Service() {
         if (!dayDue && !monthDue) return
 
         val store = com.ispmanager.app.data.SalesStore.forRouter(this,router.id)
-        try { store.recordCards(api.listCards()) } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { /* no hotspot on this router */ }
+        try { store.recordCards(api.listCards()) } catch(e:com.ispmanager.app.data.RouterUnreachable){return} catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { /* no hotspot on this router */ }
         if(scopeName!=accountFile("report_times_"+router.id) || ConnectionStore(this).loadActiveId()!=router.id)return
         val unit = com.ispmanager.app.data.CardTemplate(this).unit()
         if (dayDue) {

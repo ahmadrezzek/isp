@@ -13,7 +13,6 @@ import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
-import java.util.Locale
 
 private fun shareCacheFile(context: Context, fileName: String, mime: String, title: String, write: (File) -> Unit) {
     val dir = File(context.cacheDir, "shared").apply { mkdirs() }
@@ -79,7 +78,7 @@ fun shareMonthlyReport(context: Context, d: ReportData) {
     text(com.ispmanager.app.data.tr("Monthly report"), 60f, paint(30f, 0xFFDCE6FF.toInt()))
     text(d.title, 108f, paint(46f, 0xFFFFFFFF.toInt(), true))
 
-    fun money(v: Double) = "$" + String.format(Locale.US, "%,.0f", v)
+    fun money(v: Double) = com.ispmanager.app.data.billingMoney(v)
     val stats = listOf(
         com.ispmanager.app.data.tr("Subscribers") to d.total.toString(),
         com.ispmanager.app.data.tr("Online now") to d.online.toString(),

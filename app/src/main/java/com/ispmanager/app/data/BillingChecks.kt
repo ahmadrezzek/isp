@@ -1,0 +1,20 @@
+package com.ispmanager.app.data
+
+import java.time.LocalDate
+import java.time.YearMonth
+import java.util.Locale
+import java.math.BigDecimal
+import java.math.RoundingMode
+
+internal fun billingMoney(value:Double):String {
+    val amount=BigDecimal.valueOf(value).setScale(2,RoundingMode.HALF_UP)
+    return "$"+String.format(Locale.US,if(amount.stripTrailingZeros().scale()<=0)"%,.0f" else "%,.2f",amount)
+}
+
+internal fun closedReportDates(today:LocalDate)=today.minusDays(1) to YearMonth.from(today).minusMonths(1)
+
+internal data class BillingTarget(val id:String,val user:String,val comment:String,val info:PayInfo)
+internal fun Subscriber.billingTarget()=BillingTarget(id,username,rawComment,info)
+
+internal fun sameCutoff(router:String?,active:String?,shown:List<BillingTarget>,current:List<BillingTarget>) =
+    router!=null && router==active && shown.isNotEmpty() && shown==current

@@ -5,6 +5,30 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun billingKeepsCentsAndClosesOnlyCompletedPeriods(){
+        assertEquals("$12.50",billingMoney(12.5))
+        assertEquals("$1,250",billingMoney(1250.0))
+        assertEquals("$1.01",billingMoney(1.005))
+        val jan=java.time.LocalDate.of(2027,1,1)
+        assertEquals(jan.minusDays(1) to java.time.YearMonth.of(2026,12),closedReportDates(jan))
+        assertEquals(java.time.YearMonth.of(2026,11),closedReportDates(jan.minusDays(1)).second)
+    }
+    @Test fun cutoffConfirmationIsBoundToExactRouterAndBillingRecords(){
+        val t=BillingTarget("*1","sam","",PayInfo(day=5))
+        val original=listOf(t)
+        assertEquals(true,sameCutoff("a","a",original,original))
+        assertEquals(false,sameCutoff("a","b",original,original))
+        assertEquals(false,sameCutoff("a","a",original,listOf(t.copy(user="other"))))
+        assertEquals(false,sameCutoff("a","a",original,listOf(t.copy(info=PayInfo(day=10)))))
+        assertEquals(false,sameCutoff("a","a",original,emptyList()))
+    }
+    @Test fun futurePaymentDoesNotHideCurrentDebtAndFebruaryEndsOnTime(){
+        val date=java.time.LocalDate.of(2028,2,29)
+        assertEquals(PayKind.SOON,payStatus(PayInfo(day=31),date).kind)
+        assertEquals("Due today",payStatus(PayInfo(day=31),date).label)
+        assertEquals(listOf(2028 to 2),unpaidMonths(PayInfo(day=2).withMonth(2028,3,true),date))
+    }
+
     @Test fun setupReadRecoversOnlyAReadOnly500(){
         kotlinx.coroutines.runBlocking {
             val calls=mutableListOf<String>()

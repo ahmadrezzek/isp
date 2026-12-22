@@ -91,7 +91,7 @@ fun payStatus(info: PayInfo, today: LocalDate = LocalDate.now()): PayStatus {
     }
     val day = info.day
     if (day != null) {
-        val left = day - today.dayOfMonth
+        val left = day.coerceAtMost(today.lengthOfMonth()) - today.dayOfMonth
         if (left == 0) return PayStatus(PayKind.SOON, "Due today")
         if (left > 0) return PayStatus(PayKind.SOON, tr("Due in %sd", left))
     }
@@ -106,7 +106,7 @@ fun payStatus(info: PayInfo, today: LocalDate = LocalDate.now()): PayStatus {
 fun unpaidMonths(info: PayInfo, today: LocalDate = LocalDate.now()): List<Pair<Int, Int>> {
     val recorded = info.months.flatMap { (y, m) -> m.keys.map { y to it } }
     val currentOwed = payStatus(info, today).kind == PayKind.UNPAID
-    val start = recorded.minWithOrNull(compareBy({ it.first }, { it.second }))
+    val start = recorded.filter { (year,month) -> month in 1..12 && (year < today.year || year==today.year && month<=today.monthValue) }.minWithOrNull(compareBy({ it.first }, { it.second }))
         ?: return if (currentOwed) listOf(today.year to today.monthValue) else emptyList()
     val out = mutableListOf<Pair<Int, Int>>()
     var d = LocalDate.of(start.first, start.second, 1)

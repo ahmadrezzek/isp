@@ -21,6 +21,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import com.ispmanager.app.data.tr
+import com.ispmanager.app.data.billingTarget
+import com.ispmanager.app.data.sameCutoff
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,7 +56,7 @@ internal fun whatsappNumber(phone: String): String {
     }
 }
 
-private fun money(v: Double): String = "$" + String.format(Locale.US, "%,.0f", v)
+private fun money(v: Double): String = com.ispmanager.app.data.billingMoney(v)
 
 @Composable
 fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Boolean = false) {
@@ -81,21 +83,33 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
     val router by vm.activeId.collectAsStateWithLifecycle()
     var searching by remember(router){mutableStateOf(false)}
     var query by remember(router){mutableStateOf("")}
-    var selected by remember(router){mutableStateOf(emptySet<String>())}
-    val eligible=unpaid.filter { whatsappNumber(it.info.phone).isNotEmpty() }.map { it.id }.toSet()
+    var selected by remember(router){mutableStateOf(emptySet<Triple<String,String,String>>())}
+    fun target(s:Subscriber)=Triple(s.id,s.username,whatsappNumber(s.info.phone))
+    val eligible=unpaid.filter { whatsappNumber(it.info.phone).isNotEmpty() }.map { target(it) }.toSet()
     LaunchedEffect(eligible){selected=selected.intersect(eligible)}
+    fun changed(){
+        vm.message.value=phrase("تغيّرت بيانات الفوترة. راجع القائمة وأعد المحاولة.","Billing data changed. Review the list and retry.")
+    }
     fun remind(s: Subscriber) {
+        val now=LocalDate.now()
+        val live=vm.subscribers.value.singleOrNull{it.id==s.id}
+        if(router==null || router!=vm.activeId.value || live==null || live.disabled ||
+            live.billingTarget()!=s.billingTarget() || payStatus(live.info,now).kind!=PayKind.UNPAID){
+            changed()
+            return
+        }
         val number = whatsappNumber(s.info.phone)
         if (number.isEmpty()) {
             vm.message.value = tr("%s has no phone number.", s.label)
             return
         }
-        val owed = com.ispmanager.app.data.unpaidMonths(s.info, today)
+        val owed = com.ispmanager.app.data.unpaidMonths(s.info, now)
+        if(owed.isEmpty()){changed();return}
         val loc = if (com.ispmanager.app.data.I18n.current == com.ispmanager.app.data.Lang.AR) Locale("ar") else Locale.ENGLISH
         val monthNames = owed.joinToString("، ".takeIf { loc.language == "ar" } ?: ", ") { (y, m) ->
-            java.time.Month.of(m).getDisplayName(TextStyle.FULL, loc) + if (y != today.year) " $y" else ""
+            java.time.Month.of(m).getDisplayName(TextStyle.FULL, loc) + if (y != now.year) " $y" else ""
         }
-        val total = s.info.net?.let { it * owed.size.coerceAtLeast(1) }
+        val total = s.info.net?.let { it * owed.size }
         val template = vm.reminder.value
         val text = if (template.isBlank()) {
             val sum = total?.let { " (" + tr("total %s", money(it)) + ")" }.orEmpty()
@@ -109,7 +123,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
         val uri = Uri.parse("https://wa.me/$number?text=" + Uri.encode(text))
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, uri))
-            selected=selected-s.id
+            selected=selected-target(s)
         } catch (e: ActivityNotFoundException) {
             vm.message.value = tr("No app can open WhatsApp links.")
         }
@@ -122,7 +136,8 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             val cutoff = vm.cutoffList()
-            var confirmCut by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+            val shown=cutoff.map { it.first.billingTarget() }
+            var confirmCut by remember(router,shown){mutableStateOf(false)}
             if (cutoff.isNotEmpty()) {
                 SectionCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -149,7 +164,12 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                     title = tr("Disable %s accounts?", cutoff.size),
                     text = tr("They are switched off and disconnected. You can undo this right after, or enable them one by one."),
                     confirm = tr("Disable"), danger = true,
-                    onConfirm = { vm.bulkDisable(cutoff.map { it.first }, true) {} },
+                    onConfirm = {
+                        val live=vm.cutoffList().map{it.first}
+                        if(sameCutoff(router,vm.activeId.value,shown,live.map{it.billingTarget()}))
+                            vm.bulkDisable(live,true){}
+                        else changed()
+                    },
                     onDismiss = { confirmCut = false }
                 )
             }
@@ -256,7 +276,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
             val visible=unpaid.filter { s ->
                 com.ispmanager.app.data.matchesReminder(query,s.label,s.username,s.info.phone,whatsappNumber(s.info.phone))
             }.sortedBy { it.info.day ?: 99 }
-            val recipients=unpaid.filter{it.id in selected && it.id in eligible}
+            val recipients=visible.filter{target(it) in selected && target(it) in eligible}
             if(recipients.isNotEmpty()) Row {
                 OutlinedButton(onClick={remind(recipients.first())}){
                     Text(phrase("فتح التالي في واتساب","Next in WhatsApp")+" ("+recipients.size+")")
@@ -285,9 +305,9 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                                 fontSize = 12.sp
                             )
                         }
-                        androidx.compose.material3.Checkbox(checked=s.id in selected,enabled=s.id in eligible,
-                            onCheckedChange={selected=if(it) selected+s.id else selected-s.id})
-                        OutlinedButton(enabled=selected.isEmpty() || s.id in selected,onClick = { remind(s) }) { Text("WhatsApp", fontSize = 13.sp) }
+                        androidx.compose.material3.Checkbox(checked=target(s) in selected,enabled=target(s) in eligible,
+                            onCheckedChange={selected=if(it) selected+target(s) else selected-target(s)})
+                        OutlinedButton(enabled=recipients.isEmpty() || target(s) in selected,onClick = { remind(s) }) { Text("WhatsApp", fontSize = 13.sp) }
                     }
                 }
             }
