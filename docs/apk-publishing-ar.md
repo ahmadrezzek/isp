@@ -9,7 +9,7 @@ apksigner verify --verbose --print-certs ARAM-TEK-1.0.9.apk
 aapt dump badging ARAM-TEK-1.0.9.apk | head -1
 ```
 
-اضبط APK_SIGNER_SHA256 في /etc/isp/server.env بقيمة Signer #1 certificate SHA-256 digest المكونة من 64 خانة، واضبط ANDROID_TOOLS_DIR على المجلد الذي يحتوي الأداتين. المسار الافتراضي /usr/bin. لا تنقل مفتاح التوقيع الخاص إلى الخادم.
+اضبط APK_SIGNER_SHA256 في /etc/isp/server.env بقيمة certificate SHA-256 digest المكونة من 64 خانة، واضبط ANDROID_TOOLS_DIR على المجلد الذي يحتوي الأداتين. المسار الافتراضي /usr/bin. لا تنقل مفتاح التوقيع الخاص إلى الخادم.
 
 اختبر الإعداد من مجلد الخادم الجديد قبل تشغيله، مع استبدال المسار بالقيمة الفعلية وإدخال الاسم والرقم من ملخص البناء. لا يغيّر الفحص الإصدار المنشور.
 

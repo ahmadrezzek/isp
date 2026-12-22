@@ -21,3 +21,10 @@ test('rejects incorrect package, version, code, debug and unparseable manifest',
     manifest.replace('1.0.10','1.0.1'),manifest+'\napplication-debuggable',''])
     await assert.rejects(verify(signer,info),{status:422});
 });
+
+test('Android SDK V3 signer output distinguishes certificate and public key',async()=>{
+  const result=signer.replace('Signer #1','Number of signers: 1\nV3.0 Signer:')+
+    '\nV3.0 Signer: public key SHA-256 digest: '+'cd'.repeat(32);
+  await verify(result);
+  await assert.rejects(verify(result,manifest,{...cfg,apkSignerSha256:'cd'.repeat(32)}),{status:422});
+});

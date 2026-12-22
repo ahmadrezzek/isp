@@ -28,7 +28,7 @@ export async function verifyApkIdentity(path, meta, cfg, tool=androidTool) {
     throw new ApkCheckError('Configure APK_SIGNER_SHA256 and ANDROID_TOOLS_DIR before publishing',503);
   const file=resolve(path);
   const signed=await tool(dir,'apksigner',['verify','--verbose','--print-certs',file]);
-  const fingerprints=[...signed.matchAll(/^Signer [^\r\n]*?certificate SHA-256 digest:\s*([a-f0-9]{64})\r?$/gmi)];
+  const fingerprints=[...signed.matchAll(/^(?:Signer #\d+|V\d+(?:\.\d+)? Signer:) certificate SHA-256 digest: *([a-f0-9]{64})\r?$/gmi)];
   if (!/^Verified using v2 scheme .*: true\r?$/m.test(signed) ||
       fingerprints.length===0 || fingerprints.some(m=>m[1].toLowerCase()!==pin) ||
       /^Number of signers: (?!1\s*$)/m.test(signed))
