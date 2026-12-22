@@ -11,15 +11,16 @@
  *   DELETE /owner/api/releases/:id           remove an archived release and its file
  *
  * Checks on upload: size limit, ZIP magic bytes, a readable central directory, AndroidManifest.xml
- * inside, an APK signature (v2+ block or v1 META-INF), and a version code newer than every earlier one.
+ * inside, a verified v2 signature, pinned signer, matching app ID and version, and a version code newer than every earlier one.
  * The file is stored as <sha256>.apk with no execute bit and is never run or unpacked by the server.
  */
 import { createReadStream, createWriteStream } from 'node:fs';
-import { chmod, mkdir, open, rename, rm, stat } from 'node:fs/promises';
+import { chmod, mkdir, open, link, rm, stat } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { join } from 'node:path';
+import { verifyApkIdentity, ApkCheckError } from './apk-identity.js';
 import { nowIso } from './util.js';
 
 const EOCD_SIG = 0x06054b50;
@@ -237,6 +238,14 @@ export function createReleases(db, cfg, analytics) {
     if (code <= top) throw new ReleaseError(`version code must be newer than the latest one (${top})`, 409);
   }
 
+  async function verifyIdentity(path, meta) {
+    try { await (cfg.verifyApkIdentity ?? verifyApkIdentity)(path,meta,cfg); }
+    catch(e) {
+      if (e instanceof ApkCheckError) throw new ReleaseError(e.message,e.status);
+      throw e;
+    }
+  }
+
   async function upload(req, res, actor, audit) {
     const { versionName, code, notes } = readQuery(req);
     requireNewerCode(code);
@@ -280,17 +289,25 @@ export function createReleases(db, cfg, analytics) {
       const disk=createHash('sha256');
       for await(const chunk of createReadStream(tmp))disk.update(chunk);
       if(disk.digest('hex')!==sha)throw new ReleaseError('APK disk verification failed');
+      await verifyIdentity(tmp,{versionName,code});
       if (db.prepare('SELECT id FROM app_releases WHERE sha256 = ?').get(sha)) throw new ReleaseError('this exact file is already uploaded', 409);
       requireNewerCode(code); // re-check: another upload may have finished while this one was in flight
 
-      finalPath = fileOf(sha);
+      const destination = fileOf(sha);
       await chmod(tmp, 0o644);
-      await rename(tmp, finalPath);
+      // Only the request that created this directory entry may clean it up.
+      try { await link(tmp,destination); }
+      catch(e) {
+        if(e.code==='EEXIST') throw new ReleaseError('APK already present',409);
+        throw e;
+      }
+      finalPath = destination;
 
       const now = nowIso();
       let id;
-      db.exec('BEGIN');
+      db.exec('BEGIN IMMEDIATE');
       try {
+        requireNewerCode(code);
         db.prepare("UPDATE app_releases SET status = 'archived' WHERE status = 'active'").run();
         id = Number(db.prepare(`INSERT INTO app_releases
           (version_name, version_code, notes, sha256, size, signature, status, uploaded_by, created_at, activated_at)
@@ -311,12 +328,19 @@ export function createReleases(db, cfg, analytics) {
     }
   }
 
-  function activate(res, id, actor, audit) {
+  async function activate(res, id, actor, audit) {
     const rel = db.prepare('SELECT * FROM app_releases WHERE id = ?').get(id);
     if (!rel) throw new ReleaseError('release not found', 404);
     if (rel.status !== 'active') {
-      db.exec('BEGIN');
+      const file=fileOf(rel.sha256);
+      await verifyIdentity(file,{versionName:rel.version_name,code:rel.version_code});
+      const digest=createHash('sha256');
+      for await(const chunk of createReadStream(file)) digest.update(chunk);
+      if(digest.digest('hex')!==rel.sha256) throw new ReleaseError('Archived APK checksum mismatch',409);
+      db.exec('BEGIN IMMEDIATE');
       try {
+        if(!db.prepare('SELECT 1 FROM app_releases WHERE id=? AND sha256=?').get(id,rel.sha256))
+          throw new ReleaseError('Archived release changed',409);
         db.prepare("UPDATE app_releases SET status = 'archived' WHERE status = 'active'").run();
         db.prepare("UPDATE app_releases SET status = 'active', activated_at = ? WHERE id = ?").run(nowIso(), id);
         db.exec('COMMIT');
@@ -350,7 +374,7 @@ export function createReleases(db, cfg, analytics) {
 
       const id = Number(parts[3]);
       if (!Number.isInteger(id) || id < 1) throw new ReleaseError('invalid release id');
-      if (method === 'POST' && parts.length === 5 && parts[4] === 'activate') return activate(res, id, actor, audit);
+      if (method === 'POST' && parts.length === 5 && parts[4] === 'activate') return await activate(res, id, actor, audit);
       if (method === 'DELETE' && parts.length === 4) return await remove(res, id, actor, audit);
       return send(res, 404, { error: 'not found' });
     } catch (e) {

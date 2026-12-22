@@ -167,6 +167,17 @@ jobs:
           sign_test first
           gradle :app:assembleRelease -PversionCode=3 --console=plain
           sign_test second
+          export ANDROID_TOOLS_DIR="$tools"
+          export APK_SIGNER_SHA256=$("$tools/apksigner" verify --print-certs "$RUNNER_TEMP/first.apk" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')
+          node --input-type=module <<'JS'
+          import {verifyApkIdentity} from './server/src/apk-identity.js';
+          import assert from 'node:assert/strict';
+          const cfg={androidToolsDir:process.env.ANDROID_TOOLS_DIR,apkSignerSha256:process.env.APK_SIGNER_SHA256};
+          const versionName='1.0.'+process.env.GITHUB_RUN_NUMBER;
+          const file=process.env.RUNNER_TEMP+'/second.apk';
+          await verifyApkIdentity(file,{versionName,code:3},cfg);
+          await assert.rejects(verifyApkIdentity(file,{versionName,code:2},cfg),/Version name or code/);
+          JS
       - uses: actions/upload-artifact@v4
         with:
           name: ephemeral-install-test
