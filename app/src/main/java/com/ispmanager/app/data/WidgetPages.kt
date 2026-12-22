@@ -10,3 +10,9 @@ internal fun widgetPages(order:String,height:Int):List<List<Int>> {
     val fields=order.split(",").mapNotNull{it.toIntOrNull()}.filter{it in 0..5}.distinct()
     return fields.ifEmpty{listOf(0,1,2,3)}.chunked(((height-66)/25).coerceIn(1,6))
 }
+
+internal data class WidgetRate(val account:String,val router:String,val portSetting:String,
+    val at:Long,val rate:Pair<Long,Long>) {
+    fun current(scope:String,id:String,port:String,now:Long):Pair<Long,Long>? =
+        rate.takeIf { account==scope && router==id && portSetting==port && now-at in 0L..20000L }
+}

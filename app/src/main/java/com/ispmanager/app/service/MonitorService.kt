@@ -30,6 +30,7 @@ import com.ispmanager.app.data.MonitorPrefs
 import com.ispmanager.app.data.RouterApi
 import com.ispmanager.app.data.Snapshot
 import com.ispmanager.app.data.widgetTotals
+import com.ispmanager.app.data.WidgetRate
 import com.ispmanager.app.data.accountFile
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -135,8 +136,10 @@ class MonitorService : Service() {
                     prev = snap
                     val total = snap.subs.size
                     val (online,offline)=widgetTotals(snap.subs.keys,snap.activeNames,snap.activeKnown,snap.disabledUsers)
-                    // The monitor does not sample WAN traffic. Never label an older speed as fresh.
-                    runCatching { StatusWidget.publish(this,conn.id,online,total,offline,snap.sectors.count{it.isDown},null,monitor=true) }
+                    // Reuse the live notification sample without another router request.
+                    val sampled=if(prefs.liveWan)widgetRate?.current(accountScope,conn.id,
+                        AppPrefs(this).wanPort,android.os.SystemClock.elapsedRealtime()) else null
+                    runCatching { StatusWidget.publish(this,conn.id,online,total,offline,snap.sectors.count{it.isDown},sampled,monitor=true) }
                     maybeBackup(api)
                     if(stillCurrent())maybeSalesReports(api)
                     if (System.currentTimeMillis() - lastSectorRead > 120_000L && !readingSectors) {
@@ -284,7 +287,10 @@ class MonitorService : Service() {
             .setContentIntent(contentIntent())
             .build()
 
+    @Volatile private var widgetRate:WidgetRate?=null
+
     private suspend fun speedLoop() {
+        val speedScope=accountFile("widget_v2")
         val settings = MonitorPrefs(this)
         val app = AppPrefs(this)
         val power = getSystemService(android.os.PowerManager::class.java)
@@ -294,7 +300,7 @@ class MonitorService : Service() {
         var port = ""
         var expires = 0L
         while (kotlin.coroutines.coroutineContext.isActive && settings.liveWan) {
-            if(!account.hasActiveLicence()){stopSelf();return}
+            if(speedScope!=accountFile("widget_v2") || !account.hasActiveLicence()){stopSelf();return}
             var visible:Pair<Long,Long>?=null
             val note = try {
                 val outside = app.outsideNetwork
@@ -313,7 +319,8 @@ class MonitorService : Service() {
                     }
                     val client = requireNotNull(api)
                     val now = android.os.SystemClock.elapsedRealtime()
-                    val name = app.wanPort.ifBlank {
+                    val selectedPort=app.wanPort
+                    val name = selectedPort.ifBlank {
                         if (now >= expires) {
                             port = client.defaultRouteInterface().orEmpty()
                             expires = now + 60000L
@@ -321,11 +328,19 @@ class MonitorService : Service() {
                         port
                     }
                     val rate = if (name.isBlank()) null else client.trafficNow(listOf(name))[name]
+                    if(speedScope!=accountFile("widget_v2"))return
+                    if(id!=store.loadActiveId() || selectedPort!=app.wanPort) {
+                        widgetRate=null
+                        delay(1000)
+                        continue
+                    }
+                    widgetRate=rate?.let{WidgetRate(speedScope,conn.id,selectedPort,android.os.SystemClock.elapsedRealtime(),it)}
                     if (rate == null) ongoing(tr("WAN port unavailable"))
                     else { visible=rate; speedNote(name, rate.first, rate.second) }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (_: Exception) { expires = 0L; ongoing(tr("Cannot reach the router")) }
+            if(visible==null)widgetRate=null
             if (kotlin.coroutines.coroutineContext.isActive && settings.liveWan) {
                 overlay.update(visible)
                 getSystemService(NotificationManager::class.java).notify(ONGOING_ID, note)

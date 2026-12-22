@@ -43,6 +43,15 @@ class UnifiedSetupTest {
         for(q in listOf("","أحم","client٣٢","٠٩٣-٧","۹۶۳۹۳")) assertEquals(true,matches(q))
         assertEquals(false,matches("unrelated93"))
     }
+    @Test fun widgetRejectsRatesFromOtherContextsOrStaleSamples(){
+        val sample=WidgetRate("account","router","ether1",100L,20L to 5L)
+        assertEquals(20L to 5L,sample.current("account","router","ether1",20100L))
+        assertEquals(null,sample.current("other","router","ether1",101L))
+        assertEquals(null,sample.current("account","other","ether1",101L))
+        assertEquals(null,sample.current("account","router","ether2",101L))
+        assertEquals(null,sample.current("account","router","ether1",20101L))
+        assertEquals(null,sample.current("account","router","ether1",99L))
+    }
     @Test fun widgetKeepsPriorityAndPaginates(){
         assertEquals(listOf(listOf(5),listOf(2),listOf(0)),widgetPages("5,2,5,0,9",96))
         assertEquals(listOf(listOf(5,2,0)),widgetPages("5,2,0",200))

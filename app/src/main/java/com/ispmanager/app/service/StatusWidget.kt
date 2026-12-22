@@ -41,7 +41,8 @@ class StatusWidget:AppWidgetProvider(){
             val now=System.currentTimeMillis()
             val edit=prefs.edit()
             val old=prefs.getString("values$key","").orEmpty().split(",")
-            val recent=monitor && now-prefs.getLong("speed$key",0L) in 0L..30000L
+            val recent=monitor && speed==null && now-prefs.getLong("speed$key",0L) in 0L..30000L
+            if(monitor && speed!=null)edit.putLong("speed$key",0L)
             if(!monitor)edit.putLong("speed$key",if(speed==null)0L else now)
             val rx=if(recent)old.getOrNull(4)?.toLongOrNull() else speed?.first
             val tx=if(recent)old.getOrNull(5)?.toLongOrNull() else speed?.second
