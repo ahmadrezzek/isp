@@ -172,7 +172,7 @@ private fun HotspotStatus(vm: AppViewModel) {
             onDismissRequest = { showTest = false },
             title = { Text("Test the router") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                DialogBody(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     when {
                         lines == null -> Text(if (loading) "Running the test on the router..." else "The test could not run.")
                         lines.isEmpty() -> Text("The test left no answer in the router log. Check that logging of script messages is on.")
@@ -251,10 +251,9 @@ private fun HotspotPackages(vm: AppViewModel) {
             onDismissRequest = { scriptFor = null },
             title = { Text(tr("Install the card script on %s?", p.name)) },
             text = {
-                Text(
+                DialogBody { Text(
                     tr("Start validity on first login?")
-                )
-            },
+                ) } },
             confirmButton = { TextButton(onClick = { vm.setLoginScript(p, true); scriptFor = null }) { Text("Install script") } },
             dismissButton = { TextButton(onClick = { scriptFor = null }) { Text("Cancel") } }
         )
@@ -280,7 +279,7 @@ private fun ProfileDialog(initial: HotspotProfile?, onSave: (String, String, Str
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) tr("Add a package") else tr("Edit")) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     rate, { rate = normalizeDigits(it) }, label = { Text("Speed limit") }, singleLine = true, textStyle = numberStyle(),
@@ -362,7 +361,7 @@ private fun BindingDialog(initial: Binding?, onSave: (String, String, String) ->
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) tr("Add a device") else tr("Edit")) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     address, { address = normalizeDigits(it) }, label = { Text("IP address") }, singleLine = true,
                     textStyle = numberStyle(), modifier = Modifier.fillMaxWidth()
@@ -434,7 +433,7 @@ private fun DhcpGuardTab(vm: AppViewModel) {
             AlertDialog(
                 onDismissRequest = { picking = false },
                 title = { Text("Watch an interface") },
-                text = { Text("No interface left to choose.") },
+                text = { DialogBody { Text("No interface left to choose.") } },
                 confirmButton = { TextButton(onClick = { picking = false }) { Text("Close") } }
             )
         } else {

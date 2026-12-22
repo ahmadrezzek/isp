@@ -1,5 +1,8 @@
 package com.ispmanager.app.ui
 
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.VpnKey
@@ -10,8 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
@@ -142,10 +143,9 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
 
     linkFor?.let { st ->
         var q by remember(router,sector.host) { mutableStateOf("") }
-        val taken = members.map { it.id }.toSet()
         val list = allSubs.filter {
             q.isBlank() || it.label.contains(q, true) || it.username.contains(q, true)
-        }.sortedWith(compareBy({ it.info.dishIp.isNotBlank() }, { it.label.lowercase() })).take(40)
+        }.sortedWith(compareBy({ it.info.dishIp.isNotBlank() }, { it.label.lowercase() }))
         AlertDialog(
             onDismissRequest = { linkFor = null },
             title = { Text("Link this dish to a subscriber") },
@@ -153,16 +153,18 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(listOfNotNull(st.name.ifBlank { null }, st.ip.ifBlank { null }, st.mac).joinToString(" · "), color = Ui.Muted, fontSize = 12.sp)
                     OutlinedTextField(q, { q = it }, singleLine = true, label = { Text("Search") })
-                    Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
-                        list.forEach { m ->
-                            Column(Modifier.fillMaxWidth().clickable {
-                                vm.linkDish(m, st, sector.num); linkFor = null
-                            }.padding(vertical = 8.dp)) {
-                                Text(m.label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                Text(
-                                    listOfNotNull(m.username, m.profile, if (m.info.dishMac.isNotBlank() || m.info.dishIp.isNotBlank()) tr("has dish %s", m.info.dishMac.ifBlank { m.info.dishIp }) else null).joinToString(" · "),
-                                    color = Ui.Muted, fontSize = 12.sp
-                                )
+                    androidx.compose.runtime.key(q) {
+                        LazyColumn(Modifier.width(400.dp).weight(1f, fill = false).heightIn(max = 280.dp)) {
+                            items(list, key = { it.id }) { m ->
+                                Column(Modifier.fillMaxWidth().clickable {
+                                    vm.linkDish(m, st, sector.num); linkFor = null
+                                }.padding(vertical = 8.dp)) {
+                                    Text(m.label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(
+                                        listOfNotNull(m.username, m.profile, if (m.info.dishMac.isNotBlank() || m.info.dishIp.isNotBlank()) tr("has dish %s", m.info.dishMac.ifBlank { m.info.dishIp }) else null).joinToString(" · "),
+                                        color = Ui.Muted, fontSize = 12.sp
+                                    )
+                                }
                             }
                         }
                     }
@@ -181,7 +183,7 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
             onDismissRequest = { login = false },
             title = { Text("SSH login of the radio") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(user, { user = it }, singleLine = true, label = { Text("Username") })
                     OutlinedTextField(pass, { pass = it }, singleLine = true, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation())
                     OutlinedTextField(port, { port = it }, singleLine = true, label = { Text("SSH port") })

@@ -392,21 +392,21 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
             if(progress.isNotBlank()) Text(progress)
             restPrompt?.let { answer ->
                 androidx.compose.material3.AlertDialog(onDismissRequest={answer.complete(false)},title={Text("REST HTTPS")},
-                    text={ Text(phrase("الوصول الآمن معطل. هل تسمح بتفعيل rest-secure؟ تأكد أن جدار الحماية يحصر الوصول بشبكة الإدارة أو VPN.","Enable rest-secure? Confirm your firewall limits access to the management network or VPN.")) },
+                    text={ DialogBody { Text(phrase("الوصول الآمن معطل. هل تسمح بتفعيل rest-secure؟ تأكد أن جدار الحماية يحصر الوصول بشبكة الإدارة أو VPN.","Enable rest-secure? Confirm your firewall limits access to the management network or VPN.")) } },
                     confirmButton={TextButton(onClick={answer.complete(true)}){Text(phrase("تفعيل","Enable"))}},
                     dismissButton={TextButton(onClick={answer.complete(false)}){Text("Cancel")}})
             }
             trustRetry?.let { answer ->
                 androidx.compose.material3.AlertDialog(onDismissRequest={answer.complete(false)},
                     title={Text(phrase("تعذّر التحقق من شهادة الخادم","Server certificate not trusted"))},
-                    text={Text(phrase("الثقة بالجذور المدمجة معطلة. يمكن لمدير الراوتر مراجعة builtin-trust-anchors في WinBox. تفعيلها يوسّع الثقة لخدمات أخرى. لن يغيّر التطبيق هذا الإعداد. بعد المراجعة أعد الفحص أو انتقل لخيار الشهادة المنفردة.",
-                        "Built-in roots are disabled. An administrator can review builtin-trust-anchors in WinBox. Enabling it expands trust for other services. The app will not change it. Retry after review or see the single certificate option."))},
+                    text={DialogBody { Text(phrase("الثقة بالجذور المدمجة معطلة. يمكن لمدير الراوتر مراجعة builtin-trust-anchors في WinBox. تفعيلها يوسّع الثقة لخدمات أخرى. لن يغيّر التطبيق هذا الإعداد. بعد المراجعة أعد الفحص أو انتقل لخيار الشهادة المنفردة.",
+                        "Built-in roots are disabled. An administrator can review builtin-trust-anchors in WinBox. Enabling it expands trust for other services. The app will not change it. Retry after review or see the single certificate option.")) } },
                     confirmButton={TextButton(onClick={answer.complete(true)}){Text(phrase("إعادة الفحص","Retry check"))}},
                     dismissButton={TextButton(onClick={answer.complete(false)}){Text(phrase("خيار الشهادة","Certificate option"))}})
             }
             rootPrompt?.let { answer ->
                 androidx.compose.material3.AlertDialog(onDismissRequest={answer.complete(false)},title={ Text("Trust ISRG Root X1 on this router?") },
-                    text={ Text(tr("The router could not verify aramtek.tech. Install this public root for all router services that use its trust store? Existing certificates will be kept.")+"\nSHA-256\n"+com.ispmanager.app.data.RootTrust.digest) },
+                    text={ DialogBody { Text(tr("The router could not verify aramtek.tech. Install this public root for all router services that use its trust store? Existing certificates will be kept.")+"\nSHA-256\n"+com.ispmanager.app.data.RootTrust.digest) } },
                     confirmButton={ TextButton(onClick={answer.complete(true)}) { Text("Install certificate") } },
                     dismissButton={ TextButton(onClick={answer.complete(false)}) { Text("Cancel") } })
             }

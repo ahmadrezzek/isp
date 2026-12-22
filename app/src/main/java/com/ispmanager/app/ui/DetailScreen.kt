@@ -398,7 +398,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
             AlertDialog(
                 onDismissRequest = { confirmDelete = false },
                 title = { Text(tr("Delete %s?", s.label)) },
-                text = { Text("The PPP secret is removed from the router. This cannot be undone.") },
+                text = { DialogBody { Text("The PPP secret is removed from the router. This cannot be undone.") } },
                 confirmButton = {
                     TextButton(onClick = {
                         confirmDelete = false

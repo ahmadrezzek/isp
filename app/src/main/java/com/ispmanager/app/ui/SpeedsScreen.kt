@@ -119,7 +119,7 @@ private fun ProfileDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (isNew) tr("New speed profile") else tr("Edit %s", initial.name)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
                 OutlinedTextField(
                     rate, { rate = it },

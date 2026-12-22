@@ -69,7 +69,7 @@ private fun PublicHotspotCardBody(vm:AppViewModel,api:RouterApi) {
             val closing=before.token!=null
             val minutes=if(closing) -1 else duration.toIntOrNull()
             AlertDialog(onDismissRequest={selected=null},title={Text("Public hotspot")},text={
-                Column {
+                DialogBody {
                     Text(if(closing) "Require cards again?" else "Anyone may get internet without a card. Existing sessions may disconnect.")
                     if(!closing) {
                         Row {

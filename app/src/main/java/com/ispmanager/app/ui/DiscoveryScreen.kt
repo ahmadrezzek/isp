@@ -1,5 +1,6 @@
 package com.ispmanager.app.ui
 
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -7,7 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -83,14 +84,16 @@ private fun SubscriberPicker(subs: List<Subscriber>, onPick: (Subscriber) -> Uni
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = q, onValueChange = { q = it }, label = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                LazyColumn(Modifier.fillMaxWidth().height(320.dp)) {
-                    items(shown, key = { it.id }) { s ->
-                        Column(Modifier.fillMaxWidth().clickable { onPick(s) }.padding(vertical = 8.dp)) {
-                            Text(s.label, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                            Text(
-                                s.username + if (s.info.dishIp.isNotBlank()) "  ·  " + s.info.dishIp else "",
-                                color = Ui.Muted, fontSize = 12.sp
-                            )
+                androidx.compose.runtime.key(q) {
+                    LazyColumn(Modifier.width(400.dp).weight(1f, fill = false).heightIn(max = 320.dp)) {
+                        items(shown, key = { it.id }) { s ->
+                            Column(Modifier.fillMaxWidth().clickable { onPick(s) }.padding(vertical = 8.dp)) {
+                                Text(s.label, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text(
+                                    s.username + if (s.info.dishIp.isNotBlank()) "  ·  " + s.info.dishIp else "",
+                                    color = Ui.Muted, fontSize = 12.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -191,7 +194,7 @@ private fun LoginDialog(initialUser: String, initialPass: String, title: String,
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("User name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     value = pass, onValueChange = { pass = it }, label = { Text("Password") }, singleLine = true,

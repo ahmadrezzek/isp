@@ -136,7 +136,7 @@ fun ConnectionMonitorCard(vm: AppViewModel) {
             onDismissRequest = { edit = false },
             title = { Text("Your own check") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Choose a device or site to watch, for example the main tower or a camera. The router pings it.", color = Ui.Muted, fontSize = 12.sp)
                     OutlinedTextField(
                         value = name, onValueChange = { name = it.take(30) }, singleLine = true,

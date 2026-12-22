@@ -33,7 +33,7 @@ fun OpenDeviceDialog(ip: String, onOpen: (port: Int, minutes: Int) -> Unit, onDi
         onDismissRequest = onDismiss,
         title = { Text("Open the device from outside") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     tr("The router will let this phone reach %s through the secure tunnel. It closes by itself when the time ends, even if you close the app.", ip),
                     fontSize = 13.sp

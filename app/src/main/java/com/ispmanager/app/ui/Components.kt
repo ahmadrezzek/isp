@@ -1,5 +1,8 @@
 package com.ispmanager.app.ui
 
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
@@ -229,7 +232,7 @@ fun ConfirmDialog(title: String, text: String, confirm: String, danger: Boolean 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { Text(text) },
+        text = { DialogBody { Text(text) } },
         confirmButton = {
             TextButton(onClick = { onDismiss(); onConfirm() }) { Text(confirm, color = if (danger) Ui.Bad else Ui.Primary) }
         },
@@ -316,6 +319,7 @@ fun <T> PickerField(
     onPick: (T) -> Unit
 ) {
     var open by remember { mutableStateOf(false) }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
     Box {
         OutlinedTextField(
             value = value,
@@ -325,30 +329,24 @@ fun <T> PickerField(
             trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = null) },
             modifier = Modifier.fillMaxWidth()
         )
-        Box(Modifier.matchParentSize().clickable { open = true })
+        Box(Modifier.matchParentSize().clickable { focus.clearFocus(); open = true })
     }
     if (open) {
-        AlertDialog(
-            onDismissRequest = { open = false },
-            title = { Text(label) },
-            text = {
-                Column {
-                    options.forEachIndexed { index, option ->
-                        if (index > 0) HorizontalDivider()
-                        Text(
-                            optionLabel(option),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onPick(option); open = false }
-                                .padding(vertical = 14.dp)
-                        )
-                    }
-                    if (options.isEmpty()) Text("Nothing to choose from yet.", color = Ui.Muted)
-                }
-            },
-            confirmButton = { TextButton(onClick = { open = false }) { Text("Cancel") } }
-        )
+        ChoiceDialog(label, options, optionLabel, onPick, onDismiss = { open = false })
     }
+}
+
+// Keep the dialog actions outside the viewport. Lazy lists own their own scroll.
+@Composable
+internal fun DialogBody(
+    verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = verticalArrangement,
+        content = content
+    )
 }
 
 /** A small dialog with one tappable line per option. */
@@ -364,8 +362,9 @@ fun <T> ChoiceDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                options.forEachIndexed { index, option ->
+            LazyColumn(Modifier.width(400.dp).heightIn(max = 420.dp)) {
+                items(options.size) { index ->
+                    val option = options[index]
                     if (index > 0) HorizontalDivider()
                     Text(
                         optionLabel(option),
@@ -375,7 +374,7 @@ fun <T> ChoiceDialog(
                             .padding(vertical = 14.dp)
                     )
                 }
-                if (options.isEmpty()) Text("Nothing to choose from yet.", color = Ui.Muted)
+                if (options.isEmpty()) item { Text("Nothing to choose from yet.", color = Ui.Muted) }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

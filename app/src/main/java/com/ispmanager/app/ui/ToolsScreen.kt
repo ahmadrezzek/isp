@@ -484,7 +484,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
             onDismissRequest = { pending = null },
             title = { Text(tr("Import %s subscribers?", rows.size)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                DialogBody(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Existing usernames are skipped. They are created enabled, on the profile named in the file.")
                     if (errors.isNotEmpty()) {
                         Text(tr("%s lines will be skipped:", errors.size), color = Ui.Warn, fontWeight = FontWeight.SemiBold)

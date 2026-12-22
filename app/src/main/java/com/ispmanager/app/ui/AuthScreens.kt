@@ -180,7 +180,7 @@ fun AccountGate(content: @Composable () -> Unit) {
             if(warning.isNotEmpty()) androidx.compose.material3.AlertDialog(
                 onDismissRequest={warning=""},
                 title={Text(tr("Licence renewal required"))},
-                text={Text(tr("Your licence expired. Renew before the 72-hour grace period ends. Local deadline by router:")+"\n"+warning)},
+                text={DialogBody { Text(tr("Your licence expired. Renew before the 72-hour grace period ends. Local deadline by router:")+"\n"+warning) } },
                 confirmButton={TextButton(onClick={warning=""}) { Text(tr("Continue")) }}
             )
         }

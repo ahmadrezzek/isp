@@ -152,7 +152,7 @@ fun FreeSubCard(vm: AppViewModel, s: Subscriber) {
         Text(if(active) "Restore package speed" else "Open speed")
     }
     if(choose) androidx.compose.material3.AlertDialog(onDismissRequest={choose=false},title={Text("Open speed")},
-        text={ androidx.compose.foundation.layout.Column {
+        text={ DialogBody {
             for(m in listOf(5,15,30,60,0)) androidx.compose.material3.TextButton(onClick={
                 choose=false
                 if(m>0) vm.timedFree(s,m)
