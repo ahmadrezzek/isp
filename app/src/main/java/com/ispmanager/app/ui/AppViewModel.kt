@@ -1,6 +1,8 @@
 package com.ispmanager.app.ui
 
 import com.ispmanager.app.data.TrafficText
+import com.ispmanager.app.data.routerBatch
+import com.ispmanager.app.data.routerRead
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
@@ -1017,9 +1019,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val rogueNow = MutableStateFlow<List<com.ispmanager.app.data.RogueDhcp>>(emptyList())
     val bridgeNames = MutableStateFlow<List<String>>(emptyList())
 
+    private suspend fun <T> MutableStateFlow<T>.readFor(a:RouterApi, read:suspend ()->T) {
+        routerRead({apiCache?.second===a},read){value=it}
+    }
+
     fun loadHotspot() = exec { a ->
-        hotspotInfo.value = a.hotspotInfo()
-        monitorInstalled.value = try { a.monitorInstalled() } catch (e: Exception) { null }
+        hotspotInfo.readFor(a){ a.hotspotInfo() }
+        monitorInstalled.readFor(a){ try { a.monitorInstalled() } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { null } }
     }
 
     // ---- hotspot: page templates (login/status/logout skins) -----------------------------
@@ -1126,40 +1132,41 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         exec(tr("Saved"), onDone) { a ->
             logAct(tr("Hotspot package saved: %s", name), "hotspot.package_save", true)
             a.saveHotspotProfile(existingId, name.trim(), rate.trim(), shared.trim())
-            hotspotInfo.value = a.hotspotInfo()
+            hotspotInfo.readFor(a){ a.hotspotInfo() }
         }
 
     fun deleteHsProfile(p: com.ispmanager.app.data.HotspotProfile) = exec(tr("Removed")) { a ->
         logAct(tr("Hotspot package removed: %s", p.name), "hotspot.package_remove", true)
         a.deleteHotspotProfile(p.id)
-        hotspotInfo.value = a.hotspotInfo()
+        hotspotInfo.readFor(a){ a.hotspotInfo() }
     }
 
     fun setLoginScript(p: com.ispmanager.app.data.HotspotProfile, on: Boolean) =
         exec(if (on) tr("Card script installed on %s", p.name) else tr("Card script removed from %s", p.name)) { a ->
             logAct(if (on) tr("Card script installed on %s", p.name) else tr("Card script removed from %s", p.name), "hotspot.card_script", true)
             if (on) a.installLoginScript(p) else a.removeLoginScript(p)
-            hotspotInfo.value = a.hotspotInfo()
+            hotspotInfo.readFor(a){ a.hotspotInfo() }
         }
 
     /** One step: the first-login script on every package that lacks it, and the monitor that ends expired cards. */
     fun activateValidity() = exec(tr("Validity activated")) { a ->
         logAct(tr("Validity activated"), "hotspot.validity", true)
-        a.listHotspotProfiles().filter { !it.hasOurScript }.forEach { a.installLoginScript(it) }
+        routerBatch(a.listHotspotProfiles().filter { !it.hasOurScript },{apiCache?.second===a},{a.installLoginScript(it)})
+        if(apiCache?.second!==a)return@exec
         a.installMonitor()
-        monitorInstalled.value = a.monitorInstalled()
-        hotspotInfo.value = a.hotspotInfo()
+        monitorInstalled.readFor(a){ a.monitorInstalled() }
+        hotspotInfo.readFor(a){ a.hotspotInfo() }
     }
 
     fun setExpiryMonitor(on: Boolean) = exec(if (on) tr("Expiry monitor installed") else tr("Expiry monitor removed")) { a ->
         logAct(if (on) tr("Expiry monitor installed") else tr("Expiry monitor removed"), "hotspot.monitor", true)
         if (on) a.installMonitor() else a.removeMonitor()
-        monitorInstalled.value = a.monitorInstalled()
+        monitorInstalled.readFor(a){ a.monitorInstalled() }
     }
 
     fun runHotspotTest() {
         hotspotTest.value = null
-        exec { a -> hotspotTest.value = a.runSelfTest() }
+        exec { a -> hotspotTest.readFor(a){ a.runSelfTest() } }
     }
 
     /** Writes every card that has been used into the sales ledger (once per card). */
@@ -1199,9 +1206,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loadCards() = exec { a -> refreshCards(a) }
 
     fun deleteCards(list: List<com.ispmanager.app.data.HotspotCard>) = exec(tr("Removed")) { a ->
-        logAct(tr("%s hotspot cards removed", list.size), "hotspot.cards_remove")
         recordCardSales(list)
-        list.forEach { a.deleteHotspotUser(it.id) }
+        routerBatch(list,{apiCache?.second===a},{a.deleteHotspotUser(it.id)})
+        if(apiCache?.second!==a)return@exec
+        logAct(tr("%s hotspot cards removed", list.size), "hotspot.cards_remove")
         refreshCards(a)
     }
 
@@ -1229,65 +1237,79 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Writes the drafted cards to the router one by one, so a failure in the middle keeps the ones already made. */
+    private var sendingDraft:CardDraft?=null
     fun sendCardDraft(onDone: () -> Unit) {
         val d = cardDraft.value ?: return
-        exec(null, { cardDraft.value = null; onDone() }) { a ->
-            val spec = d.spec
-            if (spec.price.isNotBlank()) cardStore.saveUnit(com.ispmanager.app.data.CardCodec.priceUnit(spec.price))
-            val taken = a.hotspotUserNames().toSet()
-            if (d.codes.any { it.first in taken }) {
-                throw IllegalStateException(tr("A code is already used on the router. Go back and make the preview again."))
-            }
-            var made = 0
+        if(sendingDraft!=null)return
+        exec(null, { if(cardDraft.value===d){cardDraft.value=null;onDone()} }) { a ->
+            if(sendingDraft!=null || cardDraft.value!==d)return@exec
+            sendingDraft=d
+            val spec=d.spec
+            var made=0
+            fun current()=apiCache?.second===a && cardDraft.value===d && sendingDraft===d
             try {
-                for ((name, pass) in d.codes) {
-                    a.addCard(name, pass, spec.profile, spec.validity(), d.batch, spec.price, spec.limitUptime(), spec.limitBytes())
-                    made++
-                    cardProgress.value = made to d.codes.size
+                val taken=a.hotspotUserNames().toSet()
+                if(!current())return@exec
+                if(d.codes.any { it.first in taken })
+                    throw IllegalStateException(tr("A code is already used on the router. Go back and make the preview again."))
+                if(spec.price.isNotBlank())cardStore.saveUnit(com.ispmanager.app.data.CardCodec.priceUnit(spec.price))
+                routerBatch(d.codes,::current,{ (name,pass) ->
+                    a.addCard(name,pass,spec.profile,spec.validity(),d.batch,spec.price,spec.limitUptime(),spec.limitBytes())
+                }) { count ->
+                    made=count
+                    cardProgress.value=count to d.codes.size
                 }
             } finally {
-                cardProgress.value = null
-                if (made > 0) {
-                    logAct(tr("%s hotspot cards created", made), "hotspot.cards_create")
-                    message.value = tr("%s cards created", made)
+                if(sendingDraft===d){
+                    sendingDraft=null
+                    cardProgress.value=null
                 }
-                refreshCards(a)
+                if(made>0 && apiCache?.second===a){
+                    logAct(tr("%s hotspot cards created", made), "hotspot.cards_create")
+                    message.value=tr("%s cards created",made)
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    try { refreshCards(a) }
+                    catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){
+                        if(apiCache?.second===a)message.value=tr("%s cards created",made)+" · "+tr("Request failed")
+                    }
+                }
             }
         }
     }
 
-    fun loadBindings() = exec { a -> bindings.value = a.listBindings() }
+    fun loadBindings() = exec { a -> bindings.readFor(a){ a.listBindings() } }
 
     fun saveBinding(id: String?, address: String, mac: String, comment: String, onDone: () -> Unit = {}) =
         exec(tr("Saved"), onDone) { a ->
             logAct(tr("Hotspot bypass saved: %s", address.ifBlank { mac }), "hotspot.bypass_save", true)
             a.saveBinding(id, address.trim(), CommentCodec.normalizeMac(mac).takeIf { mac.isNotBlank() }.orEmpty(), "bypassed", comment.trim())
-            bindings.value = a.listBindings()
+            bindings.readFor(a){ a.listBindings() }
         }
 
     fun removeBinding(b: com.ispmanager.app.data.Binding) = exec(tr("Removed")) { a ->
         logAct(tr("Hotspot bypass removed: %s", b.address.ifBlank { b.mac }), "hotspot.bypass_remove", true)
         a.deleteBinding(b.id)
-        bindings.value = a.listBindings()
+        bindings.readFor(a){ a.listBindings() }
     }
 
     fun loadDhcpGuards() = exec { a ->
-        dhcpGuards.value = try { a.listDhcpGuards() } catch (e: Exception) { emptyList() }
-        rogueNow.value = a.rogueDhcp()
-        bridgeNames.value = a.bridgeNames()
+        dhcpGuards.readFor(a){ try { a.listDhcpGuards() } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { emptyList() } }
+        rogueNow.readFor(a){ a.rogueDhcp() }
+        bridgeNames.readFor(a){ a.bridgeNames() }
     }
 
     fun addDhcpGuard(iface: String, extraValid: List<String>) = exec(tr("DHCP guard added on %s", iface)) { a ->
         logAct(tr("DHCP guard added on %s", iface), "hotspot.dhcp_guard_add", true)
         a.addDhcpGuard(iface, extraValid)
-        dhcpGuards.value = a.listDhcpGuards()
+        dhcpGuards.readFor(a){ a.listDhcpGuards() }
     }
 
     fun removeDhcpGuard(g: com.ispmanager.app.data.DhcpGuard) = exec(tr("Removed")) { a ->
         logAct(tr("DHCP guard removed on %s", g.iface), "hotspot.dhcp_guard_remove", true)
         a.deleteDhcpGuard(g.id)
-        dhcpGuards.value = a.listDhcpGuards()
-        rogueNow.value = a.rogueDhcp()
+        dhcpGuards.readFor(a){ a.listDhcpGuards() }
+        rogueNow.readFor(a){ a.rogueDhcp() }
     }
 
     // ---- discovery: devices the router sees, and radios on the phone's own network ------------
@@ -1415,17 +1437,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setDisabled(s: Subscriber, disabled: Boolean) =
         exec(if (disabled) tr("Subscriber disabled") else tr("Subscriber enabled")) { a ->
+            a.patchSecret(s.id, mapOf("disabled" to disabled.toString()))
+            if(apiCache?.second!==a)return@exec
             offerUndo(tr("Account of %s", s.label), listOf(s))
             logAct(if (disabled) tr("%s: disabled", s.label) else tr("%s: enabled", s.label), "sub.disable")
-            a.patchSecret(s.id, mapOf("disabled" to disabled.toString()))
             if (disabled && s.online) a.kick(s.username)
             load(a)
         }
 
     fun changeProfile(s: Subscriber, profile: String) = exec(tr("Speed changed to %s", profile)) { a ->
+        a.patchSecret(s.id, mapOf("profile" to profile))
+        if(apiCache?.second!==a)return@exec
         offerUndo(tr("Speed of %s", s.label), listOf(s))
         logAct(tr("%s: speed %s -> %s", s.label, s.profile, profile), "sub.speed")
-        a.patchSecret(s.id, mapOf("profile" to profile))
         if (s.online) a.kick(s.username)
         load(a)
     }
@@ -1919,6 +1943,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         sales.value=salesStore.all()
         hotspotInfo.value=null
         cardDraft.value=null
+        sendingDraft=null
+        cardProgress.value=null
+        monitorInstalled.value=null
+        hotspotTest.value=null
+        dhcpGuards.value=emptyList()
+        rogueNow.value=emptyList()
+        bridgeNames.value=emptyList()
         ports.value=emptyList()
         addons.value=null
         apiCache = null

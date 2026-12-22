@@ -5,6 +5,31 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun lateRouterReadCannotReplaceNewRouterState(){
+        kotlinx.coroutines.runBlocking {
+            var current=true
+            var state="new"
+            routerRead({current},{current=false;"old"}){state=it}
+            routerRead({current},{error("stale read")}){error("stale publish")}
+            assertEquals("new",state)
+            routerRead({true},{"fresh"}){state=it}
+            assertEquals("fresh",state)
+        }
+    }
+    @Test fun routerSwitchStopsBatchWithoutRepeatingCompletedWrites(){
+        kotlinx.coroutines.runBlocking {
+            var current=true
+            val writes=mutableListOf<Int>()
+            val shown=mutableListOf<Int>()
+            routerBatch(listOf(1,2,3),{current},{writes.add(it);if(it==2)current=false}){shown.add(it)}
+            assertEquals(listOf(1,2),writes)
+            assertEquals(listOf(1),shown)
+            val cancel=kotlinx.coroutines.CancellationException()
+            val failure=runCatching{routerBatch(listOf(4,5),{true},{writes.add(it);throw cancel})}.exceptionOrNull()
+            assertEquals(cancel,failure)
+            assertEquals(listOf(1,2,4),writes)
+        }
+    }
     @Test fun paymentUndoRestoresExactDateAndAmountWithoutChangingOtherSales(){
         val original=SaleEntry("bb:client:2026-11","2026-11-01",SaleEntry.BROADBAND,13.5,"client")
         val other=SaleEntry("hs:card:1","2026-11-01",SaleEntry.HOTSPOT,2.0,"card")
