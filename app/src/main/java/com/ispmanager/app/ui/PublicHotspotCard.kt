@@ -39,9 +39,9 @@ private fun PublicHotspotCardBody(vm:AppViewModel,api:RouterApi) {
         var busy by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf(false) }
         val scope=rememberCoroutineScope()
-        LaunchedEffect(api,busy) {
+        VisibleUpdates(api,busy) {
             while(!busy) {
-                state=try { PublicHotspot.read(api) } catch(e:CancellationException){throw e} catch(_:Exception){error=true;null}
+                state=try { PublicHotspot.read(api).also{error=false} } catch(e:CancellationException){throw e} catch(_:Exception){error=true;null}
                 delay(15000)
             }
         }

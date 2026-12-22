@@ -62,8 +62,8 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
     val allSubs by vm.subscribers.collectAsStateWithLifecycle()
 
     // While this page is open the radio is read again every two minutes.
-    androidx.compose.runtime.LaunchedEffect(router,sector.host, creds != null) {
-        if (creds == null) return@LaunchedEffect
+    VisibleUpdates(router,sector,creds != null) {
+        if (creds == null) return@VisibleUpdates
         while (true) {
             vm.reloadSectorReports()
             val last = vm.sectorReports.value[sector.host]?.time ?: 0L

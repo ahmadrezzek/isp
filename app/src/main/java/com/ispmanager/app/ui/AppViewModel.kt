@@ -606,10 +606,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun timedFree(s:Subscriber,minutes:Int)=exec(tr("Settings updated")){ a ->
         a.timedSpeed(s.username,s.address,minutes)
-        freeQueues.value=a.listFreeQueues()
+        freeQueues.readFor(a){a.listFreeQueues()}
     }
-    fun refreshQueues() { val a=api()?:return
-        viewModelScope.launch { runCatching {freeQueues.value=a.listFreeQueues()} }
+    suspend fun refreshQueues() {
+        val a=api()?:return
+        try { freeQueues.readFor(a){a.listFreeQueues()} }
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){ /* Keep last reading until the next visible tick. */ }
     }
     fun freeAll() = freeQueues.value.firstOrNull { it.name == "free-all" }
     fun freeOf(user: String) = freeQueues.value.firstOrNull { it.name == "free-u-$user" }
@@ -618,13 +621,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ex = freeQueues.value.firstOrNull { it.name == name }
         a.saveFreeQueue(ex?.id, name, target, time, !active)
         logAct(tr("Open speed saved: %s", name), "free.save", true)
-        freeQueues.value = a.listFreeQueues()
+        freeQueues.readFor(a){a.listFreeQueues()}
     }
 
     fun removeFree(q: com.ispmanager.app.data.FreeQueue) = exec(tr("Removed")) { a ->
         a.deleteQueue(q.id)
         logAct(tr("Open speed removed: %s", q.name), "free.remove", true)
-        freeQueues.value = a.listFreeQueues()
+        freeQueues.readFor(a){a.listFreeQueues()}
     }
 
     // ---- sector radios over SSH ------------------------------------------------------
@@ -982,11 +985,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Refresh without the loading bar, used by the dashboard timer. */
-    fun refreshQuiet() {
+    suspend fun refreshQuiet() {
         val a = api() ?: return
-        viewModelScope.launch {
-            try { refreshOnce(a) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { /* the next tick tries again */ }
-        }
+        try { refreshOnce(a) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { /* the next visible tick tries again */ }
     }
 
     // ---- subscribers -------------------------------------------------------
@@ -1766,15 +1768,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val a = api() ?: return
         try {
             if (wanName.value == null) {
+                val chosen=appPrefs.wanPort
                 val resolved=resolveWan(a)
-                if(apiCache?.second!==a) return
+                if(apiCache?.second!==a || chosen!=appPrefs.wanPort) return
                 wanName.value=resolved
             }
             val wan = wanName.value
             if (wan != null) {
                 val t = a.trafficNow(listOf(wan))[wan]
                 // On the WAN port, rx is what comes in from the provider (download).
-                if(apiCache?.second!==a) return
+                if(apiCache?.second!==a || wanName.value!=wan) return
                 if(t!=null)wanSampleAt=android.os.SystemClock.elapsedRealtime()
                 if (t != null) wanHistory.value = (wanHistory.value + (t.first to t.second)).takeLast(WAN_SAMPLES)
             }
@@ -1785,6 +1788,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 routerLatencyMs.value=android.os.SystemClock.elapsedRealtime()-start
                 resource.value = sample
                 updateTopUsers(a)
+                if(apiCache?.second!==a)return
             }
             dashError.value = null
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
@@ -1806,13 +1810,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (online.isEmpty()) { topUsers.value = emptyList(); return }
         try {
             val traffic = a.trafficNow(online.map { "<pppoe-${it.username}>" })
+            if(apiCache?.second!==a)return
             topUsers.value = online.mapNotNull { s ->
                 val t = traffic["<pppoe-${s.username}>"] ?: return@mapNotNull null
                 // On a PPPoE server interface, tx goes to the subscriber (their download).
                 TopUser(s.id, s.label, down = t.second, up = t.first)
             }.sortedByDescending { it.down + it.up }.filter { it.down + it.up > 0 }.take(5)
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
-            topUsers.value = emptyList()
+            if(apiCache?.second===a)topUsers.value = emptyList()
         }
     }
 
@@ -1827,8 +1832,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val name = "<pppoe-$username>"
         try {
             val t = a.trafficNow(listOf(name))[name] ?: return
+            if(apiCache?.second!==a)return
             subTraffic.value = (subTraffic.value + (t.second to t.first)).takeLast(40)
-        } catch (e: Exception) {
+        } catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch (e: Exception) {
             // The session may have just ended; the next tick shows it.
         }
     }
@@ -1974,6 +1981,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         gatewayAt=0L
         dashError.value = null
         undo.value=null
+        freeQueues.value=emptyList()
+        clearSubTraffic()
+        wanSampleAt=0L
         backups.value=emptyList()
         cards.value=emptyList()
         bindings.value=emptyList()

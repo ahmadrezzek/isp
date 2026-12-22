@@ -142,8 +142,9 @@ fun FreeSubCard(vm: AppViewModel, s: Subscriber) {
     val q = queues.firstOrNull { it.name == "free-u-" + s.username }
     val active = q != null && !q.disabled
     val target = s.address.takeIf { it.isNotBlank() }?.let { "$it/32" }
-    var choose by remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(active,s.username) {
+    val router by vm.activeId.collectAsStateWithLifecycle()
+    var choose by remember(router,s.username) { mutableStateOf(false) }
+    VisibleUpdates(router,active,s.username) {
         while(active) { kotlinx.coroutines.delay(30000); vm.refreshQueues() }
     }
     androidx.compose.material3.OutlinedButton(modifier=Modifier.fillMaxWidth(),enabled=active || target!=null,

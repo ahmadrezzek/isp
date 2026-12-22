@@ -5,6 +5,23 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun trafficWindowHandlesBrokenRowsAndShortMonths(){
+        fun sample(date:String)=org.json.JSONObject().put("date",date).put("down",15)
+        val rows=org.json.JSONArray().put("bad").put(sample("bad-date")).put(sample("2026-12-01"))
+            .put(sample("2026-12-02")).put(sample("2026-12-31")).put(sample("2027-01-01"))
+        val answer=org.json.JSONObject().put("days",rows)
+        assertEquals(null,usageWindow(answer))
+        val last=requireNotNull(usageWindow(answer.put("today","2026-12-31")))
+        assertEquals(true,last.partialMonth)
+        assertEquals(30,last.days.size)
+        assertEquals(30L,last.days.sumOf{it.second})
+        assertEquals(2,last.rows.size)
+        val jan=requireNotNull(usageWindow(answer.put("today","2027-01-01")))
+        assertEquals(false,jan.partialMonth)
+        assertEquals(1,jan.month.size)
+        assertEquals(15L,jan.month.sumOf{it.second})
+    }
+
     @Test fun restoreNeverRetriesAndRejectsStaleTargets(){
         kotlinx.coroutines.runBlocking {
             var calls=0

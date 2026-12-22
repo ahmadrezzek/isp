@@ -56,6 +56,7 @@ import com.ispmanager.app.data.PayKind
 import com.ispmanager.app.data.payStatus
 import com.ispmanager.app.data.tr
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -110,7 +111,7 @@ fun DashboardScreen(
             while (true) {
                 delay(2000)
                 vm.tickDashboard()
-                if (++n % 15 == 0) vm.refreshQuiet()
+                if (++n % 15 == 0) launch { vm.refreshQuiet() }
             }
         }
     }
