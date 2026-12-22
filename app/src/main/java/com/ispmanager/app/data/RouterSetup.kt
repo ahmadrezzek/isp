@@ -199,12 +199,14 @@ object RouterSetup {
             try {
                 RootTrust.check(adminApi,approveRoot)
             } catch(e:RouterException) {
-                throw SetupFailure(when {
-                    e.code==401 || e.code==403 -> tr("Check fetch permissions in WinBox (403).")
-                    setupReason(e.message.orEmpty())=="dns" -> tr("DNS failed. Check IP > DNS and resolve aramtek.tech from the router, then retry.")
-                    setupReason(e.message.orEmpty())=="certificate" -> tr("Check the router clock and trusted certificates.")
-                    else -> tr("Cannot reach the health endpoint from the router. Check HTTPS, routing and fetch permissions.")
-                })
+                val ar=I18n.current==Lang.AR
+                val reason=when {
+                    e.code==401 -> tr("Wrong username or password (401).")
+                    e.code==403 -> if(ar)"لا يملك حساب الإعداد صلاحية فحص الساعة أو الشهادات." else "Setup account denied access to clock or certificate operations."
+                    RootTrust.missing(e.message.orEmpty()) -> fetchMessage(FetchIssue.TLS,e.code,ar)
+                    else -> if(ar)"تعذّر إكمال فحص الساعة والشهادات." else "Clock and certificate checks could not complete."
+                }
+                throw SetupFailure(reason+" ["+e.code+"]")
             }
             report(step, StepState.Done, "${ident.model} · v${ident.version} · REST ${adminApi.connection().port}")
 

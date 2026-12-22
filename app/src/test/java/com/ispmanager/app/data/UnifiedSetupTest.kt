@@ -75,4 +75,51 @@ class UnifiedSetupTest {
             assertEquals(true,result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
         }
     }
+
+    @Test fun setupProbeRetriesOnlyTransientChecks(){
+        kotlinx.coroutines.runBlocking {
+            for(detail in listOf("dns failure","connection timed out")){
+                var calls=0
+                checkedFetch(false,{error("mode")},{}) {
+                    if(++calls==1) throw RouterException(detail,500)
+                }
+                assertEquals(2,calls)
+            }
+            val cases=listOf(
+                Triple(500,"not allowed by device-mode",FetchIssue.MODE),
+                Triple(500,"not enough permissions",FetchIssue.RIGHTS),
+                Triple(401,"",FetchIssue.LOGIN), Triple(403,"",FetchIssue.RIGHTS),
+                Triple(500,"certificate expired",FetchIssue.TLS),
+                Triple(500,"no route to host",FetchIssue.NETWORK),
+                Triple(500,"unknown confidential string",FetchIssue.UNKNOWN))
+            for((code,detail,expected) in cases){
+                var calls=0
+                val result=runCatching { checkedFetch(true,{false},{error("retry")}) {
+                    calls++;throw RouterException(detail,code)
+                }}.exceptionOrNull()
+                assertEquals(1,calls)
+                assertEquals(true,result is SetupFailure)
+                assertEquals(fetchMessage(expected,code,true),result?.message)
+            }
+        }
+    }
+
+    @Test fun setupProbeKeepsTrustFlowAndCancellation(){
+        kotlinx.coroutines.runBlocking {
+            val blocked=runCatching{ checkedFetch(false,{true}){
+                throw RouterException("generic",500)
+            }}.exceptionOrNull()
+            assertEquals(fetchMessage(FetchIssue.MODE,500,false),blocked?.message)
+            val ca=RouterException("no trusted CA certificate found",500)
+            assertEquals(ca,runCatching{checkedFetch(false,{false}){throw ca}}.exceptionOrNull())
+            val cancel=kotlinx.coroutines.CancellationException()
+            assertEquals(cancel,runCatching{checkedFetch(false,{false}){throw cancel}}.exceptionOrNull())
+            var calls=0
+            val timeout=runCatching {checkedFetch(false,{false},{}) {
+                calls++;throw RouterException("timeout",500)
+            }}.exceptionOrNull()
+            assertEquals(2,calls)
+            assertEquals(fetchMessage(FetchIssue.TIMEOUT,500,false),timeout?.message)
+        }
+    }
 }

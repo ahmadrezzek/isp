@@ -59,8 +59,17 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
         return Duration.between(value.toInstant(offset),now).abs()<=Duration.ofMinutes(15)
     }
     private suspend fun probe(api:RouterApi) {
-        api.call("POST","/tool/fetch",JSONObject().put("url","https://aramtek.tech/health")
+        checkedFetch(I18n.current==Lang.AR,modeDisabled={
+            try {
+                val mode=JSONObject(api.call("GET","/system/device-mode"))
+                mode.optString("fetch").lowercase() in setOf("false","no","0")
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+              catch(_:RouterException){false}
+              catch(_:org.json.JSONException){false}
+        }) {
+            api.call("POST","/tool/fetch",JSONObject().put("url","https://aramtek.tech/health")
             .put("output","none").put("check-certificate","yes"))
+        }
     }
     private suspend fun roots(api:RouterApi)=api.objects(api.call("GET","/certificate?.proplist=.id,fingerprint,trusted"))
         .filter { it.optString("fingerprint").replace(":","").equals(digest,true) }
