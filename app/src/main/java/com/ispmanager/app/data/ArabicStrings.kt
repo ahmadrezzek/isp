@@ -1428,6 +1428,7 @@ object ArabicStrings {
         "Set up your router" to "إعداد الراوتر",
         "Connect the phone to the router's Wi-Fi or cable, then type the router's admin login once. The app creates its own limited user, turns on the secure access and links the router to your account. The admin password is used only for this setup and is never saved." to "صِل الهاتف بشبكة الراوتر (واي فاي أو كابل) ثم اكتب دخول مدير الراوتر مرة واحدة. ينشئ التطبيق مستخدماً محدوداً خاصاً به، ويفعّل الوصول الآمن، ويربط الراوتر بحسابك. كلمة سر المدير تُستعمل لهذا الإعداد فقط ولا تُحفظ أبداً.",
         "Router address" to "عنوان الراوتر",
+        "Router administrator username (any name)" to "اسم حساب إدارة الراوتر (أي اسم)",
         "Admin username" to "اسم مستخدم المدير",
         "Admin password" to "كلمة سر المدير",
         "Router name (optional)" to "اسم الراوتر (اختياري)",

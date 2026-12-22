@@ -178,6 +178,7 @@ object RouterSetup {
             val ident = adminApi.identity()
             if (!versionAtLeast(ident.version,7,13))
                 throw SetupFailure(tr("Linking needs RouterOS 7.13 or newer. This router has %s. Update it first.",ident.version))
+            adminApi.checkSetupAccount(I18n.current==Lang.AR)
             if(!adminApi.connection().useHttps){
                 val path="/ip/service/webserver"
                 suspend fun secure():String {
@@ -289,11 +290,7 @@ object RouterSetup {
                     throw SetupFailure(tr("Linking needs RouterOS 7.13 or newer. This router has %s. Update it first.", ident.version))
                 }
                 val script = io { ServerApi.routerScript(token, routerId, session.publicKeyPem) }
-                try {
-                    adminApi.runTemporaryScript("aramtek-enroll", script)
-                } catch (e: RouterException) {
-                    throw SetupFailure(tr("The linking script failed on the router: %s", e.message ?: ""))
-                }
+                adminApi.runTemporaryScript("aramtek-enroll-"+UUID.randomUUID().toString().take(12),script,enrollment=true)
                 var linked = false
                 var round = 0
                 while (!linked && round < 30) {

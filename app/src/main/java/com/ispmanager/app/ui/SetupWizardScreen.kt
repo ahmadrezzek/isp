@@ -304,7 +304,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),modifier=Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
-                    adminUser, { adminUser = it }, label = { Text("Admin username") },
+                    adminUser, { adminUser = it }, label = { Text("Router administrator username (any name)") },
                     singleLine = true, enabled = !running, modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(

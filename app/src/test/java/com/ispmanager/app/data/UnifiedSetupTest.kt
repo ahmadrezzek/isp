@@ -5,6 +5,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun setupDoesNotRequireDefaultAdminOrFullGroupName(){
+        fun check(group:String,policy:String)=missingSetupPolicies("operator",listOf(
+            org.json.JSONObject().put("name","operator").put("group",group)
+        ),listOf(org.json.JSONObject().put("name",group).put("policy",policy)))
+        val grants="read,write,test,ftp,sensitive,rest-api,policy"
+        assertEquals(emptySet<String>(),check("full",grants))
+        assertEquals(emptySet<String>(),check("custom",grants))
+        assertEquals(setOf("test"),check("full",grants.replace("test","!test")))
+        assertEquals(null,missingSetupPolicies("remote",emptyList(),emptyList()))
+        val failure=RouterException("fetch not enough permissions private-token",500)
+        val run=enrollmentFailure("run",failure,false)
+        assertEquals(true,run.contains("Fetch denied"))
+        assertEquals(false,run.contains("private-token"))
+        assertEquals(false,enrollmentFailure("create",failure,false).contains("Fetch denied"))
+    }
     @Test fun lateRouterReadCannotReplaceNewRouterState(){
         kotlinx.coroutines.runBlocking {
             var current=true

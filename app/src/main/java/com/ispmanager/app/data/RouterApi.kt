@@ -976,17 +976,33 @@ class RouterApi(
      */
     suspend fun runTemporaryScript(
         name: String, source: String,
-        policy: String = "ftp,reboot,read,write,policy,test,password,sniff,sensitive,romon"
+        policy: String = "ftp,reboot,read,write,policy,test,password,sniff,sensitive,romon",
+        enrollment:Boolean=false
     ) {
-        findId("/system/script", name)?.let { call("DELETE", "/system/script/$it") }
-        val created = JSONObject(
-            call("PUT", "/system/script", JSONObject().put("name", name).put("comment",RouterTags.scheduler(name)).put("source", source).put("policy", policy))
-        )
-        val id = created.optString(".id")
+        if(!enrollment)findId("/system/script", name)?.let { call("DELETE", "/system/script/$it") }
+        suspend fun <T> stage(label:String,action:suspend ()->T):T = try { action() }
+        catch(e:RouterException){
+            if(!enrollment)throw e
+            throw SetupFailure(enrollmentFailure(label,e,I18n.current==Lang.AR))
+        }
+        val id=stage("create"){
+            val created=JSONObject(call("PUT","/system/script",JSONObject().put("name",name)
+                .put("comment",RouterTags.scheduler(name)).put("source",source).put("policy",policy)))
+            created.optString(".id")
+        }
+        var ran=false
         try {
-            call("POST", "/system/script/run", JSONObject().put("number", id.ifBlank { name }))
+            stage("run"){call("POST","/system/script/run",JSONObject().put("number",id.ifBlank{name}))}
+            ran=true
         } finally {
-            try { call("DELETE", "/system/script/${id.ifBlank { findId("/system/script", name).orEmpty() }}") } catch (e: Exception) { /* leave it */ }
+            try {
+                withContext(kotlinx.coroutines.NonCancellable){
+                    stage("cleanup"){
+                        val target=id.ifBlank{findId("/system/script",name).orEmpty()}
+                        if(target.isNotBlank())call("DELETE","/system/script/$target")
+                    }
+                }
+            } catch(e:Exception){if(enrollment && ran)throw e}
         }
     }
 
