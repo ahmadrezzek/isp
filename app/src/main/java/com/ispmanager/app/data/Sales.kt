@@ -70,9 +70,21 @@ class SalesStore private constructor(context: Context, router:String?) {
         return addNew(entries)
     }
 
+    fun restorePayment(id:String, previous:SaleEntry?):List<SaleEntry> = synchronized(lock) {
+        val restored=restoreSale(all(),id,previous)
+        save(restored)
+        restored
+    }
+
     fun remove(id: String): List<SaleEntry> = synchronized(lock) {
         val left = all().filter { it.id != id }
         save(left)
         left
     }
+}
+
+internal fun restoreSale(current:List<SaleEntry>,id:String,previous:SaleEntry?):List<SaleEntry> {
+    require(previous==null || previous.id==id)
+    val others=current.filterNot{it.id==id}
+    return if(previous==null)others else others+previous
 }

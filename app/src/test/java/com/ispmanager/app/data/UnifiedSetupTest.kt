@@ -5,6 +5,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun paymentUndoRestoresExactDateAndAmountWithoutChangingOtherSales(){
+        val original=SaleEntry("bb:client:2026-11","2026-11-01",SaleEntry.BROADBAND,13.5,"client")
+        val other=SaleEntry("hs:card:1","2026-11-01",SaleEntry.HOTSPOT,2.0,"card")
+        assertEquals(listOf(other,original),restoreSale(listOf(other),original.id,original))
+        assertEquals(listOf(other),restoreSale(listOf(original,other),original.id,null))
+        assertEquals(listOf(other,original),restoreSale(listOf(other,original.copy(amount=20.0)),original.id,original))
+    }
     @Test fun salesLedgerRetainsOriginalHistoryAndSeparatesOtherRouters(){
         assertEquals("sales_v1",SalesStore.ledgerName("A","A"))
         assertEquals("sales_v1_B",SalesStore.ledgerName("B","A"))

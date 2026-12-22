@@ -95,7 +95,8 @@ data class SubForm(
 /** What a subscriber looked like before an action, so the action can be undone. */
 data class SubSnap(val id: String, val username: String, val disabled: Boolean, val profile: String, val comment: String, val online: Boolean)
 
-data class UndoAction(val label: String, val snaps: List<SubSnap>)
+data class PaymentBefore(val key:String,val entry:com.ispmanager.app.data.SaleEntry?)
+data class UndoAction(val label: String, val snaps: List<SubSnap>,val payments:Map<String,PaymentBefore> = emptyMap())
 
 /** One subscriber in the "top users right now" card. Speeds are bits per second. */
 data class TopUser(val id: String, val label: String, val down: Long, val up: Long)
@@ -388,16 +389,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val u = undo.value ?: return
         undo.value = null
         exec(tr("Undone")) { a ->
+            val ledger=salesStore
+            var failures=0
             for (s in u.snaps) {
                 if(apiCache?.second!==a)return@exec
                 try {
-                    a.patchSecret(s.id, mapOf("disabled" to s.disabled.toString(), "profile" to s.profile, "comment" to s.comment))
-                    if (s.online) a.kick(s.username)
-                } catch (e: Exception) { /* skip this one */ }
+                    val payment=u.payments[s.id]
+                    if(payment!=null){
+                        a.patchSecret(s.id,mapOf("comment" to s.comment))
+                        val restored=ledger.restorePayment(payment.key,payment.entry)
+                        if(ledger===salesStore)sales.value=restored
+                    } else {
+                        a.patchSecret(s.id, mapOf("disabled" to s.disabled.toString(), "profile" to s.profile, "comment" to s.comment))
+                        if (s.online) a.kick(s.username)
+                    }
+                } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                  catch (_: Exception) { failures++ }
             }
             if(apiCache?.second!==a)return@exec
-            logAct(tr("Undone: %s", u.label), "undo")
+            if(failures==0)logAct(tr("Undone: %s", u.label), "undo")
             load(a)
+            if(failures>0)error(if(language.value==Lang.AR)"تعذر التراجع عن $failures عملية" else "Could not undo $failures changes")
         }
     }
 
@@ -1152,8 +1164,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Broadband: the sale is the day the month is marked paid. Marking it unpaid again takes it back out. */
+    private fun paymentKey(s:Subscriber,year:Int,month:Int)="bb:"+s.username+":"+year+"-"+month
+
+    private fun paymentSnapshot(list:List<Subscriber>,year:Int,month:Int):Map<String,PaymentBefore>{
+        val entries=salesStore.all().associateBy{it.id}
+        return list.associate { sub ->
+            val key=paymentKey(sub,year,month)
+            sub.id to PaymentBefore(key,entries[key])
+        }
+    }
+
     private fun recordPayment(ledger:com.ispmanager.app.data.SalesStore,s: Subscriber, year: Int, month: Int, paid: Boolean) {
-        val id = "bb:" + s.username + ":" + year + "-" + month
+        val id = paymentKey(s,year,month)
         val updated = if (paid) ledger.addNew(listOf(com.ispmanager.app.data.SaleEntry(id, LocalDate.now().toString(), com.ispmanager.app.data.SaleEntry.BROADBAND, s.info.net ?: 0.0, s.username)))
         else ledger.remove(id)
         if(ledger===salesStore)sales.value=updated
@@ -1372,11 +1394,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun reloadSectorReports() { sectorReports.value = sectorStore.all() }
 
     fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean) = exec(tr("Payment updated")) { a ->
-        offerUndo(tr("Payment of %s", s.label), listOf(s))
-        logAct(if (paid) tr("%s: month %s marked paid", s.label, month) else tr("%s: month %s marked unpaid", s.label, month), "sub.paid")
+        val before=paymentSnapshot(listOf(s),year,month)
         val ledger=salesStore
         a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
         recordPayment(ledger,s, year, month, paid)
+        if(apiCache?.second!==a)return@exec
+        undo.value=UndoAction(tr("Payment of %s",s.label),snap(listOf(s)),before)
+        logAct(if (paid) tr("%s: month %s marked paid", s.label, month) else tr("%s: month %s marked unpaid", s.label, month), "sub.paid")
         load(a)
     }
 
@@ -1442,16 +1466,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- bulk actions ------------------------------------------------------
 
-    private fun bulk(list: List<Subscriber>, label: String, onDone: () -> Unit, step: suspend (RouterApi, Subscriber) -> Unit) =
+    private fun bulk(list: List<Subscriber>, label: String, onDone: () -> Unit, payments:Map<String,PaymentBefore> = emptyMap(), step: suspend (RouterApi, Subscriber) -> Unit) =
         exec(null, onDone) { a ->
             var done = 0
             var failed = 0
-            offerUndo(label, list)
+            val completed=mutableListOf<Subscriber>()
+            undo.value=null
             logAct(tr("%s: %s subscribers", label, list.size), "sub.bulk")
             for (s in list) {
                 if(apiCache?.second!==a)return@exec
-                try { step(a, s); done++ } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { failed++ }
+                try { step(a, s); completed.add(s); done++ } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { failed++ }
             }
+            if(apiCache?.second!==a)return@exec
+            if(completed.isNotEmpty())undo.value=UndoAction(label,snap(completed),payments)
             message.value = tr("%s: %s done", label, done) + if (failed > 0) tr(", %s failed", failed) else ""
             load(a)
         }
@@ -1469,7 +1496,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     fun bulkPaid(list: List<Subscriber>, year: Int, month: Int, paid: Boolean, onDone: () -> Unit) =
-        bulk(list, if (paid) tr("Marked paid") else tr("Marked unpaid"), onDone) { a, s ->
+        bulk(list, if (paid) tr("Marked paid") else tr("Marked unpaid"), onDone,paymentSnapshot(list,year,month)) { a, s ->
             val ledger=salesStore
             a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
             recordPayment(ledger,s, year, month, paid)

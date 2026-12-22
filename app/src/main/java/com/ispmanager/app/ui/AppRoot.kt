@@ -175,7 +175,8 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 vm.message.value=null
                 return@LaunchedEffect
             }
-            val canUndo = vm.undo.value != null
+            val pendingUndo=vm.undo.value
+            val canUndo = pendingUndo != null
             vm.message.value = null
             scope.launch {
                 val result = snackbar.showSnackbar(
@@ -183,7 +184,9 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                     actionLabel = if (canUndo) tr("Undo") else null,
                     duration = if (canUndo) SnackbarDuration.Long else SnackbarDuration.Short
                 )
-                if (result == SnackbarResult.ActionPerformed) vm.undoLast() else vm.dismissUndo()
+                if(pendingUndo!=null && vm.undo.value===pendingUndo){
+                    if (result == SnackbarResult.ActionPerformed) vm.undoLast() else vm.dismissUndo()
+                }
             }
         }
     }
