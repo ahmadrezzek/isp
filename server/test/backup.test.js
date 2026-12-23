@@ -8,6 +8,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { encrypt } from '../src/util.js';
 import { openDb } from '../src/db.js';
 import { backupDatabase, restoreBackup, prune } from '../src/backup.js';
 
@@ -101,9 +102,8 @@ test('failed restores leave no database or staging files and allow retry', () =>
   const dir = mkdtempSync(join(tmpdir(), 'retry-'));
   const out = join(dir,'target.db');
   try {
-    const empty = new DatabaseSync(':memory:');
-    const invalid = backupDatabase(empty,KEY,join(dir,'bad'));
-    empty.close();
+    const invalid = join(dir,'bad.enc');
+    writeFileSync(invalid, encrypt(KEY, Buffer.alloc(0).toString('base64')));
     assert.throws(() => restoreBackup(KEY,invalid,out), /Invalid ISP/);
     assert.equal(existsSync(out),false);
     const db = seed(join(dir,'original.db'));
@@ -118,4 +118,17 @@ test('failed restores leave no database or staging files and allow retry', () =>
     assert.ok(existsSync(out));
     assert.ok(!readdirSync(dir).some(name=>name.startsWith('.restore-')));
   } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('an invalid snapshot cannot evict the last good backup', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'preserve-'));
+  const db = new DatabaseSync(':memory:');
+  try {
+    const old = 'server-20200101-000000.db.enc';
+    writeFileSync(join(dir, old), 'previous');
+    db.exec('CREATE TABLE accounts(id INTEGER PRIMARY KEY)');
+    assert.throws(() => backupDatabase(db, KEY, dir, 1), /Invalid ISP/);
+    assert.deepEqual(readdirSync(dir), [old]);
+    assert.equal(readFileSync(join(dir, old), 'utf8'), 'previous');
+  } finally { db.close(); rmSync(dir, {recursive:true, force:true}); }
 });

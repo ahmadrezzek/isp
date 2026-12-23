@@ -40,6 +40,9 @@ export function backupDatabase(db, masterKeyHex, dir, keep = 14) {
     const out = join(dir, `${PREFIX}${stamp()}${SUFFIX}`);
     const pending = join(stage, 'pending');
     writeFileSync(pending, packed, { mode: 0o600, flag: 'wx', flush: true });
+    // Exercise the actual restore path before publishing or rotating any previous files.
+    rmSync(tmp);
+    restoreBackup(masterKeyHex, pending, join(stage, 'roundtrip.db'));
     linkSync(pending, out); // never replace another backup stamped in the same second
     prune(dir, keep);
     return out;
@@ -71,7 +74,7 @@ export function restoreBackup(masterKeyHex, encPath, outPath) {
     try {
       if (check.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok' ||
           check.prepare('PRAGMA foreign_key_check').get() ||
-          !check.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accounts'").get()) {
+          check.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('accounts','routers','licences','devices')").get().n !== 4) {
         throw new Error('Invalid ISP database');
       }
     } finally { check.close(); }

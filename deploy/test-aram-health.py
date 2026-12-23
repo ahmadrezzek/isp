@@ -35,6 +35,10 @@ with tempfile.TemporaryDirectory(dir='.') as tmp:
     with patch.dict(g,output=fake,owner=lambda:SimpleNamespace(pw_dir=str(base)),
                     memory=lambda:True,disk=lambda path:True,fresh=lambda *a:True):
         assert h['check']()==[]
+        with patch.dict(g,disk=lambda path:path!='/opt/isp/backups'):
+            assert h['check']()==['BACKUP_DISK']
+        with patch.dict(g,disk=lambda path:path!='/opt/isp/data'):
+            assert h['check']()==['DATA_DISK']
         g['output']=lambda *a:'{"status":"ok","database":"error"}\n200'
         assert not h['probe'](True)
         g['output']=lambda *a: (_ for _ in ()).throw(OSError())

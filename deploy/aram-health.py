@@ -89,6 +89,8 @@ def check():
     now=time.time()
     tests={'API_DB':lambda:probe(False),'HTTPS_DB':lambda:probe(True),
            'WG_ADDRESS':tunnel, 'DISK':lambda:disk('/'), 'RAM':memory,
+           'DATA_DISK':lambda:disk('/opt/isp/data'),
+           'BACKUP_DISK':lambda:disk('/opt/isp/backups'),
            'DB_BACKUP':lambda:fresh(Path('/opt/isp/backups'),r'server-\d{8}-\d{6}\.db\.enc',now),
            'FULL_BACKUP':lambda:fresh(Path(owner().pw_dir)/'ARAM-TEK-Backups/Full/Daily',
                                        r'aram-\d{8}-\d{6}\.gpg',now)}
