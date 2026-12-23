@@ -223,3 +223,17 @@ $END"""
         return if (rest.isBlank()) ON_LOGIN else rest + "\n" + ON_LOGIN
     }
 }
+
+internal fun remainingDraftCodes(codes:List<Pair<String,String>>,taken:Set<String>,
+    live:List<HotspotCard>,batch:String,profile:String):List<Pair<String,String>>? {
+    val matches=live.groupBy{it.name}
+    val pending=mutableListOf<Pair<String,String>>()
+    for(code in codes){
+        val (name,pass)=code
+        if(name !in taken){pending.add(code);continue}
+        val card=matches[name]?.singleOrNull() ?: return null
+        if(card.batch!=batch || card.profile!=profile || card.password!=pass ||
+            card.disabled || card.state!=CardState.NEW)return null
+    }
+    return pending
+}

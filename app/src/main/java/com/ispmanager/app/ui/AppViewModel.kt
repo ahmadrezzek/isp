@@ -703,7 +703,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setDishSelection(users: Set<String>) { dishSel.value = users }
 
+    private var dishGeneration=0L
     fun clearDishSession() {
+        dishGeneration++
         dishCreds = null
         dishChanged.clear()
         dishRuns.value = emptyMap()
@@ -726,26 +728,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun dishJob(
         keys: List<String>,
         target: (String) -> Triple<String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?>?,
+        onSuccess:(String)->Unit={},
         work: suspend (String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?) -> DishRun
     ) {
         if (dishBusy.value) return
         val scope=sectorData
+        val generation=dishGeneration
+        fun current()=scope===sectorData && generation==dishGeneration
+        val targets=keys.distinct().associateWith { target(it) }
+        val repeated=targets.values.mapNotNull{it?.first?.trim()?.lowercase()}.groupingBy{it}.eachCount()
         dishBusy.value = true
-        keys.forEach { setRun(it, DishRun(0)) }
+        targets.keys.forEach { setRun(it, DishRun(0)) }
         viewModelScope.launch {
             try {
                 kotlinx.coroutines.coroutineScope {
-                    keys.map { k ->
+                    targets.keys.map { k ->
                         async {
                             dishLimit.acquire()
                             try {
-                                if(scope!==sectorData)return@async
+                                if(!current())return@async
                                 setRun(k, DishRun(1))
-                                val t = target(k)
+                                val t = targets[k]?.takeIf {
+                                    repeated[it.first.trim().lowercase()]==1 && target(k)==it
+                                }
                                 val r = if (t == null) DishRun(3, tr("No address or login for this radio."))
                                 else try { work(t.first, t.second, t.third) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                                 catch (e: Exception) { DishRun(3, friendly(e)) }
-                                if(scope===sectorData)setRun(k, r)
+                                if(current()){
+                                    if(r.state==2)onSuccess(k)
+                                    setRun(k,r)
+                                }
                             } finally { dishLimit.release() }
                         }
                     }.forEach { it.await() }
@@ -759,11 +771,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun dishTarget(key: String): Triple<String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?>? {
         val c = dishCreds ?: return null
         if (key.startsWith("sector:")) {
-            val sec = sectors.value.firstOrNull { it.num.toString() == key.removePrefix("sector:") } ?: return null
+            val sec = sectors.value.singleOrNull { it.num.toString() == key.removePrefix("sector:") } ?: return null
             val sc = sectorSecrets.get(sec.host) ?: return null
             return Triple(sec.host, sc, sectorSecrets)
         }
-        val host = subscribers.value.firstOrNull { it.username == key }?.info?.dishIp?.takeIf { it.isNotBlank() } ?: return null
+        val host = subscribers.value.singleOrNull { it.username == key }?.info?.dishIp?.takeIf { it.isNotBlank() } ?: return null
         val own = dishChanged[key]
         return Triple(host, if (own != null) c.copy(password = own) else c, null)
     }
@@ -789,16 +801,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun changeDishPassword(users: List<String>, newPassword: String) {
         dishCreds ?: return
         val scope=sectorData
-        dishJob(users, { dishTarget(it) }) { host, c, sec ->
+        dishJob(users, { dishTarget(it) }, { dishChanged[it]=newPassword }) { host, c, sec ->
             com.ispmanager.app.data.DishSsh.changePassword(host, c, newPassword, sec)
             if(scope===sectorData)logAct(tr("Dish password changed on %s", host), "dish.password")
             DishRun(2, tr("Password changed"))
-        }
-        // Each radio that took the new password is remembered with it; the others keep the old one.
-        viewModelScope.launch {
-            while (dishBusy.value) kotlinx.coroutines.delay(500)
-            if(scope!==sectorData)return@launch
-            users.forEach { if (dishRuns.value[it]?.state == 2 && dishRuns.value[it]?.message == tr("Password changed")) dishChanged[it] = newPassword }
         }
     }
 
@@ -1298,7 +1304,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Works out the user names and passwords on the phone. Returns an error text, or null when the draft is ready. */
     fun draftCards(spec: CardSpec): String? {
-        val batch = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
+        val batch = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))+"-"+java.util.UUID.randomUUID().toString().take(12)
         val rnd = java.security.SecureRandom()
         fun pick(len: Int, chars: String) = buildString { repeat(len) { append(chars[rnd.nextInt(chars.length)]) } }
         val seen = HashSet<String>()
@@ -1330,14 +1336,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val taken=a.hotspotUserNames().toSet()
                 if(!current())return@exec
-                if(d.codes.any { it.first in taken })
-                    throw IllegalStateException(tr("A code is already used on the router. Go back and make the preview again."))
+                val live=if(d.codes.any{it.first in taken})a.listCards() else emptyList()
+                val pending=com.ispmanager.app.data.remainingDraftCodes(d.codes,taken,live,d.batch,spec.profile)
+                    ?: throw IllegalStateException(tr("A code is already used on the router. Go back and make the preview again."))
+                val existing=d.codes.size-pending.size
+                if(!current())return@exec
                 if(spec.price.isNotBlank())cardStore.saveUnit(com.ispmanager.app.data.CardCodec.priceUnit(spec.price))
-                routerBatch(d.codes,::current,{ (name,pass) ->
+                routerBatch(pending,::current,{ (name,pass) ->
                     a.addCard(name,pass,spec.profile,spec.validity(),d.batch,spec.price,spec.limitUptime(),spec.limitBytes())
                 }) { count ->
                     made=count
-                    cardProgress.value=count to d.codes.size
+                    cardProgress.value=(existing+count) to d.codes.size
                 }
             } finally {
                 if(sendingDraft===d){
@@ -1417,12 +1426,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Saves a dish found by the router or on the network into the subscriber: address and MAC, and starts watching it. */
     fun linkDishManually(s: Subscriber, ip: String, mac: String, sectorNum: Int? = null) = exec(tr("Dish linked to %s", s.label)) { a ->
         logAct(tr("%s: dish %s linked", s.label, mac.ifBlank { ip }), "sub.dish_link")
-        val info = s.info.copy(
+        requireSubscriberSnapshot(a,s)
+        val info = CommentCodec.parse(s.rawComment).copy(
             dishMac = if (mac.isNotBlank()) CommentCodec.normalizeMac(mac) else s.info.dishMac,
             dishIp = if (ip.isNotBlank()) ip else s.info.dishIp,
             sector = sectorNum ?: s.info.sector
         )
-        a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(info)))
+        a.patchSecret(s.id, mapOf("comment" to com.ispmanager.app.data.checkedSubscriberComment(info)))
         if (info.dishIp.isNotBlank()) syncDish(a, s.username, s.username, info.dishIp)
         load(a)
     }
@@ -1822,6 +1832,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         band: String, brand: String, az: Int?, max: Int, interval: String,
         onDone: () -> Unit
     ) = exec(tr("Sector saved"), onDone) { a ->
+        val live=a.watchLists().first
+        check(live.none{it.id!=id && it.num==num}){phrase("رقم السكتور مستخدم بالفعل.","Sector number already in use.")}
+        if(id!=null)check(live.singleOrNull{it.id==id}?.let{row->
+            sectors.value.any{it.id==id && it.host==row.host && it.rawComment==row.rawComment}
+        }==true){phrase("تغير السكتور، حدّث القائمة.","Sector changed. Refresh the list.")}
         val comment = SectorCodec.encode(num, name, location, band, brand, az, max)
         if (id == null) a.addSector(host, interval, comment)
         else a.updateSector(id, host, interval, comment)
@@ -1829,6 +1844,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteSector(sector: Sector, onDone: () -> Unit) = exec(tr("Sector deleted"), onDone) { a ->
+        check(a.watchLists().first.any{it.id==sector.id && it.host==sector.host && it.rawComment==sector.rawComment}){
+            phrase("تغير السكتور، حدّث القائمة.","Sector changed. Refresh the list.")
+        }
         a.deleteSector(sector.id)
         load(a)
     }
