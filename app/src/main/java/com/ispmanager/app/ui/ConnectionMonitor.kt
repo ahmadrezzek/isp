@@ -103,7 +103,9 @@ fun ConnectionMonitorCard(vm: AppViewModel) {
     var edit by remember { mutableStateOf(false) }
 
     val router by vm.activeId.collectAsStateWithLifecycle()
-    LaunchedEffect(router,owner) {
+    val route by vm.routeState.collectAsStateWithLifecycle()
+    LaunchedEffect(router,owner,route) {
+        if(router==null || (route!="Local network" && route!="Connected via VPN"))return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 vm.tickMonitor()
@@ -143,7 +145,7 @@ fun ConnectionMonitorCard(vm: AppViewModel) {
                         label = { Text("Name") }, modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
-                        value = addr, onValueChange = { addr = it.trim() }, singleLine = true, isError = !valid,
+                        textStyle = numberStyle(), value = addr, onValueChange = { addr = it.trim() }, singleLine = true, isError = !valid,
                         label = { Text("IP address or domain") }, modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
                     )
                 }

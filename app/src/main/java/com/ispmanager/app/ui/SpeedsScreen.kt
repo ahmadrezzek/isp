@@ -86,7 +86,7 @@ fun SpeedsScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boole
             containerColor = Ui.Primary,
             contentColor = Color.White,
             modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp)
-        ) { Icon(Icons.Filled.Add, contentDescription = "Add profile") }
+        ) { Icon(Icons.Filled.Add, contentDescription = com.ispmanager.app.data.translate(LocalLang.current, "Add profile")) }
     }
 
     editing?.let { p ->

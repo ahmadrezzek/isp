@@ -80,7 +80,7 @@ fun SectorsScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> Unit,
                 title = "Sectors",
                 actions = {
                     IconButton(onClick = { vm.refresh() }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
+                        Icon(Icons.Filled.Refresh, contentDescription = com.ispmanager.app.data.translate(LocalLang.current, "Refresh"))
                     }
                 }
             )
@@ -165,7 +165,7 @@ fun SectorsScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> Unit,
             containerColor = Ui.Primary,
             contentColor = Color.White,
             modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp)
-        ) { Icon(Icons.Filled.Add, contentDescription = "Add sector") }
+        ) { Icon(Icons.Filled.Add, contentDescription = com.ispmanager.app.data.translate(LocalLang.current, "Add sector")) }
     }
 }
 

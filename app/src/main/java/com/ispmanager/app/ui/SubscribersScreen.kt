@@ -106,7 +106,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
                     TextButton(onClick = { selected = subs.filter { matches(it) }.map { it.id }.toSet() }) { Text("All") }
                 } else {
                     IconButton(onClick = { vm.refresh() }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
+                        Icon(Icons.Filled.Refresh, contentDescription = com.ispmanager.app.data.translate(LocalLang.current, "Refresh"))
                     }
                 }
                 TextButton(onClick = {
@@ -188,7 +188,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
                 contentColor = Color.White,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp)
             ) {
-                Icon(Icons.Filled.Add, contentDescription = "Add subscriber")
+                Icon(Icons.Filled.Add, contentDescription = com.ispmanager.app.data.translate(LocalLang.current, "Add subscriber"))
             }
         }
 

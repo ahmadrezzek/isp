@@ -178,7 +178,7 @@ fun DashboardScreen(
                             Text(if (language == Lang.AR) "EN" else "ع", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                         IconButton(onClick = onOpenSettings, modifier = Modifier.size(40.dp)) {
-                            Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = Ui.Muted)
+                            Icon(Icons.Filled.Settings, contentDescription = com.ispmanager.app.data.translate(LocalLang.current, "Settings"), tint = Ui.Muted)
                         }
                     }
                     // Title + router status

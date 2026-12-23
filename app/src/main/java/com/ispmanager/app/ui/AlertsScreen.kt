@@ -59,7 +59,7 @@ fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (S
 
     Column(Modifier.fillMaxSize()) {
         if (!embedded) Bar("Alerts", actions = {
-            IconButton(onClick = { vm.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
+            IconButton(onClick = { vm.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = com.ispmanager.app.data.translate(LocalLang.current, "Refresh")) }
         })
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),

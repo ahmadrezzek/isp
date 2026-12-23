@@ -157,7 +157,7 @@ fun Bar(
     ) {
         if (onBack != null) {
             IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ui.Text)
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = com.ispmanager.app.data.translate(LocalLang.current, "Back"), tint = Ui.Text)
             }
         }
         Column(Modifier.weight(1f)) {

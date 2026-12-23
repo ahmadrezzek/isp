@@ -17,6 +17,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import com.ispmanager.app.data.tr
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,12 +42,23 @@ fun PortsScreen(vm: AppViewModel, embedded: Boolean = false) {
     val owner = LocalLifecycleOwner.current
 
     // Poll every 2 seconds, but only while the screen is really visible.
-    LaunchedEffect(Unit) {
+    val router by vm.activeId.collectAsStateWithLifecycle()
+    val route by vm.routeState.collectAsStateWithLifecycle()
+    val connected=route=="Local network" || route=="Connected via VPN"
+    var loaded by androidx.compose.runtime.remember(router,route){androidx.compose.runtime.mutableStateOf(false)}
+    LaunchedEffect(owner,router,route) {
+        if(!connected || router==null)return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             vm.loadPorts()
+            loaded=true
             while (true) {
-                delay(2000)
-                vm.tickPorts()
+                if(vm.ports.value.isEmpty()){
+                    delay(15000)
+                    vm.loadPorts()
+                } else {
+                    delay(2000)
+                    vm.tickPorts()
+                }
             }
         }
     }
@@ -77,10 +89,10 @@ fun PortsScreen(vm: AppViewModel, embedded: Boolean = false) {
                     Text(it, color = Ui.Bad, fontSize = 13.sp, modifier = Modifier.padding(12.dp))
                 }
             }
-            Text("Live · refreshes every 2 seconds", color = Ui.Muted, fontSize = 12.sp)
+            if(connected && ports.isNotEmpty()) Text("Live · refreshes every 2 seconds", color = Ui.Muted, fontSize = 12.sp)
 
             val sorted = ports.sortedWith(compareBy({ if (it.type == "ether") 0 else 1 }, { it.name }))
-            if (sorted.isEmpty() && error == null) Text("Loading ports...", color = Ui.Muted)
+            if (sorted.isEmpty() && error == null) Text(if(!connected) route else if(loaded) "No ports found." else "Loading ports...", color = Ui.Muted)
             sorted.forEach { p -> PortCard(p, history[p.name].orEmpty()) }
         }
     }

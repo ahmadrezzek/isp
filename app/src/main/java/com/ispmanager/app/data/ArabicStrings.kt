@@ -3,6 +3,12 @@ package com.ispmanager.app.data
 /** Arabic texts. The key is the English text used in the code; %s placeholders keep their order. */
 object ArabicStrings {
     val map: Map<String, String> = mapOf(
+        "Invalid monthly fee." to "قيمة الاشتراك الشهري غير صالحة.",
+        "Invalid discount." to "قيمة الخصم غير صالحة.",
+        "The app closed last time" to "توقّف التطبيق في المرة السابقة",
+        "Copy and close" to "نسخ وإغلاق",
+        "Subscriber record changed; refresh and try again." to "تغيّرت بيانات المشترك. حدّث القائمة وحاول مجدداً.",
+        "No ports found." to "لم يُعثر على منافذ.",
         "Device limit reached. Sign out on another phone or contact support." to "بلغت الحد المسموح للأجهزة. سجّل الخروج من هاتف آخر أو تواصل مع الدعم.",
         "Trust ISRG Root X1 on this router?" to "هل تثق بشهادة ISRG Root X1 على هذا الراوتر؟",
         "The router could not verify aramtek.tech. Install this public root for all router services that use its trust store? Existing certificates will be kept." to "تعذر على الراوتر التحقق من aramtek.tech. هل توافق على تثبيت الشهادة الجذرية العامة لجميع خدمات الراوتر التي تستخدم مخزن الثقة؟ ستبقى الشهادات الحالية محفوظة.",

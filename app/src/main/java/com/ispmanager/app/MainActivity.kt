@@ -106,15 +106,15 @@ class MainActivity : FragmentActivity() {
             shown?.let { text ->
                 AlertDialog(
                     onDismissRequest = { crashFile.delete(); shown = null },
-                    title = { Text("The app closed last time") },
+                    title = { Text(com.ispmanager.app.data.tr("The app closed last time")) },
                     text = { Text(text, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = androidx.compose.ui.Modifier.verticalScroll(rememberScrollState())) },
                     confirmButton = {
                         TextButton(onClick = {
                             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("crash", text))
                             crashFile.delete(); shown = null
-                        }) { Text("Copy and close") }
+                        }) { Text(com.ispmanager.app.data.tr("Copy and close")) }
                     },
-                    dismissButton = { TextButton(onClick = { crashFile.delete(); shown = null }) { Text("Close") } }
+                    dismissButton = { TextButton(onClick = { crashFile.delete(); shown = null }) { Text(com.ispmanager.app.data.tr("Close")) } }
                 )
             }
         }
