@@ -492,6 +492,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearReport() {
         reportJob?.cancel()
+        reportJob=null
         report.value = null
     }
 
@@ -539,6 +540,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun runReport(s: Subscriber) {
         val a=api() ?: return
         reportJob?.cancel()
+        val router=activeConn()
+        val mode=outside.value
+        fun current()=apiCache?.second===a && router==activeConn() && mode==outside.value &&
+            subscribers.value.any{it.id==s.id && it.username==s.username && it.info.dishIp==s.info.dishIp && it.info.sector==s.info.sector}
         report.value=ReportState(true,0f)
         reportJob=viewModelScope.launch {
             try {
@@ -605,9 +610,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 both(if(findings.isEmpty()) "لا يظهر عطل مؤكد من القياسات المتاحة." else findings.joinToString("\n"))
-                report.value=ReportState(false,1f,client.toString(),owner=owner.toString())
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if(current())report.value=ReportState(false,1f,client.toString(),owner=owner.toString())
+                else report.value=null
             } catch(e:kotlinx.coroutines.CancellationException){ throw e }
-            catch(e:Exception){report.value=ReportState(false,0f,error=e.message?:tr("Request failed"))}
+            catch(e:Exception){if(current())report.value=ReportState(false,0f,error=tr("Request failed")) else report.value=null}
         }
     }
 
@@ -698,12 +705,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Radios whose login password was already changed in this session: key -> the password they have now. */
     private val dishChanged = mutableMapOf<String, String>()
     private val dishLimit = kotlinx.coroutines.sync.Semaphore(4)
+    private var dishGeneration=0L
+    private var dishTask:kotlinx.coroutines.Job?=null
+    private val verifiedDishes=mutableMapOf<String,String>()
+    private data class WirelessStage(val host:String,val ssid:String,val key:String,val at:Long)
+    private val wirelessStages=mutableMapOf<String,WirelessStage>()
+    private var passwordPilot:Pair<String,String>?=null
+    private val passwordDone=mutableMapOf<String,String>()
 
     fun setDishSelection(users: Set<String>) { dishSel.value = users }
 
     fun clearDishSession() {
+        dishGeneration++
+        dishTask?.cancel()
         dishCreds = null
         dishChanged.clear()
+        verifiedDishes.clear()
+        wirelessStages.clear()
+        passwordPilot=null
+        passwordDone.clear()
         dishRuns.value = emptyMap()
     }
 
@@ -724,26 +744,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun dishJob(
         keys: List<String>,
         target: (String) -> Triple<String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?>?,
-        work: suspend (String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?) -> DishRun
+        work: suspend (String,String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?) -> DishRun
     ) {
-        if (dishBusy.value) return
+        if (dishBusy.value || keys.isEmpty()) return
         val scope=sectorData
+        val generation=dishGeneration
+        val router=activeConn()
+        val mode=outside.value
+        val targets=keys.distinct().associateWith(target)
+        val duplicates=targets.values.mapNotNull{it?.first}.groupingBy{it}.eachCount().filterValues{it>1}.keys
+        fun current()=scope===sectorData && generation==dishGeneration && router==activeConn() && mode==outside.value &&
+            router!=null && routeState.value in setOf("Local network","Connected via VPN")
+        if(!current())return
         dishBusy.value = true
-        keys.forEach { setRun(it, DishRun(0)) }
-        viewModelScope.launch {
+        targets.keys.forEach { setRun(it, DishRun(0)) }
+        dishTask=viewModelScope.launch {
             try {
                 kotlinx.coroutines.coroutineScope {
-                    keys.map { k ->
+                    targets.keys.map { k ->
                         async {
                             dishLimit.acquire()
                             try {
-                                if(scope!==sectorData)return@async
+                                if(!current())return@async
                                 setRun(k, DishRun(1))
-                                val t = target(k)
-                                val r = if (t == null) DishRun(3, tr("No address or login for this radio."))
-                                else try { work(t.first, t.second, t.third) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                val t = targets[k]
+                                val r = if (t == null || t.first in duplicates || target(k)!=t)
+                                    DishRun(3, tr("No address or login for this radio."))
+                                else try {
+                                    val result=work(k,t.first,t.second,t.third)
+                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                    result
+                                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                                 catch (e: Exception) { DishRun(3, friendly(e)) }
-                                if(scope===sectorData)setRun(k, r)
+                                if(current())setRun(k, r)
                             } finally { dishLimit.release() }
                         }
                     }.forEach { it.await() }
@@ -757,60 +790,105 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun dishTarget(key: String): Triple<String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?>? {
         val c = dishCreds ?: return null
         if (key.startsWith("sector:")) {
-            val sec = sectors.value.firstOrNull { it.num.toString() == key.removePrefix("sector:") } ?: return null
+            val sec = sectors.value.singleOrNull { it.num.toString() == key.removePrefix("sector:") && it.brand.equals("ubiquiti",true) } ?: return null
             val sc = sectorSecrets.get(sec.host) ?: return null
             return Triple(sec.host, sc, sectorSecrets)
         }
-        val host = subscribers.value.firstOrNull { it.username == key }?.info?.dishIp?.takeIf { it.isNotBlank() } ?: return null
+        val host = subscribers.value.singleOrNull { it.username == key }?.info?.dishIp?.takeIf { it.isNotBlank() } ?: return null
         val own = dishChanged[key]
-        return Triple(host, if (own != null) c.copy(password = own) else c, null)
+        return Triple(host, if (own != null) c.copy(password = own) else c, sectorSecrets)
     }
 
     /** Checks the login on every selected dish before anything is changed. */
     fun verifyDishes(users: List<String>, user: String, password: String) {
         if (dishBusy.value) return
-        dishCreds = com.ispmanager.app.data.SshCreds(user.trim(), password, 22)
-        dishChanged.clear()
-        dishJob(users, { dishTarget(it) }) { host, c, sec ->
+        val creds=com.ispmanager.app.data.SshCreds(user.trim(), password, 22)
+        if(dishCreds!=creds){verifiedDishes.clear();dishChanged.clear();passwordDone.clear();passwordPilot=null;wirelessStages.clear()}
+        dishCreds=creds
+        users.forEach{verifiedDishes.remove(it)}
+        val generation=dishGeneration
+        dishJob(users, { dishTarget(it) }) { k,host,c,sec ->
             val p = com.ispmanager.app.data.DishSsh.probe(host, c, sec)
+            if(generation==dishGeneration && dishTarget(k)?.first==host)verifiedDishes[k]=host
             DishRun(2, "", p.ssid, p.firmware, p.isStation)
         }
     }
 
     /** Read only: shows what the radio keeps for its users, to find out why a change was not applied. */
+    private fun verifiedTarget(k:String)=dishTarget(k)?.takeIf {
+        k.startsWith("sector:") || verifiedDishes[k]==it.first
+    }
+
     fun inspectDishes(users: List<String>) {
-        dishJob(users, { dishTarget(it) }) { host, c, sec ->
-            DishRun(2, com.ispmanager.app.data.DishSsh.inspect(host, c, sec))
+        dishJob(users, { verifiedTarget(it) }) { k,host,c,sec ->
+            DishRun(2, com.ispmanager.app.data.DishSsh.inspect(host, c, sec),
+                dishRuns.value[k]?.ssid.orEmpty())
         }
     }
 
+    fun passwordVerified(user:String,password:String)=passwordDone[user]==password && verifiedTarget(user)!=null
+    fun wirelessStaged(user:String,ssid:String,key:String):Boolean {
+        val stage=wirelessStages[user] ?: return false
+        return stage.host==verifiedTarget(user)?.first && stage.ssid==ssid && stage.key==key &&
+            android.os.SystemClock.elapsedRealtime()-stage.at in 0L..780000L
+    }
+
     fun changeDishPassword(users: List<String>, newPassword: String) {
-        dishCreds ?: return
-        val scope=sectorData
-        dishJob(users, { dishTarget(it) }) { host, c, sec ->
-            com.ispmanager.app.data.DishSsh.changePassword(host, c, newPassword, sec)
-            if(scope===sectorData)logAct(tr("Dish password changed on %s", host), "dish.password")
-            DishRun(2, tr("Password changed"))
+        if(dishBusy.value || dishCreds==null)return
+        val pending=users.distinct().filterNot{passwordVerified(it,newPassword)}
+        if(pending.isEmpty())return
+        val pilot=passwordPilot
+        if(pending.size>1 && (pilot==null || pilot.second!=newPassword || !passwordVerified(pilot.first,newPassword))) {
+            message.value=if(language.value==Lang.AR)"اختبر كلمة المرور على صحن واحد أولاً." else "Verify the password on one radio first."
+            return
         }
-        // Each radio that took the new password is remembered with it; the others keep the old one.
-        viewModelScope.launch {
-            while (dishBusy.value) kotlinx.coroutines.delay(500)
-            if(scope!==sectorData)return@launch
-            users.forEach { if (dishRuns.value[it]?.state == 2 && dishRuns.value[it]?.message == tr("Password changed")) dishChanged[it] = newPassword }
+        val generation=dishGeneration
+        dishJob(pending, { verifiedTarget(it) }) { k,host,c,sec ->
+            com.ispmanager.app.data.DishSsh.changePassword(host, c, newPassword, sec)
+            if(generation==dishGeneration && verifiedTarget(k)?.first==host){
+                dishChanged[k]=newPassword
+                passwordDone[k]=newPassword
+                if(pending.size==1)passwordPilot=k to newPassword
+                logAct(tr("Dish password changed on %s", host), "dish.password")
+            }
+            DishRun(2, tr("Password changed"))
         }
     }
 
     fun stageDishWireless(keys: List<String>, ssid: String, key: String) {
-        dishJob(keys, { dishTarget(it) }) { host, c, sec ->
+        if(dishBusy.value || keys.isEmpty())return
+        val generation=dishGeneration
+        val pending=keys.distinct().filterNot{wirelessStaged(it,ssid,key)}
+        if(pending.isEmpty())return
+        if(pending.any{wirelessStages.containsKey(it)}){
+            message.value=if(language.value==Lang.AR)"هناك تعديل سابق غير محسوم. تحقق من الأجهزة قبل إعادة المحاولة." else "A previous change is unresolved. Check the radios before retrying."
+            return
+        }
+        dishJob(pending, { verifiedTarget(it) }) { k,host,c,sec ->
+            val probe=com.ispmanager.app.data.DishSsh.probe(host,c,sec)
+            check(if(k.startsWith("sector:"))probe.isAccessPoint else probe.isStation) { "Unexpected radio mode" }
+            val at=android.os.SystemClock.elapsedRealtime()
             com.ispmanager.app.data.DishSsh.stageWireless(host, c, ssid, key, sec)
+            if(generation==dishGeneration && verifiedTarget(k)?.first==host)
+                wirelessStages[k]=WirelessStage(host,ssid,key,at)
             DishRun(2, tr("Applied, not saved. Reverts by itself in 15 minutes."))
         }
     }
 
-    fun confirmDishWireless(keys: List<String>, ssid: String) {
-        dishJob(keys, { dishTarget(it) }) { host, c, sec ->
-            com.ispmanager.app.data.DishSsh.confirmWireless(host, c, ssid, sec)
-            logAct(tr("Wireless settings saved on %s", host), "dish.wireless")
+    fun confirmDishWireless(keys: List<String>, ssid: String,key:String) {
+        if(dishBusy.value || keys.isEmpty())return
+        if(keys.any{!wirelessStaged(it,ssid,key)}){
+            message.value=if(language.value==Lang.AR)"لم يتأكد تطبيق الإعدادات على جميع الأجهزة أو انتهت المهلة." else "Not all radios are staged, or the confirmation window expired."
+            return
+        }
+        val generation=dishGeneration
+        dishJob(keys, { verifiedTarget(it) }) { k,host,c,sec ->
+            check(wirelessStaged(k,ssid,key)) { "Wireless confirmation expired" }
+            com.ispmanager.app.data.DishSsh.confirmWireless(host, c, ssid, key, sec)
+            if(generation==dishGeneration){
+                wirelessStages.remove(k)
+                logAct(tr("Wireless settings saved on %s", host), "dish.wireless")
+            }
             DishRun(2, tr("Saved"))
         }
     }
@@ -2090,6 +2168,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearRouterData() {
+        clearReport()
         routerLatencyMs.value=null
         lastRefresh.value=null
         monitor.value=emptyMap()

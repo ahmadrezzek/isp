@@ -40,15 +40,19 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** The subscriber whose dish matches a station of the sector: by dish IP, then by name. */
-fun matchSub(st: Station, subs: List<Subscriber>): Subscriber? =
-    subs.firstOrNull {
-        it.info.dishMac.isNotBlank() && com.ispmanager.app.data.CommentCodec.normalizeMac(st.mac) == it.info.dishMac
-    } ?: subs.firstOrNull { it.info.dishIp.isNotBlank() && it.info.dishIp == st.ip }
-        ?: subs.firstOrNull { st.name.isNotBlank() && (it.username.equals(st.name, true) || it.info.name.equals(st.name, true)) }
+/** Prefer a unique MAC match. Never fall back to a name or IP that conflicts with a saved MAC. */
+fun matchSub(st: Station, subs: List<Subscriber>): Subscriber? {
+    val mac=com.ispmanager.app.data.CommentCodec.normalizeMac(st.mac)
+    val exact=subs.filter { mac.isNotBlank() && com.ispmanager.app.data.CommentCodec.normalizeMac(it.info.dishMac)==mac }
+    if(exact.isNotEmpty())return exact.singleOrNull()
+    val candidates=subs.filter{it.info.dishMac.isBlank() || mac.isBlank()}
+    val byIp=candidates.filter{st.ip.isNotBlank() && it.info.dishIp==st.ip}
+    if(byIp.isNotEmpty())return byIp.singleOrNull()
+    return candidates.filter{st.name.isNotBlank() && (it.username.equals(st.name,true) || it.info.name.equals(st.name,true))}.singleOrNull()
+}
 
 fun stationFor(rep: SectorReport?, s: Subscriber): Station? =
-    rep?.stations?.firstOrNull { matchSub(it, listOf(s)) != null }
+    rep?.stations?.filter { matchSub(it,listOf(s))!=null }?.singleOrNull()
 
 @Composable
 fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
