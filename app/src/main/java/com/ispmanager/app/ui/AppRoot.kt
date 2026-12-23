@@ -7,7 +7,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
@@ -138,6 +138,7 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
                     LockScreen(onUnlocked = { locked = false })
                 } else {
                     var checking by remember {mutableStateOf(connections.isEmpty())}
+                    AccountSync(vm)
                     RestoreRouters(vm,connections,{checking=false}) {
                         if(screen==Screen.SetupWizard)screen=Screen.Home
                     }
@@ -220,14 +221,10 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                     tonalElevation = 0.dp
                 ) {
                     TabItem(screen is Screen.Home, Icons.Filled.Home, "Dashboard") { go(Screen.Home) }
-                    TabItem(screen is Screen.List, Icons.Filled.People, "Broadband") { go(Screen.List) }
+                    TabItem(screen is Screen.List && bbTab!=4, Icons.Filled.People, "Broadband") { setBbTab(0);go(Screen.List) }
                     TabItem(screen is Screen.Hotspot, Icons.Filled.Wifi, "Hotspot") { go(Screen.Hotspot) }
-                    TabItem(screen is Screen.Addons, Icons.Filled.Extension, "Add-ons") { go(Screen.Addons) }
-                    TabItem(screen is Screen.Alerts, Icons.Filled.Notifications, "Alerts", incidents) {
-                        vm.refreshEvents()
-                        go(Screen.Alerts)
-                    }
-                    TabItem(screen is Screen.Settings, Icons.Filled.Settings, "Settings") { go(Screen.Settings) }
+                    TabItem(screen is Screen.List && bbTab==4, Icons.Filled.Router, "Network") { setBbTab(4);go(Screen.List) }
+                    TabItem(screen is Screen.Settings || screen is Screen.Addons, Icons.Filled.Settings, phrase("المزيد","More")) { go(Screen.Settings) }
                 }
             }
         }
@@ -282,7 +279,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                     onRouter = { go(Screen.RouterSettings) },
                     onSetupWizard = { go(Screen.SetupWizard) },
                     onActivity = { go(Screen.Activity) },
-                    onApiGuide = { go(Screen.ApiGuide) },
+                    onAddons = { go(Screen.Addons) },
                     onAddRouter = { go(Screen.AddRouter) },
                     onRouters = { go(Screen.Routers) },
                     onServerBackups = { go(Screen.ServerBackups) }

@@ -31,7 +31,41 @@
     return data;
   }
 
+  let accessRows=[],statusSeq=0;
+  const sourceName=k=>k==='app'?'التطبيق':'الإدارة';
+  function renderAccess(){
+    const query=$('#access-query').value.trim().toLowerCase(),day=$('#access-date').value;
+    $('#access-body').replaceChildren(...accessRows.filter(x=>{
+      const d=new Date(x.stamp);
+      return (!day||new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,10)===day)
+        && (x.email+' '+x.ip).toLowerCase().includes(query);
+    }).map(x=>el('tr',{},...[new Date(x.stamp).toLocaleString('ar'),sourceName(x.source),x.email||'—',x.ip,
+      x.status===200?'ناجح':'رفض أو خطأ '+x.status].map(text=>el('td',{text})))));
+  }
+  $('#access-query').oninput=$('#access-date').onchange=renderAccess;
+  async function refreshStatus(){
+    if(document.hidden||!$('#tab-accounts').getClientRects().length)return;
+    const seq=++statusSeq;
+    try{
+      const r=await api('GET','/server-status');
+      if(seq!==statusSeq)return;
+      const size=n=>(n/1073741824).toFixed(1);
+      const meter=(label,[used,total],unit)=>el('div',{},el('b',{text:label+' '+used+' / '+total+' '+unit}),el('br'),el('progress',{value:used,max:total||1}));
+      $('#server-health').replaceChildren(el('strong',{text:'الخادم متصل'}),
+        r.cpu==null?el('span',{text:'المعالج غير متاح'}):meter('المعالج',[r.cpu,100],'%'),
+        meter('الذاكرة',r.ram.map(size),'GiB'),meter('قرص البيانات',r.disk.map(size),'GiB'),
+        el('bdi',{dir:'ltr',text:r.time}),el('span',{text:'مدة التشغيل '+Math.floor(r.uptime/86400)+' يوم و'+Math.floor(r.uptime/3600%24)+' ساعة و'+Math.floor(r.uptime/60%60)+' دقيقة'}));
+      $('#access-count').textContent='آخر 24 ساعة · '+['app','owner'].map(k=>{
+        const x=r.counts.find(c=>c.source===k)||{attempts:0,successes:0};
+        return sourceName(k)+' '+x.successes+' ناجحة، '+(x.attempts-x.successes)+' مرفوضة أو فاشلة';
+      }).join(' · ');
+      accessRows=r.events;renderAccess();
+    }catch{if(seq===statusSeq)$('#server-health').textContent='تعذر تحديث حالة الخادم'}
+  }
+  setInterval(refreshStatus,30000);
   function showLogin(note) {
+    statusSeq++;accessRows=[];renderAccess();
+    $('#server-health').replaceChildren();$('#access-count').textContent='';
     clearFailures();
     $('#app').classList.add('hidden');
     $('#login').classList.remove('hidden');
@@ -463,6 +497,7 @@
   }
   $('#findCustomer').oninput=filterCustomers;
   async function loadAccounts() {
+    refreshStatus();
     try {
       const rows = await api('GET', '/accounts');
       offers=(await api('GET','/prices')).plans;

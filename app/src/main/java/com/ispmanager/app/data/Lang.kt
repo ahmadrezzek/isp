@@ -40,7 +40,7 @@ class AppPrefs(context: android.content.Context) {
     // A missing preference follows the device. Keep explicit choices from older builds.
     var languageOverride: Lang?
         get() = prefs.getString("lang",null)?.let { code -> Lang.entries.firstOrNull { it.code == code } }
-        set(v) = prefs.edit().putString("lang", v?.code).apply()
+        set(v) = prefs.edit().putString("lang", v?.code).putBoolean("dirty:lang",true).apply()
 
     val language: Lang
         get() {
@@ -57,12 +57,12 @@ class AppPrefs(context: android.content.Context) {
     /** 0 = follow the phone, 1 = light, 2 = dark. */
     var theme: Int
         get() = prefs.getInt("theme", 0)
-        set(v) = prefs.edit().putInt("theme", v).apply()
+        set(v) = prefs.edit().putInt("theme", v).putBoolean("dirty:theme",true).apply()
 
     /** Text size: 0 = small, 1 = normal, 2 = large. */
     var fontSize: Int
         get() = prefs.getInt("font", 1)
-        set(v) = prefs.edit().putInt("font", v).apply()
+        set(v) = prefs.edit().putInt("font", v).putBoolean("dirty:font",true).apply()
 
     var lockEnabled: Boolean
         get() = prefs.getBoolean("lock", false)
@@ -94,7 +94,7 @@ class AppPrefs(context: android.content.Context) {
     /** Sales report notifications at the end of each day and month. */
     var salesReports: Boolean
         get() = prefs.getBoolean("sales_reports", true)
-        set(v) = prefs.edit().putBoolean("sales_reports", v).apply()
+        set(v) = prefs.edit().putBoolean("sales_reports", v).putBoolean("dirty:sales_reports",true).apply()
 
     var lastDailyReport: String
         get() = prefs.getString("last_daily_report", "") ?: ""
@@ -111,21 +111,21 @@ class AppPrefs(context: android.content.Context) {
     /** Days after the payment day before a subscriber appears in the "to cut off" list. */
     var cutoffDays: Int
         get() = prefs.getInt("cutoff", 5)
-        set(v) = prefs.edit().putInt("cutoff", v).apply()
+        set(v) = prefs.edit().putInt("cutoff", v).putBoolean("dirty:cutoff",true).apply()
 
     /** Reminder text with {name}, {amount} and {day}. Empty means the built-in text. */
     var reminder: String
         get() = prefs.getString("reminder", "") ?: ""
-        set(v) = prefs.edit().putString("reminder", v).apply()
+        set(v) = prefs.edit().putString("reminder", v).putBoolean("dirty:reminder",true).apply()
 
     /** Name and phone of the network owner, printed on every receipt. */
     var networkName: String
         get() = prefs.getString("net_name", "") ?: ""
-        set(v) = prefs.edit().putString("net_name", v).apply()
+        set(v) = prefs.edit().putString("net_name", v).putBoolean("dirty:net_name",true).apply()
 
     var networkPhone: String
         get() = prefs.getString("net_phone", "") ?: ""
-        set(v) = prefs.edit().putString("net_phone", v).apply()
+        set(v) = prefs.edit().putString("net_phone", v).putBoolean("dirty:net_phone",true).apply()
 
     /** Bluetooth address of the receipt printer chosen last time. */
     var printerAddress: String
@@ -135,5 +135,5 @@ class AppPrefs(context: android.content.Context) {
     /** Calling code of the owner's country, added to local numbers for WhatsApp. */
     var countryCode: String
         get() = prefs.getString("country", "963") ?: "963"
-        set(v) = prefs.edit().putString("country", v).apply()
+        set(v) = prefs.edit().putString("country", v).putBoolean("dirty:country",true).apply()
 }

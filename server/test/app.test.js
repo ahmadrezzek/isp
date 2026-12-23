@@ -168,6 +168,22 @@ describe('account', () => {
     tok = await login('acct@example.com', 'password123', 'acct-dev');
   });
 
+  test('account settings merge safely and notes stay account-scoped',async()=>{
+    const url='/account-cloud/settings',auth=client.auth(tok),note='/account-cloud/note-'+'a'.repeat(64);
+    assert.equal((await client.get(url)).status,401);
+    assert.equal((await client.post(url,{value:{lock:true}},auth)).status,400);
+    assert.equal((await client.post(url,{value:{theme:2}},auth)).status,200);
+    assert.deepEqual((await client.post(url,{value:{lang:'ar'}},auth)).body.value,{theme:2,lang:'ar'});
+    assert.equal((await client.post(note,{value:'قطعة'},auth)).status,200);
+    assert.equal((await client.get(note,auth)).body.value,'قطعة');
+    await adminPost({email:'cloud2@example.com',phone:'963933205995',password:'password123'});
+    const other=client.auth(await login('cloud2@example.com','password123','second'));
+    assert.equal((await client.get(note,other)).body.value,null);
+    assert.equal((await client.get(url,other)).body.value,null);
+    assert.equal((await client.post(note,{value:''},auth)).status,200);
+    assert.equal((await client.get(note,auth)).body.value,null);
+  });
+
   test('GET /account returns email, name and licences', async () => {
     const r = await client.get('/account', client.auth(tok));
     assert.equal(r.status, 200);

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.PeopleAlt
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.filled.TrendingDown
 import androidx.compose.material.icons.filled.Warning
@@ -176,6 +177,12 @@ fun DashboardScreen(
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(if (language == Lang.AR) "EN" else "ع", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                        IconButton(onClick=onOpenAlerts,modifier=Modifier.size(40.dp)){
+                            val count=downSectors.size+dishes.count{it.isDown}
+                            androidx.compose.material3.BadgedBox(badge={if(count>0)androidx.compose.material3.Badge{Text(count.toString())}}){
+                                Icon(Icons.Filled.Notifications,contentDescription=tr("Alerts"),tint=Ui.Muted)
+                            }
                         }
                         IconButton(onClick = onOpenSettings, modifier = Modifier.size(40.dp)) {
                             Icon(Icons.Filled.Settings, contentDescription = com.ispmanager.app.data.translate(LocalLang.current, "Settings"), tint = Ui.Muted)

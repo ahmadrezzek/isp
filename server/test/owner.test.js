@@ -102,6 +102,16 @@ describe('owner login', () => {
     cookie = setCookie.split(';')[0];
   });
 
+  test('server status requires an owner and excludes credentials',async()=>{
+    const path='/owner/api/server-status';
+    assert.equal((await call('GET',path)).status,401);
+    const r=await call('GET',path,undefined,withCookie());
+    assert.equal(r.status,200);
+    assert.ok(r.body.ram[1]>0 && r.body.disk[1]>0);
+    assert.ok(r.body.events.some(e=>e.source==='owner'&&e.status===200));
+    assert.ok(!r.text.includes(OWNER_PASS));
+  });
+
   test("prices are owner-only, validated, published and reversible",async()=>{
     const path="/owner/api/prices", plans=[{months:3,usd:15.25}];
     assert.equal((await call("POST",path,{plans})).status,401);

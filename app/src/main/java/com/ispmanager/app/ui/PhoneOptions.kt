@@ -61,8 +61,10 @@ internal fun RestoreRouters(vm:AppViewModel,connections:List<RouterConn>,ready:(
         if(token==null || key==null || connections.isEmpty())return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED){
             // Let the wizard finish its immediate upload before retrying.
-            for(wait in listOf(15000L,45000L,120000L)){
+            var wait=15000L
+            while(isActive){
                 delay(wait)
+                wait=(wait*3).coerceAtMost(120000L)
                 if(session.token!=token) break
                 if(connections.none{session.pendingSync(it)})continue
                 for(c in connections){
@@ -119,7 +121,7 @@ internal fun RestoreRouters(vm:AppViewModel,connections:List<RouterConn>,ready:(
                 val serial=row.getString("serial")
                 if(session.knownBoard(pin)?.equals(serial,true)==false){failed=true;continue}
                 session.rememberBoard(pin,serial)
-                vm.saveConnection(c)
+                vm.saveConnection(c,restored=true)
                 added=true
             }
             if(first && added)home()
@@ -134,59 +136,6 @@ internal fun RestoreRouters(vm:AppViewModel,connections:List<RouterConn>,ready:(
 
 @Composable
 internal fun PhoneOptions(vm:AppViewModel){
-    val ctx=LocalContext.current
-    val scope=rememberCoroutineScope()
-    val session=remember {Session(ctx)}
-    var busy by remember {mutableStateOf(false)}
-    var result by remember {mutableStateOf("")}
     ToneCard()
-    SectionCard(phrase("مزامنة الراوترات","Sync routers")){
-        Text(phrase("احفظ نسخة مشفرة من اتصال ispapp على الخادم لأجهزتك الأخرى. ستُستبدل النسخة السابقة للاتصالات التي تعمل على هذا الهاتف. لا تشمل كلمة مرور المدير.","Save encrypted ispapp connections for your other devices. Working connections replace previous copies. Admin passwords are excluded."))
-        TextButton(enabled=!busy,onClick={
-            val token=session.token
-            val key=session.vaultKey
-            if(key==null || token==null) result=phrase("سجّل الخروج ثم ادخل مجدداً.","Sign out and back in.")
-            else scope.launch {
-                busy=true
-                val skipped=mutableListOf<String>()
-                var count=0
-                val list=vm.connections.value
-                try {
-                    withContext(Dispatchers.IO){
-                        val rows=ServerApi.syncRows(token)
-                        for(c in list){
-                            ensureActive()
-                            if(session.token!=token)break
-                            val row=rows.singleOrNull{RouterVault.matches(it,c)}
-                            if(row==null){
-                                skipped.add(c.name.ifBlank{c.host})
-                                continue
-                            }
-                            try {
-                                val serial=row.getString("serial")
-                                val checked=listOf(c,c.forMode(true)).distinct().any { target ->
-                                    ensureActive()
-                                    runCatching {RouterApi(target,5,3).identity().serial.equals(serial,true)}.getOrDefault(false)
-                                }
-                                ensureActive()
-                                check(checked && session.token==token && vm.connections.value.contains(c))
-                                ServerApi.syncSave(token,RouterVault.seal(key,row,c))
-                                if(session.token==token && vm.connections.value.contains(c))session.markSync(c,false)
-                                count++
-                            } catch(e:CancellationException){throw e}
-                              catch(_:Exception){
-                                if(session.token==token && vm.connections.value.contains(c))session.markSync(c,true)
-                                skipped.add(c.name.ifBlank{c.host})
-                            }
-                        }
-                    }
-                    result=phrase("تمت مزامنة $count من ${list.size}.","Synced $count of ${list.size}.")+
-                        if(skipped.isEmpty()) "" else "\n"+phrase("لم تتم مزامنة ","Not synced · ")+skipped.joinToString()
-                } catch(e:CancellationException){throw e}
-                  catch(_:Exception){result=phrase("توقفت المزامنة بعد $count. حاول مجدداً.","Sync stopped after $count. Try again.")}
-                finally {busy=false}
-            }
-        }){Text(if(busy)"…" else phrase("مزامنة جميع الراوترات","Sync all routers"))}
-        if(result.isNotEmpty())Text(result)
-    }
+    Text(phrase("تُحفظ إعدادات الحساب واتصالات الراوتر المرتبطة تلقائياً.","Account settings and linked router connections sync automatically."))
 }

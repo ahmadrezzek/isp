@@ -52,6 +52,10 @@ object ServerApi {
         return data
     }
 
+    internal fun cloud(token:String,key:String,value:Any?=null):JSONObject =
+        if(value==null)call("GET","/account-cloud/$key",token=token)
+        else call("POST","/account-cloud/$key",JSONObject().put("value",value),token)
+
     fun latestRelease()=call("GET","/download/latest.json")
     fun syncRows(token:String):List<JSONObject>{
         val rows=call("GET","/connection-sync",token=token).getJSONArray("routers")

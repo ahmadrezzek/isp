@@ -146,7 +146,9 @@ function wgClientConfig(router, cfg) {
 
 // ---- application factory -----------------------------------------------------------
 
+import {initCloud, cloud, observeLogin} from './account-cloud.js';
 export function createApp(db, cfg, wgAdapter) {
+  initCloud(db);
   const changingRouters = new Set();
   const traffic = trafficStore(db);
   const keys = loadSigningKeys(cfg.licenceKeyPath);
@@ -373,6 +375,7 @@ export function createApp(db, cfg, wgAdapter) {
 
       // ---- login -------------------------------------------------------------------
       if (method === 'POST' && parts[0] === 'auth' && parts[1] === 'login') {
+        const event=observeLogin(db,res,'app',ip);
         const rejectLogin=(status,message,reason,id=null,address=null)=>{
           try { failedLogins.record(id,address,reason); }
           catch { console.error('login failure history unavailable'); }
@@ -387,6 +390,7 @@ export function createApp(db, cfg, wgAdapter) {
         if (!email) { loginLimiter.hit(ip); return rejectLogin(400,'invalid email','invalid'); }
         const account = db.prepare('SELECT * FROM accounts WHERE email = ?').get(email);
         const entered=typeof body.email==='string'&&body.email.trim()!==pass.trim()?body.email.trim():null;
+        event.email=account?.email??'';
         const denied=(status,message,reason)=>rejectLogin(status,message,reason,account?.id,entered);
         // Always verify to avoid timing oracle.
         const hash = account?.password_hash ?? hashPassword('dummy');
@@ -513,6 +517,15 @@ export function createApp(db, cfg, wgAdapter) {
         return ok(res, { account_id:req.account.id, licences,
           awaiting_licence: !db.prepare('SELECT 1 FROM licences WHERE account_id=?').get(req.account.id),
           setup_allowed:!!db.prepare("SELECT 1 FROM licences WHERE account_id=? AND status='pending' AND pending_days>0").get(req.account.id) });
+      }
+
+      if(parts.length===2 && parts[0]==='account-cloud' && ['GET','POST'].includes(method)){
+        res.setHeader('Cache-Control','private, no-store');
+        const body=method==='POST'?await readBody(req,32768):null;
+        if(!authenticate(req,db))return err(res,401,'unauthorised');
+        if(method==='POST' && (!body || !Object.hasOwn(body,'value')))return err(res,400,'missing value');
+        const result=cloud(db,req.account.id,parts[1],body?.value);
+        return result?ok(res,result):err(res,400,'invalid settings or note');
       }
 
       if(parts.length===1 && parts[0]==='connection-sync' && ['GET','POST'].includes(method)){

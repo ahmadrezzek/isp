@@ -69,6 +69,7 @@ export function createOwner(db, cfg, email, password) {
   return { secret, uri: otpauthUri(secret, e) };
 }
 
+import {observeLogin,serverStatus} from './account-cloud.js';
 export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions, failedLogins } = {}) {
   function reportedVersions(id=null) {
     const groups=new Map();
@@ -105,8 +106,10 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
   // Password, then TOTP. Sets the owner session cookie and sends the response.
   async function loginWithBody(req, res, body) {
       const ip = req.socket.remoteAddress ?? 'unknown';
+      const event=observeLogin(db,res,'owner',ip);
       if (limiter.blocked(ip)) return fail(res, 429, 'too many attempts'), true;
       const owner = db.prepare('SELECT * FROM owners WHERE email = ?').get(normalizeEmail(body.email) ?? '');
+      event.email=owner?.email??'';
       const pass = String(body.password ?? '');
       // Always run the password check to avoid a timing oracle on the email.
       const passOk = verifyPassword(pass, owner?.password_hash ?? hashPassword('dummy-owner'));
@@ -182,6 +185,10 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
     if (!s) return fail(res, 401, 'sign in required'), true;
     const actor = `owner:${s.email}`;
 
+    if(method==='GET'&&parts.length===3&&parts[2]==='server-status'){
+      res.setHeader('Cache-Control','private, no-store');
+      return send(res,200,await serverStatus(db,cfg.dbPath)),true;
+    }
     if(method==='GET'&&parts.length===3&&parts[2]==='login-failures'){
       res.setHeader('Cache-Control','private, no-store');
       return send(res,200,failedLogins.report()),true;

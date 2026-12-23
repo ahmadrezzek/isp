@@ -33,6 +33,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BarChart
@@ -108,7 +109,7 @@ private fun SettingsHub(onPage: (String) -> Unit, summary: String) {
 }
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> Unit, onActivity: () -> Unit, onApiGuide: () -> Unit, onAddRouter: () -> Unit, onRouters: () -> Unit, onServerBackups: () -> Unit) {
+fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> Unit, onActivity: () -> Unit, onAddons: () -> Unit, onAddRouter: () -> Unit, onRouters: () -> Unit, onServerBackups: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { MonitorPrefs(context) }
     val subs by vm.subscribers.collectAsStateWithLifecycle()
@@ -126,10 +127,10 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
     var reminderText by remember { mutableStateOf(reminder) }
     val netNameSaved by vm.networkName.collectAsStateWithLifecycle()
     val netPhoneSaved by vm.networkPhone.collectAsStateWithLifecycle()
-    var netName by remember { mutableStateOf(netNameSaved) }
-    var netPhone by remember { mutableStateOf(netPhoneSaved) }
+    var netName by remember(netNameSaved) { mutableStateOf(netNameSaved) }
+    var netPhone by remember(netPhoneSaved) { mutableStateOf(netPhoneSaved) }
     val countrySaved by vm.countryCode.collectAsStateWithLifecycle()
-    var country by remember { mutableStateOf(countrySaved) }
+    var country by remember(countrySaved) { mutableStateOf(countrySaved) }
     var pickCutoff by remember { mutableStateOf(false) }
     val ports by vm.ports.collectAsStateWithLifecycle()
     var wan by remember { mutableStateOf(vm.chosenWan()) }
@@ -216,6 +217,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
                 var confirmExit by remember { mutableStateOf(false) }
                 OutlinedButton(onClick={confirmExit=true},modifier=Modifier.fillMaxWidth()){Text("Sign out",color=Ui.Bad)}
                 if(confirmExit) ConfirmDialog(tr("Sign out"),tr("End this phone session and disconnect its VPN? Your routers and licences will be kept."),tr("Sign out"),true,signOut,{confirmExit=false})
+                MenuItem(Icons.Filled.Settings, "Add-ons", phrase("إدارة الإضافات","Manage add-ons"), onAddons)
                 SettingsHub(
                     onPage = { page = it },
                     summary = if (netNameSaved.isBlank()) tr("Set your network name and phone in Router and network.") else netNameSaved + if (netPhoneSaved.isBlank()) "" else "  ·  " + netPhoneSaved
@@ -226,9 +228,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
                 "router" -> {
                     MenuItem(Icons.Filled.Router, "Router setup wizard", "Link or repair a router", onSetupWizard)
                     MenuItem(Icons.Filled.Router, "Router connection", "Address, port, username and password. Switch between routers", onRouter)
-                    MenuItem(Icons.Filled.VpnKey, "Limited router user", "Create a safer user for this app instead of admin", onApiGuide)
                     MenuItem(Icons.Filled.Router, "My routers", "Routers on your account and whether they are online", onRouters)
-                    MenuItem(Icons.Filled.Router, "Add router by serial", "Register a licensed router and get its setup script", onAddRouter)
             SectionCard("Network details") {
                 Text("Printed on every payment receipt.", color = Ui.Muted, fontSize = 12.sp)
                 OutlinedTextField(

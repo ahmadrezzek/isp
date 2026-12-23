@@ -132,8 +132,8 @@ fun BroadbandScreen(
     onOpenDishTools: () -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
-        Bar("Broadband")
-        SegmentTabs(listOf(tr("Subscribers"), tr("Speeds"), tr("Payments"), tr("Sales"), tr("Network")), tab, emptyMap(), onTab)
+        Bar(if(tab==4)"Network" else "Broadband")
+        if(tab!=4) SegmentTabs(listOf(tr("Subscribers"), tr("Speeds"), tr("Payments"), tr("Sales")), tab, emptyMap(), onTab)
         when (tab) {
             0 -> SubscribersScreen(vm, onOpen = onOpenSub, onAdd = onAdd, embedded = true)
             1 -> SpeedsScreen(vm, embedded = true)

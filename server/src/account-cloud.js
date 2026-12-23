@@ -1,0 +1,59 @@
+import {cpus,totalmem,freemem,uptime} from 'node:os';
+import {statfsSync} from 'node:fs';
+import {dirname} from 'node:path';
+
+export function initCloud(db){
+  db.exec(`CREATE TABLE IF NOT EXISTS account_cloud(
+    account INTEGER REFERENCES accounts(id) ON DELETE CASCADE, k TEXT, value TEXT NOT NULL, PRIMARY KEY(account,k));
+    CREATE TABLE IF NOT EXISTS access_events(id INTEGER PRIMARY KEY, stamp INTEGER, source TEXT, email TEXT, ip TEXT, status INTEGER);
+    CREATE INDEX IF NOT EXISTS access_time ON access_events(stamp)`);
+}
+
+export function observeLogin(db,res,source,ip){
+  const attempt={email:''};
+  res.once('finish',()=>{
+    try {
+      const now=Date.now();
+      db.prepare('INSERT INTO access_events(stamp,source,email,ip,status) VALUES(?,?,?,?,?)')
+        .run(now,source,attempt.email,ip,res.statusCode);
+      db.prepare('DELETE FROM access_events WHERE stamp<? OR id<=?').run(now-30*86400000,db.prepare('SELECT max(id) n FROM access_events').get().n-50000);
+    } catch { console.error('Login statistics unavailable'); }
+  });
+  return attempt;
+}
+
+export function cloud(db,id,key,value){
+  const note=/^note-[a-f0-9]{64}$/.test(key);
+  if(!note && key!=='settings')return null;
+  const previous=db.prepare('SELECT value FROM account_cloud WHERE account=? AND k=?').get(id,key);
+  const old=previous?JSON.parse(previous.value):null;
+  if(value===undefined)return {value:old};
+  if(note){
+    if(typeof value!=='string'||value.length>2000)return null;
+  } else {
+    const valid={lang:x=>['ar','en',''].includes(x),theme:x=>[0,1,2].includes(x),font:x=>[0,1,2].includes(x),
+      cutoff:x=>Number.isInteger(x)&&x>=0&&x<=365, sales_reports:x=>typeof x==='boolean',
+      country:x=>typeof x==='string'&&/^[0-9]{0,4}$/.test(x)};
+    for(const k of ['net_name','net_phone','reminder'])valid[k]=x=>typeof x==='string'&&x.length<=2000;
+    if(!value||typeof value!=='object'||Array.isArray(value)||!Object.entries(value).every(([k,v])=>Object.hasOwn(valid,k)&&valid[k](v)))return null;
+    value={...old,...value};
+  }
+  if(value==='')db.prepare('DELETE FROM account_cloud WHERE account=? AND k=?').run(id,key);
+  else db.prepare('INSERT OR REPLACE INTO account_cloud VALUES(?,?,?)').run(id,key,JSON.stringify(value));
+  return {value};
+}
+
+function sample(){
+  return cpus().reduce(([idle,total],c)=>[idle+c.times.idle,total+Object.values(c.times).reduce((a,b)=>a+b,0)],[0,0]);
+}
+export async function serverStatus(db,path){
+  const [i,t]=sample();
+  await new Promise(resolve=>setTimeout(resolve,250));
+  const [idle,total]=sample();
+  const disk=statfsSync(path===':memory:'?'.':dirname(path));
+  const now=Date.now();
+  const counts=db.prepare('SELECT source, count(*) attempts, sum(status=200) successes FROM access_events WHERE stamp>=? GROUP BY source').all(now-86400000);
+  return {time:new Date().toString(),uptime:uptime(),cpu:total>t?Math.round(100*(1-(idle-i)/(total-t))):null,
+    ram:[totalmem()-freemem(),totalmem()],disk:[(disk.blocks-disk.bfree)*disk.bsize,disk.blocks*disk.bsize],
+    counts,events:db.prepare('SELECT stamp,source,email,ip,status FROM access_events ORDER BY id DESC LIMIT 200').all()};
+}

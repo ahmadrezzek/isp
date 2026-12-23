@@ -319,6 +319,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshLanguage()
     }
 
+    fun reloadCloudSettings(){
+        languageOverride.value=appPrefs.languageOverride
+        refreshLanguage()
+        theme.value=appPrefs.theme
+        fontSize.value=appPrefs.fontSize
+        cutoffDays.value=appPrefs.cutoffDays
+        reminder.value=appPrefs.reminder
+        salesReports.value=appPrefs.salesReports
+        networkName.value=appPrefs.networkName
+        networkPhone.value=appPrefs.networkPhone
+        countryCode.value=appPrefs.countryCode
+        Dialing.code=appPrefs.countryCode
+    }
+
     fun refreshLanguage() {
         val selected=appPrefs.language
         I18n.current=selected
@@ -2152,7 +2166,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         topUsers.value = emptyList()
     }
 
-    fun saveConnection(c: RouterConn) {
+    fun saveConnection(c: RouterConn,restored:Boolean=false) {
+        if(!restored && c.username=="ispapp" && c.useHttps && !c.tunnelHost.isNullOrBlank())session.markSync(c,true)
         val list = connections.value.toMutableList()
         val index = list.indexOfFirst { it.id == c.id }
         if (index >= 0) list[index] = c else list += c

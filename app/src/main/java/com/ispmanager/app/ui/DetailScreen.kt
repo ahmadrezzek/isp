@@ -235,6 +235,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 )
             }
 
+            SubscriberNote(vm,s.username)
             DishFromSectorCard(vm, s, sectors)
 
             CloudUsage(vm,s.username)

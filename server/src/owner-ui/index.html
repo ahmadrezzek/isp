@@ -148,6 +148,10 @@ summary{cursor:pointer;font-weight:bold;padding:10px 0}#totals span{background:v
 <button type="submit" id="publishPrices">نشر الأسعار</button>
 <a href="/pricing" target="_blank" rel="noopener">معاينة الأسعار</a></form></section>
 <section id="tab-accounts">
+<div class="card"><h2>حالة الخادم</h2><div class="row" id="server-health"></div>
+<p id="access-count"></p><details><summary>آخر 200 محاولة دخول</summary>
+<div class="row"><input id="access-query" type="search" placeholder="البريد أو عنوان IP"><input type="date" id="access-date" aria-label="التاريخ المحلي"></div>
+<div style="overflow:auto"><table><thead><tr><th>الوقت</th><th>الواجهة</th><th>الحساب</th><th>IP</th><th>النتيجة</th></tr></thead><tbody id="access-body"></tbody></table></div></details></div>
       <div class="card">
         <div id="totals" class="row"></div><input type="search" id="findCustomer" placeholder="ابحث باسم الشبكة أو الهاتف أو البريد" style="width:100%;margin-block:12px"><details><summary>+ حساب جديد</summary>
         <form id="newAccount" class="stack">
