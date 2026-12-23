@@ -47,8 +47,8 @@ object CommentCodec {
                 val value = kv.groupValues[2].trim()
                 when (kv.groupValues[1].lowercase()) {
                     "day" -> day = value.toIntOrNull()
-                    "fee" -> fee = value.toDoubleOrNull()
-                    "disc" -> discount = value.toDoubleOrNull()
+                    "fee" -> fee = value.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+                    "disc" -> discount = value.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
                     "sec" -> sector = value.toIntOrNull()
                     "ap" -> ap = value
                     "mac" -> mac = normalizeMac(value)
@@ -84,6 +84,21 @@ object CommentCodec {
     private fun clean(s: String): String {
         val c = s.replace("|", "/").trim()
         return if (c.isEmpty()) "-" else c
+    }
+
+    /** Edit just one month. Do not copy profile prices into the comment or discard custom notes. */
+    internal fun paymentComment(raw:String,year:Int,month:Int,paid:Boolean):String {
+        require(year in 1000..9999 && month in 1..12)
+        val parts=raw.split('|').toMutableList()
+        val token=(if(paid) "paid" else "unpaid")+month
+        val index=parts.indexOfLast { yearRe.matchEntire(it.trim())?.groupValues?.get(1)==year.toString() }
+        if(index<0) return (if(raw.isBlank()) "" else "$raw | ")+"$year: $token"
+        val part=parts[index]
+        val rest=part.substringAfter(':').trim().split(Regex("\\s+")).filter {
+            it.isNotEmpty() && monthRe.matchEntire(it)?.groupValues?.get(2)?.toIntOrNull()!=month
+        }
+        parts[index]=part.substringBefore(':')+": "+(rest+token).joinToString(" ")+part.takeLastWhile { it.isWhitespace() }
+        return parts.joinToString("|")
     }
 
     fun encode(i: PayInfo): String {

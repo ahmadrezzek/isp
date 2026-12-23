@@ -19,10 +19,16 @@ class Session(private val context: Context) {
     fun windows():List<LicenceCheck.Window> = runCatching {
         LicenceCheck.windows(JSONArray(licenceTokens ?: "[]"),publicKeyPem.orEmpty())
     }.getOrDefault(emptyList())
-    fun permits(ip:String?):Boolean {
+    fun hasActiveLicence():Boolean {
         if(token==null)return false
         val now=System.currentTimeMillis()
-        return windows().any { now<it.end && now<it.offline && (ip.isNullOrBlank() || it.ip.isBlank() || it.ip==ip) }
+        return windows().any { now<it.end && now<it.offline }
+    }
+    internal fun permitsRouter(router:RouterConn,actual:String?=null):Boolean {
+        if(token==null)return false
+        val known=router.certFingerprint?.takeIf{it.isNotBlank()}?.let{knownBoard(it)}
+        if(known!=null && actual!=null && !known.equals(actual,true))return false
+        return windows().routerGrants(router.tunnelHost,known ?: actual,System.currentTimeMillis()).isNotEmpty()
     }
 
     private val prefs: SharedPreferences = EncryptedSharedPreferences.create(
@@ -75,7 +81,32 @@ class Session(private val context: Context) {
             prefs.edit().putString("client_id", it).apply()
         }
 
+    val waitingTicket get() = prefs.getString("wait-ticket",null)
+    val waitingMessage get() = prefs.getString("wait-message",null)
+
+    fun waitForApproval(ticket:String,message:String,key:String?) {
+        prefs.edit().remove("wait-retry").putString("wait-ticket",ticket).putString("wait-message",message)
+            .putString("wait-key",key).remove("token").remove("licences").remove("sync-v1").apply()
+    }
+
+    // Called under approvalExchange. Persist before sending the first exchange attempt.
+    fun activationRetryId():String = prefs.getString("wait-retry",null)
+        ?: UUID.randomUUID().toString().replace("-","").also {
+            check(prefs.edit().putString("wait-retry",it).commit())
+        }
+
+    fun forgetWait() {
+        prefs.edit().remove("wait-retry").remove("wait-ticket").remove("wait-message").remove("wait-key").apply()
+    }
+
+    fun completeLogin(raw:String,key:String? = prefs.getString("wait-key",null)) {
+        require(raw.isNotBlank())
+        check(prefs.edit().putString("token",raw).putString("sync-v1",key).remove("licences")
+            .remove("wait-retry").remove("wait-ticket").remove("wait-message").remove("wait-key").commit())
+    }
+
     fun clearSession() {
+        forgetWait()
         prefs.edit().remove("sync-v1").remove("token").remove("licences").apply()
     }
 

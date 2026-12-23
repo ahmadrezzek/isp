@@ -1,0 +1,247 @@
+name: Server and WireGuard
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || '813c13dd41fa47ca9fbc5e170e648859aea13754' }}
+          path: previous-release
+          persist-credentials: false
+      - run: node deploy/test-upgrade.mjs previous-release
+      - run: npm test
+        working-directory: server
+      - run: python3 -B -m unittest test_hub test_socket
+        working-directory: deploy
+      - run: for f in deploy/*.sh; do bash -n "$f" || exit 1; done
+      - run: bash deploy/test-recovery.sh
+      - name: Check optional desktop migration and legacy archives
+        if: matrix.node == '24'
+        working-directory: deploy
+        run: |
+          python3 -B test_stage_local.py
+          ARAM_DESKTOP_FIXTURE=1 python3 -B test_stage_local.py
+          python3 -B test-aram-health.py
+          bash -n restore-desktop.sh
+  clean-install:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare disposable runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wireguard-tools iptables
+          sudo install -m755 "$(command -v node)" /usr/bin/node
+      - name: Exercise real WireGuard peers without external networking
+        run: sudo unshare --net python3 -B deploy/check-wg-kernel.py
+      - name: Install without activating services
+        run: |
+          sudo bash deploy/install-clean.sh --new-host
+          sudo test -f /opt/isp/server/src/index.js
+          sudo test -f /opt/isp/server/verify-backup.mjs
+          sudo test ! -e /etc/isp/server.env
+          sudo test ! -e /opt/isp/data/server.db
+          test "$(stat -c '%U:%G' /opt/isp/data)" = isp:isp
+          for unit in isp-server.service aram-wg.service isp-backup.timer isp-backup.service; do
+            test "$(systemctl show -p ActiveState --value "$unit")" = inactive
+            state=$(systemctl is-enabled "$unit" || true)
+            echo "$unit: $state"
+            if [ "$unit" = isp-backup.service ]; then
+              test "$state" = static
+            else
+              test "$state" = disabled
+            fi
+          done
+      - name: Reject installation over existing files
+        run: |
+          if sudo bash deploy/install-clean.sh --new-host > /tmp/aram-install-refusal.log 2>&1; then
+            exit 1
+          fi
+          grep -Fx 'Refusing existing /opt/isp' /tmp/aram-install-refusal.log
+      - name: Restore synthetic database using installed files
+        run: |
+          sudo install -m600 /dev/null /etc/isp/server.env
+          sudo bash -c 'printf "NODE_ENV=production\nMASTER_KEY=%s\nADMIN_KEY=%s\nDB_PATH=/opt/isp/data/server.db\n" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > /etc/isp/server.env'
+          sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp -p WorkingDirectory=/opt/isp/server -p EnvironmentFile=/etc/isp/server.env -p PrivateNetwork=yes /usr/bin/node --input-type=module -e "import {openDb} from './src/db.js'; import {createApp} from './src/app.js'; import {loadConfig} from './src/config.js'; import {NoneAdapter} from './src/wg.js'; import {backupDatabase} from './src/backup.js'; const db=openDb(':memory:'); createApp(db,loadConfig(process.env,{licenceKeyPath:':memory:',dbPath:':memory:'}),new NoneAdapter()); backupDatabase(db,process.env.MASTER_KEY,'/opt/isp/backups'); db.close(); process.exit(0)"
+          sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp -p WorkingDirectory=/opt/isp/server -p EnvironmentFile=/etc/isp/server.env -p RuntimeDirectory=aram-restore-test -p RuntimeDirectoryMode=0700 -p PrivateNetwork=yes -p ProtectSystem=strict -p NoNewPrivileges=yes /usr/bin/node /opt/isp/server/verify-backup.mjs
+          backup=$(sudo find /opt/isp/backups -maxdepth 1 -type f -name 'server-*.db.enc' -print -quit)
+          test -n "$backup"
+          sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp -p WorkingDirectory=/opt/isp/server -p EnvironmentFile=/etc/isp/server.env -p PrivateNetwork=yes /usr/bin/node src/backup.js restore "$backup" /opt/isp/data/server.db
+          sudo test -s /opt/isp/data/server.db
+          test "$(sudo stat -c '%a %U:%G' /opt/isp/data/server.db)" = '600 isp:isp'
+  recovery-bundle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash deploy/test-bundle-recovery.sh
+  disaster-recovery:
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare disposable runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wireguard-tools iptables
+          sudo install -m755 "$(command -v node)" /usr/bin/node
+      - run: bash deploy/test-disaster.sh
+  android-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify server responses with the Android licence reader
+        run: |
+          export ARAM_ANDROID_FIXTURE="$RUNNER_TEMP/mobile.json"
+          node --test server/test/android-session.test.js
+          cd "$RUNNER_TEMP"
+          repo=https://repo.maven.apache.org/maven2
+          curl -fsS --retry 3 "$repo/org/json/json/20231013/json-20231013.jar" -o json.jar
+          curl -fsS --retry 3 "$repo/org/bouncycastle/bcprov-jdk18on/1.78.1/bcprov-jdk18on-1.78.1.jar" -o bc.jar
+          kotlinc -cp json.jar:bc.jar "$GITHUB_WORKSPACE/app/src/main/java/com/ispmanager/app/data/LicenceCheck.kt" "$GITHUB_WORKSPACE/server/test/AndroidContract.kt" -include-runtime -d check.jar
+          java -cp check.jar:json.jar:bc.jar AndroidContractKt "$ARAM_ANDROID_FIXTURE"
+
+  apk-compatibility:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Inspect release packaging without production keys
+        run: |
+          gradle :app:testReleaseUnitTest --tests com.ispmanager.app.data.UnifiedSetupTest --console=plain
+          gradle :app:assembleRelease --console=plain
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          "$tools/aapt" dump badging "$apk" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:|uses-feature:)'
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          unzip -q "$apk" 'lib/*/*.so' -d "$RUNNER_TEMP/native"
+          cd "$RUNNER_TEMP/native"
+          bad=0
+          for lib in lib/{arm64-v8a,x86_64}/*.so; do
+            echo "$lib"
+            readelf -lW "$lib" | awk '$1=="LOAD"{print $NF}' | python3 -c 'import sys; values=[int(x,16) for x in sys.stdin]; print(values); sys.exit(not values or min(values)<16384)' || bad=1
+          done
+          test "$bad" = 0
+      - name: Sign two test builds without production keys
+        run: |
+          set -euo pipefail
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          keytool -genkeypair -alias ci -keyalg RSA -keystore "$RUNNER_TEMP/ci.jks" -storepass ephemeral -keypass ephemeral -dname CN=CI -validity 2
+          sign_test() {
+            "$tools/apksigner" sign --ks "$RUNNER_TEMP/ci.jks" --ks-pass pass:ephemeral --out "$RUNNER_TEMP/$1.apk" "$apk"
+            "$tools/apksigner" verify "$RUNNER_TEMP/$1.apk"
+          }
+          sign_test first
+          gradle :app:assembleRelease -PversionCode=3 --console=plain
+          sign_test second
+          export ANDROID_TOOLS_DIR="$tools"
+          "$tools/apksigner" verify --verbose --print-certs "$RUNNER_TEMP/first.apk"
+          "$tools/aapt" dump badging "$RUNNER_TEMP/second.apk" | grep '^package:'
+          APK_SIGNER_SHA256=$(keytool -exportcert -alias ci -keystore "$RUNNER_TEMP/ci.jks" -storepass ephemeral | sha256sum | cut -d' ' -f1)
+          export APK_SIGNER_SHA256
+          node --input-type=module <<'JS'
+          import {verifyApkIdentity} from './server/src/apk-identity.js';
+          import assert from 'node:assert/strict';
+          const cfg={androidToolsDir:process.env.ANDROID_TOOLS_DIR,apkSignerSha256:process.env.APK_SIGNER_SHA256};
+          const versionName='1.0.'+process.env.GITHUB_RUN_NUMBER;
+          const file=process.env.RUNNER_TEMP+'/second.apk';
+          await verifyApkIdentity(file,{versionName,code:3},cfg);
+          await assert.rejects(verifyApkIdentity(file,{versionName,code:2},cfg),/Version name or code/);
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ephemeral-install-test
+          retention-days: 1
+          path: |
+            ${{ runner.temp }}/first.apk
+            ${{ runner.temp }}/second.apk
+  android-install:
+    needs: apk-compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        api: [26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ephemeral-install-test
+          path: ${{ runner.temp }}
+      - name: Install, upgrade and launch
+        env:
+          API: ${{ matrix.api }}
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          image="system-images;android-$API;google_apis;x86_64"
+          sdkmanager --list > "$RUNNER_TEMP/images"
+          if ! grep -Fq "$image " "$RUNNER_TEMP/images"; then image="system-images;android-$API;default;x86_64"; fi
+          sdkmanager "emulator" "$image" >/dev/null
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n installtest -k "$image" --force
+          if [[ ! -f "$ANDROID_AVD_HOME/installtest.ini" ]]; then
+            ini=$(find "$HOME" "$RUNNER_TEMP" "$ANDROID_HOME" -name installtest.ini -print -quit 2>/dev/null || true)
+            test -n "$ini"
+            export ANDROID_AVD_HOME="$(dirname "$ini")"
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx installtest
+          sudo chown "$(id -u)" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" @installtest -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/boot.log" 2>&1 &
+          pid=$!
+          sleep 5
+          kill -0 "$pid" || { tail -40 "$RUNNER_TEMP/boot.log"; exit 1; }
+          trap 'adb emu kill || true' EXIT
+          timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") == 1 ]]; do sleep 3; done' || { tail -40 "$RUNNER_TEMP/boot.log"; exit 1; }
+          adb shell getconf PAGE_SIZE || true
+          adb install "$RUNNER_TEMP/first.apk"
+          adb install -r "$RUNNER_TEMP/second.apk"
+          adb shell dumpsys package com.ispmanager.app | grep 'versionCode=3 '
+          adb shell am start -W -n com.ispmanager.app/.MainActivity | grep 'Status: ok'
+          sleep 5
+          adb shell pidof com.ispmanager.app
+

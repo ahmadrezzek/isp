@@ -128,7 +128,7 @@ internal fun RestoreRouters(vm:AppViewModel,connections:List<RouterConn>,ready:(
           catch(_:Exception){if(connections.isEmpty())notice=phrase("تعذر التحقق من الراوترات المحفوظة. تحقق من الاتصال وأعد فتح التطبيق.","Could not check saved routers. Check the connection and reopen the app.")}
         finally { if(isActive)ready() }
     }
-    if(notice.isNotEmpty())AlertDialog(onDismissRequest={notice=""},text={Text(notice)},
+    if(notice.isNotEmpty())AlertDialog(onDismissRequest={notice=""},text={DialogBody { Text(notice) } },
         confirmButton={TextButton(onClick={notice=""}){Text(phrase("فهمت","OK"))}})
 }
 

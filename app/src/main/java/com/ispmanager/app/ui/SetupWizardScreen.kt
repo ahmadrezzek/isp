@@ -121,6 +121,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
     var progress by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
     var restPrompt by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
+    var trustRetry by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
     var rootPrompt by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
     var confirmSetup by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -198,6 +199,10 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                         val answer=kotlinx.coroutines.CompletableDeferred<Boolean>()
                         restPrompt=answer
                         try { answer.await() } finally { restPrompt=null }
+                    }, retryTrust={
+                        val answer=kotlinx.coroutines.CompletableDeferred<Boolean>()
+                        trustRetry=answer
+                        try { answer.await() } finally { trustRetry=null }
                     }, approveRoot={
                         val answer=kotlinx.coroutines.CompletableDeferred<Boolean>()
                         rootPrompt=answer
@@ -304,7 +309,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),modifier=Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
-                    adminUser, { adminUser = it }, label = { Text("Admin username") },
+                    adminUser, { adminUser = it }, label = { Text("Router administrator username (any name)") },
                     singleLine = true, enabled = !running, modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -387,21 +392,37 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
             if(progress.isNotBlank()) Text(progress)
             restPrompt?.let { answer ->
                 androidx.compose.material3.AlertDialog(onDismissRequest={answer.complete(false)},title={Text("REST HTTPS")},
-                    text={ Text(phrase("الوصول الآمن معطل. هل تسمح بتفعيل rest-secure؟ تأكد أن جدار الحماية يحصر الوصول بشبكة الإدارة أو VPN.","Enable rest-secure? Confirm your firewall limits access to the management network or VPN.")) },
+                    text={ DialogBody { Text(phrase("الوصول الآمن معطل. هل تسمح بتفعيل rest-secure؟ تأكد أن جدار الحماية يحصر الوصول بشبكة الإدارة أو VPN.","Enable rest-secure? Confirm your firewall limits access to the management network or VPN.")) } },
                     confirmButton={TextButton(onClick={answer.complete(true)}){Text(phrase("تفعيل","Enable"))}},
                     dismissButton={TextButton(onClick={answer.complete(false)}){Text("Cancel")}})
             }
+            trustRetry?.let { answer ->
+                androidx.compose.material3.AlertDialog(onDismissRequest={answer.complete(false)},
+                    title={Text(phrase("تعذّر التحقق من شهادة الخادم","Server certificate not trusted"))},
+                    text={DialogBody { Text(phrase("الثقة بالجذور المدمجة معطلة. يمكن لمدير الراوتر مراجعة builtin-trust-anchors في WinBox. تفعيلها يوسّع الثقة لخدمات أخرى. لن يغيّر التطبيق هذا الإعداد. بعد المراجعة أعد الفحص أو انتقل لخيار الشهادة المنفردة.",
+                        "Built-in roots are disabled. An administrator can review builtin-trust-anchors in WinBox. Enabling it expands trust for other services. The app will not change it. Retry after review or see the single certificate option.")) } },
+                    confirmButton={TextButton(onClick={answer.complete(true)}){Text(phrase("إعادة الفحص","Retry check"))}},
+                    dismissButton={TextButton(onClick={answer.complete(false)}){Text(phrase("خيار الشهادة","Certificate option"))}})
+            }
             rootPrompt?.let { answer ->
                 androidx.compose.material3.AlertDialog(onDismissRequest={answer.complete(false)},title={ Text("Trust ISRG Root X1 on this router?") },
-                    text={ Text(tr("The router could not verify aramtek.tech. Install this public root for all router services that use its trust store? Existing certificates will be kept.")+"\nSHA-256\n"+com.ispmanager.app.data.RootTrust.digest) },
+                    text={ DialogBody { Text(tr("The router could not verify aramtek.tech. Install this public root for all router services that use its trust store? Existing certificates will be kept.")+"\nSHA-256\n"+com.ispmanager.app.data.RootTrust.digest) } },
                     confirmButton={ TextButton(onClick={answer.complete(true)}) { Text("Install certificate") } },
                     dismissButton={ TextButton(onClick={answer.complete(false)}) { Text("Cancel") } })
             }
+            if(mode==0) Text(phrase(
+                "يفحص التطبيق الراوتر تلقائياً. إذا وجد إعدادات ARAM-TEK المعروفة يصلحها، وإلا يبدأ إعداداً جديداً.",
+                "The app checks your router and repairs recognized ARAM-TEK settings or starts a new setup."
+            ))
             if(confirmSetup) ConfirmDialog(title=tr("Confirm router changes"),
                 text=tr("Setup may create or repair the app user, HTTPS certificate, WireGuard tunnel, monitoring and backup schedules. Existing ARAM-TEK tunnel settings may be replaced. Continue?"),
                 confirm=tr("Confirm"),onConfirm={confirmSetup=false;start()},onDismiss={confirmSetup=false})
             Button(onClick = { if(mode==2) start() else confirmSetup=true }, enabled = !running, modifier = Modifier.fillMaxWidth()) {
-                Text(if(mode==2) "Scan without changes" else if (states.isEmpty()) setupLabel else "Try again")
+                Text(when {
+                    mode==2 -> phrase("فحص دون تغييرات","Scan without changes")
+                    running -> phrase("جارٍ إعداد الراوتر أو إصلاحه…","Setting up or repairing…")
+                    else -> setupLabel
+                })
             }
         }
 

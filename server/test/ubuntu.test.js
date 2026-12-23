@@ -1,3 +1,5 @@
+import {createVpnAccess} from '../src/vpn.js';
+import {listRouters} from '../src/slots.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {openDb} from '../src/db.js';
@@ -83,4 +85,80 @@ test('authenticated owner manages both roles; authorization and isolation surviv
  assert.equal((await server.vpnAccess.register({id:1},key(2))).status,403);
  assert.equal((await server.vpnAccess.register({id:1},key(6))).status,200);
  assert.ok(live.some(r=>r.pub===key(6)));
+});
+
+test('future licences, activation and hub recovery use the same eligibility snapshot',async t=>{
+ const {cfg,db}=fixture();
+ t.after(()=>db.close());
+ let live=[];
+ const adapter=new UbuntuAdapter(cfg,db,async rows=>{live=rows;});
+ const access=createVpnAccess(db,cfg,adapter);
+ db.exec("UPDATE licences SET starts_at='2098-01-01' WHERE account_id=1");
+ assert.equal(access.entitled(1),false);
+ assert.equal(access.entitled(2),true);
+ await adapter.sync();
+ assert.deepEqual(live.map(p=>p.owner),[2,2]);
+ db.exec("UPDATE licences SET starts_at='2020-01-01' WHERE account_id=1");
+ assert.equal(access.entitled(1),true);
+ await adapter.sync();
+ assert.equal(live.length,4);
+ const expected=live;
+ live=[];
+ const restarted=new UbuntuAdapter(cfg,db,async rows=>{live=rows;});
+ await restarted.sync();
+ assert.deepEqual(live,expected);
+});
+
+test('slow Ubuntu refresh does not accumulate periodic calls or lose explicit changes',async t=>{
+ const {cfg,db}=fixture();
+ const calls=[];
+ let release;
+ const blocked=new Promise(resolve=>{release=resolve;});
+ const adapter=new UbuntuAdapter(cfg,db,async rows=>{
+   calls.push(rows.length);
+   if(calls.length===1) await blocked;
+ });
+ let tick;
+ let scheduled=0;
+ t.mock.method(globalThis,'setInterval',fn=>{
+   scheduled++;
+   tick=fn;
+   return {unref(){}};
+ });
+ t.after(()=>{adapter.stop();db.close();});
+ adapter.start();
+ adapter.start();
+ await Promise.resolve();
+ assert.equal(scheduled,1);
+ for(let i=0;i<20;i++) void tick();
+ const removal=adapter.removePeer({publicKey:key(1)});
+ release();
+ await removal;
+ assert.deepEqual(calls,[4,3]);
+ await tick();
+ assert.deepEqual(calls,[4,3,4]);
+});
+
+test('router list uses one statement, returns newest sample and keeps unassigned rows', t=>{
+ const {db}=fixture();
+ t.after(()=>db.close());
+ db.exec(`
+   INSERT INTO metrics(router_id,at,online,cpu,mem_free_kb,mem_total_kb)
+     VALUES(1,'2026',1,1,23,45),(1,'2026',1,7,89,123);
+   INSERT INTO routers(account_id,name,serial,tunnel_index,tunnel_ip,created_at)
+     VALUES(1,'spare','unused',50,'10.99.0.50','2026');
+ `);
+ let statements=0;
+ const count={prepare(sql){ statements++; return db.prepare(sql); }};
+ const [live,spare,...others]=listRouters(count,1);
+ assert.equal(statements,1);
+ assert.equal(others.length,0);
+ assert.deepEqual([live.cpu,live.mem_free_kb,live.mem_total_kb],[7,89,123]);
+ assert.equal(live.licence_state,'active');
+ assert.equal(spare.cpu,null);
+ assert.equal(spare.licence_state,'expired');
+ assert.equal('licence_id' in spare,false);
+ db.exec("UPDATE licences SET status='pending',pending_days=2,expires_at='' WHERE account_id=1");
+ assert.equal(listRouters(db,1)[0].licence_state,'pending');
+ assert.equal(listRouters(db,1)[0].licence_expires_at,null);
 });

@@ -43,18 +43,19 @@ private class Pending(val id: String, val on: Boolean, val title: String, val te
 
 @Composable
 fun AddonsScreen(vm: AppViewModel) {
+    val router by vm.activeId.collectAsStateWithLifecycle()
     val snap by vm.addons.collectAsStateWithLifecycle()
     val ports by vm.ports.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val error by vm.addonError.collectAsStateWithLifecycle()
     val states = remember(snap) { snap?.let { Addons.states(it) } }
-    var pending by remember { mutableStateOf<Pending?>(null) }
-    var confirmRepair by remember { mutableStateOf(false) }
-    var pickPort by remember { mutableStateOf(false) }
-    var pendingPort by remember { mutableStateOf<String?>(null) }
+    var pending by remember(router) { mutableStateOf<Pending?>(null) }
+    var confirmRepair by remember(router) { mutableStateOf(false) }
+    var pickPort by remember(router) { mutableStateOf(false) }
+    var pendingPort by remember(router) { mutableStateOf<String?>(null) }
 
     val route by vm.routeState.collectAsStateWithLifecycle()
-    LaunchedEffect(route) {
+    LaunchedEffect(router,route) {
         if(vm.connectedApi()==null) return@LaunchedEffect
         vm.loadAddons()
         vm.loadPorts()

@@ -69,7 +69,7 @@ internal object RouterLifecycle {
 
     private suspend fun interfaces(api:RouterApi)=api.rows("/interface/wireguard","name,comment,public-key").filter { it.v("name")==wg }
     private suspend fun users(api:RouterApi)=api.rows("/user","name,group,comment")
-    private suspend fun checkTunnel(api:RouterApi) {
+    private suspend fun checkTunnel(api:RouterApi):Boolean {
         val iface=interfaces(api)
         if(iface.any { !owned("/interface/wireguard",it) }) throw SetupFailure("wg-isp: ownership unknown")
         for(path in listOf("/interface/wireguard/peers","/ip/address","/ip/route")) {
@@ -82,6 +82,7 @@ internal object RouterLifecycle {
             if(rows.any { (it.v("interface")==wg || it.v("gateway")==wg) && !it.optBoolean("dynamic") && !owned(path,it) })
                 throw SetupFailure("wg-isp: $path — "+tr("Review manually"))
         }
+        return iface.isNotEmpty()
     }
     suspend fun checkNetwork(api:RouterApi,expectedKey:String,expectedIp:String):Int {
         val tunnels=api.rows("/interface/wireguard","name,listen-port,public-key")
@@ -113,9 +114,23 @@ internal object RouterLifecycle {
         })throw SetupFailure(tr("Port %s is busy. Check www-ssl in IP > Services.",port))
         return port
     }
-    suspend fun prepare(api:RouterApi,session:Session,serial:String,repair:Boolean) {
+    internal enum class SetupMode { Install, Repair, Review }
+
+    // Called only after checking tunnel, user, scheduler and certificate ownership.
+    internal fun setupMode(registered:Boolean, tunnel:Boolean, scheduler:Boolean,
+                           userComment:String?, certificate:Boolean, groupOnly:Boolean,
+                           baseline:Boolean):SetupMode {
+        if (!tunnel && !scheduler && !baseline && userComment?.isBlank()==true)
+            return SetupMode.Review
+        if (groupOnly && !baseline) return SetupMode.Review
+        if (registered || tunnel || scheduler || userComment!=null || certificate || groupOnly)
+            return SetupMode.Repair
+        return SetupMode.Install
+    }
+
+    suspend fun prepare(api:RouterApi,session:Session,serial:String,registered:Boolean,allowRepair:Boolean=true):Boolean {
         if(api.connection().username=="ispapp") throw SetupFailure(tr("Use local admin access"))
-        checkTunnel(api)
+        val tunnel=checkTunnel(api)
         val routes=api.objects(api.call("GET","/ip/route?dst-address=10.99.0.0%2F16&.proplist=dst-address,routing-table,gateway,disabled,comment"))
         for(r in routes) {
             if(r.v("dst-address")==RouterSetup.TUNNEL_NET && r.v("routing-table")=="main" &&
@@ -128,14 +143,18 @@ internal object RouterLifecycle {
         val schedules=api.rows("/system/scheduler","name,on-event,comment")
         val existing=schedules.filter { it.v("name") in jobs || it.v("name")==TempOpen.SWEEP }
         if(existing.any { !owned("/system/scheduler",it) }) throw SetupFailure("Scheduler: "+tr("Review manually"))
-        if(repair && app!=null && app.v("comment").isBlank() && interfaces(api).isEmpty() && existing.isEmpty() && session.baseline(serial)==null)
-            throw SetupFailure("ispapp: "+tr("Review manually"))
         val cert=api.rows("/certificate","name,common-name").firstOrNull { it.v("name")==RouterSetup.CERT }
         if(cert!=null && cert.v("common-name")!="ARAM-TEK router") throw SetupFailure("aramtek-rest: "+tr("Review manually"))
-        if(!repair && (interfaces(api).isNotEmpty() || app!=null || existing.isNotEmpty() || cert!=null ||
-            api.rows("/user/group","name").any { it.v("name")=="isp-app" }))
-            throw SetupFailure(tr("Existing installation found. Choose repair."))
-        if(!repair) {
+        val baseline=session.baseline(serial)!=null
+        val groupOnly=!registered && !tunnel && app==null && existing.isEmpty() && cert==null &&
+            api.rows("/user/group","name").any { it.v("name")=="isp-app" }
+        val repairing=when(setupMode(registered,tunnel,existing.isNotEmpty(),app?.v("comment"),cert!=null,groupOnly,baseline)) {
+            SetupMode.Review -> throw SetupFailure("ispapp / isp-app: "+tr("Review manually"))
+            SetupMode.Repair -> true
+            SetupMode.Install -> false
+        }
+        if(repairing && !allowRepair) throw SetupFailure(tr("Review manually"))
+        if(!repairing) {
             val service=api.rows("/ip/service","name,disabled,port,certificate").first { it.v("name")=="www-ssl" }
             val dns=JSONObject(api.call("GET","/ip/dns"))
             val saved=JSONObject()
@@ -151,6 +170,7 @@ internal object RouterLifecycle {
             }
             session.saveBaseline(serial,originals.toString())
         }
+        return repairing
     }
 
     internal fun sameRegistration(row:JSONObject,serial:String,key:String):Boolean =

@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -48,7 +50,7 @@ fun DishToolsScreen(vm: AppViewModel, onBack: () -> Unit, onOpenSector: (String)
     // The login lives only in memory and is forgotten when this screen closes.
     DisposableEffect(Unit) { onDispose { vm.clearDishSession() } }
 
-    val chosen = subs.filter { it.username in sel }.sortedBy { it.label.lowercase() }
+    val chosen=remember(subs,sel){subs.filter { it.username in sel }.sortedBy { it.label.lowercase() }}
     // Fixed when the user continues, so later results do not make radios disappear from the list.
     var okKeys by remember { mutableStateOf<List<String>>(emptyList()) }
     var apKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -56,10 +58,11 @@ fun DishToolsScreen(vm: AppViewModel, onBack: () -> Unit, onOpenSector: (String)
 
     Column(Modifier.fillMaxSize()) {
         Bar("Receiver tools", onBack = onBack, subtitle = tr("%s receivers", chosen.size))
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        LazyColumn(Modifier.weight(1f),
+            contentPadding=androidx.compose.foundation.layout.PaddingValues(16.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp)){
+          item(key="receiver-step-$step"){
+           Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
             when (step) {
                 0 -> {
                     SectionCard("Radio login") {
@@ -99,10 +102,13 @@ fun DishToolsScreen(vm: AppViewModel, onBack: () -> Unit, onOpenSector: (String)
                         enabled = !busy && ok > 0, modifier = Modifier.fillMaxWidth(),
                         onClick = { vm.inspectDishes(chosen.filter { runs[it.username]?.state == 2 }.map { it.username }.take(3)) }
                     ) { Text("Inspect the configuration (first 3, read only)") }
-                    chosen.forEach { RunRow(it.label, it.info.dishIp, runs[it.username]) }
+                    // Rows below are composed lazily even for very large receiver lists.
                 }
                 else -> SettingsStep(vm, verified, apKeys, sectors, runs, busy, onOpenSector)
             }
+           }
+          }
+          if(step==1)items(chosen,key={"receiver-check-"+it.id}){RunRow(it.label,it.info.dishIp,runs[it.username])}
         }
     }
 }
@@ -142,6 +148,7 @@ private fun SettingsStep(
     onOpenSector: (String) -> Unit
 ) {
     var newPass by remember { mutableStateOf("") }
+    var revealPass by remember { mutableStateOf(false) }
     var pwFirst by remember { mutableStateOf<String?>(null) } // username of the test dish once it succeeded
     val pwValid = DishSsh.cleanValue(newPass, 6, 40)
     val stations = dishes.filter { it.username !in accessPoints }
@@ -152,12 +159,14 @@ private fun SettingsStep(
             color = Ui.Muted, fontSize = 12.sp
         )
         OutlinedTextField(
-            newPass, { newPass = it }, singleLine = true, label = { Text("New password") },
+            newPass, { newPass = it; pwFirst=null }, enabled=!busy, singleLine = true, label = { Text("New password") },
+            visualTransformation=if(revealPass) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon={TextButton(onClick={revealPass=!revealPass}){Text(phrase(if(revealPass)"إخفاء" else "إظهار",if(revealPass)"Hide" else "Show"))}},
             supportingText = { Text("6-40 characters. Not allowed: ' \" \\ | & $ `") },
             isError = newPass.isNotEmpty() && !pwValid, modifier = Modifier.fillMaxWidth()
         )
-        TextButton(onClick = { newPass = DishSsh.generate() }) { Text("Generate a strong password") }
-        if (newPass.isNotEmpty() && pwValid) Text(tr("Write it down: %s", newPass), fontSize = 12.sp, color = Ui.Warn)
+        TextButton(enabled=!busy,onClick = { newPass = DishSsh.generate();pwFirst=null }) { Text("Generate a strong password") }
+        if (newPass.isNotEmpty() && pwValid) Text(phrase("احفظ كلمة المرور الجديدة في مكان آمن قبل التغيير.","Keep the new password somewhere safe before changing it."), fontSize = 12.sp, color = Ui.Warn)
         val first = dishes.firstOrNull()
         if (pwFirst == null) {
             Button(
@@ -165,8 +174,8 @@ private fun SettingsStep(
                 onClick = { first?.let { vm.changeDishPassword(listOf(it.username), newPass); pwFirst = it.username } }
             ) { Text("Change on one radio first") }
         } else {
-            val done = runs[pwFirst!!]?.state == 2
-            val rest = dishes.filter { it.username != pwFirst }
+            val done = vm.passwordVerified(pwFirst!!,newPass)
+            val rest = dishes.filter { !vm.passwordVerified(it.username,newPass) && it.username != pwFirst }
             Button(
                 enabled = pwValid && !busy && done && rest.isNotEmpty(), modifier = Modifier.fillMaxWidth(),
                 onClick = { vm.changeDishPassword(rest.map { it.username }, newPass) }
@@ -204,20 +213,22 @@ private fun WirelessGroup(
     val dishKeys = members.map { it.username }
     val sectorKey = num?.let { "sector:$it" }
     val sectorBrandOk = sector?.brand.equals("ubiquiti", true) && vm.sshCreds(sector?.host.orEmpty()) != null
-    val sectorStaged = sectorKey?.let { runs[it]?.state == 2 } == true
+    val receiversStaged=dishKeys.isNotEmpty() && dishKeys.all{vm.wirelessStaged(it,ssid,key)}
+    val sectorStaged = sectorKey?.let { vm.wirelessStaged(it,ssid,key) } == true
 
     SectionCard(if (num != null) tr("Wireless of sector %s", num) + " · " + tr("%s receivers", members.size) else tr("Wireless of receivers without a sector")) {
         if (current.isNotBlank()) Text(tr("Current name: %s", current), color = Ui.Muted, fontSize = 12.sp)
         OutlinedTextField(
-            ssid, { ssid = it }, singleLine = true, label = { Text("New SSID") },
+            ssid, { ssid = it }, enabled=!busy && !staged, singleLine = true, label = { Text("New SSID") },
             isError = ssid.isNotEmpty() && !DishSsh.cleanValue(ssid, 1, 32), modifier = Modifier.fillMaxWidth()
         )
         OutlinedTextField(
-            key, { key = it }, singleLine = true, label = { Text("New wireless password") },
+            key, { key = it }, enabled=!busy && !staged, singleLine = true, label = { Text("New wireless password") },
+            visualTransformation=PasswordVisualTransformation(),
             supportingText = { Text("8-63 characters. Not allowed: ' \" \\ | & $ `") },
             isError = key.isNotEmpty() && !DishSsh.cleanValue(key, 8, 63), modifier = Modifier.fillMaxWidth()
         )
-        TextButton(onClick = { key = DishSsh.generate(16) }) { Text("Generate a strong password") }
+        TextButton(enabled=!busy && !staged,onClick = { key = DishSsh.generate(16) }) { Text("Generate a strong password") }
 
         Text("Order: 1) Apply on the receivers, 2) change the sector to the same name and key, 3) confirm. Anything not confirmed returns to its old settings by itself after 15 minutes.", color = Ui.Muted, fontSize = 12.sp)
 
@@ -228,16 +239,19 @@ private fun WirelessGroup(
 
         if (sectorKey != null) {
             OutlinedButton(
-                enabled = valid && !busy && staged && sectorBrandOk, modifier = Modifier.fillMaxWidth(),
+                enabled = valid && !busy && receiversStaged && sectorBrandOk && !sectorStaged &&
+                    num!=null && vm.sectorWirelessReady(num,ssid,key), modifier = Modifier.fillMaxWidth(),
                 onClick = { vm.stageDishWireless(listOf(sectorKey), ssid, key) }
             ) { Text("2) Apply on the sector radio") }
+            if(sectorBrandOk && receiversStaged && num!=null && !vm.sectorWirelessReady(num,ssid,key))
+                Text(phrase("لا تغيّر السكتر قبل تجهيز جميع المستقبلات المسجلة عليه.","Stage all registered receivers before changing the sector."),color=Ui.Warn,fontSize=12.sp)
             if (!sectorBrandOk) Text("To change the sector from here, save its SSH login on the sector page (Ubiquiti only). Otherwise change it yourself.", color = Ui.Muted, fontSize = 11.sp)
             TextButton(onClick = { onOpenSector(sector?.id.orEmpty()) }, enabled = sector != null) { Text("Open the sector") }
         }
 
         Button(
-            enabled = valid && !busy && staged, modifier = Modifier.fillMaxWidth(),
-            onClick = { vm.confirmDishWireless(dishKeys + listOfNotNull(sectorKey.takeIf { sectorStaged }), ssid) }
+            enabled = valid && !busy && receiversStaged && (!sectorBrandOk || sectorStaged), modifier = Modifier.fillMaxWidth(),
+            onClick = { vm.confirmDishWireless(dishKeys + listOfNotNull(sectorKey.takeIf { sectorStaged }), ssid,key) }
         ) { Text("3) Confirm and save") }
 
         (listOfNotNull(sectorKey?.let { it to tr("Sector radio") }) + members.map { it.username to it.label }).forEach { (k, title) ->

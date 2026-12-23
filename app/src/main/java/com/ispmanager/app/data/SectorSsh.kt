@@ -15,9 +15,31 @@ import java.io.File
 data class SshCreds(val user: String, val password: String, val port: Int = 22)
 
 /** SSH logins of the sector radios, stored encrypted on the phone only. */
-class SectorSecrets(context: Context) {
+internal fun sectorSuffix(id:String?,legacy:String?):String = when {
+    id.isNullOrBlank() -> "_inactive"
+    id==legacy -> ""
+    else -> "_router_"+java.util.UUID.nameUUIDFromBytes(id.toByteArray())
+}
+
+internal fun legacySectorOwner(id:String?,known:List<String>)=known.singleOrNull()?.takeIf{it==id}.orEmpty()
+
+internal class SectorData(context:Context,id:String?,known:List<String>) {
+    private val suffix=synchronized(SectorData::class.java){
+        val prefs=context.getSharedPreferences(context.accountFile("sector_scope"),0)
+        if(!prefs.contains("legacy")){
+            // Never guess which of several routers owns the old host-only credentials.
+            val owner=legacySectorOwner(id,known)
+            prefs.edit().putString("legacy",owner).apply()
+        }
+        sectorSuffix(id,prefs.getString("legacy",null))
+    }
+    val secrets=SectorSecrets(context,suffix)
+    val reports=SectorReportStore(context,suffix,secrets)
+}
+
+class SectorSecrets internal constructor(context: Context,suffix:String) {
     private val prefs = EncryptedSharedPreferences.create(
-        context, context.accountFile("sector_ssh"),
+        context, context.accountFile("sector_ssh"+suffix),
         MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
         EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
@@ -34,6 +56,11 @@ class SectorSecrets(context: Context) {
 
     fun remove(host: String) {
         prefs.edit().remove("u:$host").remove("p:$host").remove("port:$host").remove("fp:$host").apply()
+    }
+
+    internal fun radioPassword(host:String)=prefs.getString("radio:$host","").orEmpty()
+    internal fun saveRadioPassword(host:String,value:String){
+        prefs.edit().putString("radio:$host",value).apply()
     }
 
     fun fingerprint(host: String): String? = prefs.getString("fp:$host", null)
@@ -70,8 +97,8 @@ data class SectorReport(
     val history: List<Pair<Long, Int>> = emptyList()
 )
 
-class SectorReportStore(context: Context) {
-    private val file = File(context.filesDir, context.accountFile("sector_reports")+".json")
+class SectorReportStore internal constructor(context: Context,suffix:String,private val secrets:SectorSecrets) {
+    private val file = File(context.filesDir, context.accountFile("sector_reports"+suffix)+".json")
 
     @Synchronized
     private fun read(): JSONObject = try {
@@ -79,31 +106,33 @@ class SectorReportStore(context: Context) {
     } catch (e: Exception) { JSONObject() }
 
     @Synchronized
-    fun all(): Map<String, SectorReport> {
+    fun all(): Map<String, SectorReport> = synchronized(SectorReportStore::class.java) {
         val root = read()
         val out = mutableMapOf<String, SectorReport>()
         for (k in root.keys()) {
-            try { out[k] = fromJson(root.getJSONObject(k)) } catch (e: Exception) { /* skip */ }
+            try { val obj=root.getJSONObject(k);out[k] = fromJson(obj).copy(password=if(obj.has("pw"))obj.optString("pw") else secrets.radioPassword(k)) } catch (e: Exception) { /* skip */ }
         }
-        return out
+        out
     }
 
     @Synchronized
-    fun save(host: String, r: SectorReport) {
+    fun save(host: String, r: SectorReport) = synchronized(SectorReportStore::class.java) {
         val root = read()
         val prev = root.optJSONObject(host)?.let { try { fromJson(it).history } catch (e: Exception) { emptyList() } } ?: emptyList()
         val merged = r.copy(history = (prev + (r.time to r.stations.size)).takeLast(200))
+        secrets.saveRadioPassword(host,r.password)
         root.put(host, toJson(merged))
         file.writeText(root.toString())
     }
 
     @Synchronized
-    fun remove(host: String) {
+    fun remove(host: String) = synchronized(SectorReportStore::class.java) {
+        secrets.saveRadioPassword(host,"")
         val root = read(); root.remove(host); file.writeText(root.toString())
     }
 
     private fun toJson(r: SectorReport) = JSONObject()
-        .put("t", r.time).put("v", r.vendor).put("dn", r.deviceName).put("ssid", r.ssid).put("pw", r.password)
+        .put("t", r.time).put("v", r.vendor).put("dn", r.deviceName).put("ssid", r.ssid)
         .put("f", r.frequency).put("w", r.channelWidth).put("m", r.mode)
         .put("cpu", r.cpu ?: JSONObject.NULL).put("ut", r.uptimeSec)
         .put("h", JSONArray().also { a -> r.history.forEach { a.put(JSONArray().put(it.first).put(it.second)) } })

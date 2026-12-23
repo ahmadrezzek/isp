@@ -90,6 +90,7 @@ before(async () => {
   apkDir = mkdtempSync(join(tmpdir(), 'isp-apk-test-'));
   cfg = loadConfig({}, {
     masterKey: 'd'.repeat(64), dbPath: ':memory:', licenceKeyPath: ':memory:', loginPerMinute: 1000,
+    verifyApkIdentity: async () => {}, // synthetic ZIP fixtures only
     apkDir, apkMaxBytes: 5 * 1024 * 1024, publicUrl: 'https://example.test', ownerWhatsapp: '963933111222',
   });
   db = openDb(':memory:');
@@ -226,8 +227,10 @@ describe('publishing and downloading', () => {
   const apk1 = makeApk('one', { sign: 'v1' });
   let rel1;
 
-  test('a good APK is published and becomes the live release', async () => {
-    const r = await upload(apk1, { version_name: '1.0.0', version_code: 10, notes: 'First release' });
+  test('concurrent duplicate uploads publish exactly one intact release', async () => {
+    const publish = () => upload(apk1, { version_name: '1.0.0', version_code: 10, notes: 'First release' });
+    const [r,duplicate] = (await Promise.all([publish(),publish()])).sort((a,b)=>a.status-b.status);
+    assert.equal(duplicate.status,409);
     assert.equal(r.status, 201, r.text);
     rel1 = r.body;
     assert.equal(rel1.version_name, '1.0.0');
@@ -325,6 +328,17 @@ describe('publishing and downloading', () => {
     const r = await upload(apk1, { version_name: '1.0.1', version_code: 11 });
     assert.equal(r.status, 409);
     assert.match(r.body.error, /already uploaded/);
+  });
+
+  test('missing verification config preserves the existing download and cleans staging', async () => {
+    const stub=cfg.verifyApkIdentity;
+    try {
+      delete cfg.verifyApkIdentity;
+      const r=await upload(makeApk('unverified'),{version_name:'1.0.1',version_code:11});
+      assert.equal(r.status,503);
+      assert.deepEqual(filesOnDisk(),[sha(apk1)+'.apk']);
+      assert.equal((await api('GET','/download/latest.json',{auth:false})).body.sha256,sha(apk1));
+    } finally { cfg.verifyApkIdentity=stub; }
   });
 
   test('a version code that is not newer is refused', async () => {

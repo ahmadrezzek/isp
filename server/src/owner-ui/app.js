@@ -515,7 +515,7 @@
       act.addEventListener('click', async () => {
         try {
           await api('POST', `/accounts/${a.id}/activate`);
-          say('تم تفعيل الحساب');
+          say(a.licences.length ? 'تم تفعيل الحساب' : 'تم تفعيل الحساب. أضف ترخيصاً للسماح بإعداد الراوتر.');
           loadAccounts();
         } catch (err) { say(err.message, true); }
       });
@@ -525,7 +525,7 @@
     const actions=el('details',{},el('summary',{text:'التراخيص ('+a.licences.length+') وإدارة الحساب'}));
     card.append(actions);
     if (!a.licences.length) {
-      card.append(el('p', { class: 'muted', text: 'لا توجد تراخيص بعد.' }));
+      card.append(el('p', { class: 'muted', text: a.activated_at ? 'الحساب مفعّل وينتظر إضافة ترخيص لإعداد الراوتر.' : 'لا توجد تراخيص بعد.' }));
     }
     for (const l of a.licences) actions.append(licenceRow(l));
 

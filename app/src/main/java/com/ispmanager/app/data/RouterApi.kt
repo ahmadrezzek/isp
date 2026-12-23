@@ -22,7 +22,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
-open class RouterException(message: String, val code: Int = 0) : Exception(message)
+open class RouterException(message: String, val code: Int = 0, val endpoint:String="") : Exception(message)
 
 /** The router did not answer at all (no connection, timeout, TLS failure), as opposed to answering with an error. */
 class RouterUnreachable(message: String) : RouterException(message)
@@ -88,6 +88,9 @@ class RouterApi(
         }
     }.build()
 
+    // Avoid replaying router commands after an ambiguous connection failure.
+    private val commands = client.newBuilder().retryOnConnectionFailure(false).build()
+
     private val json = "application/json".toMediaType()
 
     internal suspend fun call(method: String, path: String, body: JSONObject? = null): String =
@@ -97,15 +100,24 @@ class RouterApi(
                 method == "GET" || method == "DELETE" -> null
                 else -> "{}".toRequestBody(json)
             }
+            val outbound = requestBody?.let { original ->
+                object : okhttp3.RequestBody() {
+                    override fun contentType() = original.contentType()
+                    override fun contentLength() = original.contentLength()
+                    override fun writeTo(sink:okio.BufferedSink) = original.writeTo(sink)
+                    override fun isOneShot() = true
+                }
+            }
             val request = Request.Builder()
                 .url(base + path)
                 .header("Authorization", Credentials.basic(conn.username, conn.password))
-                .method(method, requestBody)
+                .method(method, outbound)
                 .build()
             try {
-                client.newCall(request).execute().use { response ->
+                val transport = if(method=="GET") client else commands
+                transport.newCall(request).execute().use { response ->
                     val text = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) throw RouterException(errorText(response.code, text), response.code)
+                    if (!response.isSuccessful) throw RouterException(errorText(response.code, text), response.code,setupEndpoint(path))
                     text
                 }
             } catch (e: RouterException) {
@@ -137,7 +149,7 @@ class RouterApi(
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     suspend fun systemSummary(): String {
-        val o = JSONObject(call("GET", "/system/resource"))
+        val o = readResource()
         val board = o.optString("board-name", "RouterOS")
         val version = o.optString("version")
         val cpu = o.optString("cpu-load")
@@ -146,12 +158,17 @@ class RouterApi(
 
     // ---- PPP secrets -------------------------------------------------------
 
+    internal suspend fun paymentRows(): Map<String,PaymentRow> =
+        objects(call("GET", "/ppp/secret?.proplist=.id,name,profile,comment")).associate {
+            it.getString(".id") to PaymentRow(it.getString("name"),it.optString("profile"),it.optString("comment"))
+        }
+
     suspend fun listSecrets(): List<JSONObject> = objects(call("GET", "/ppp/secret"))
 
-    /** Light version of the secret list for the background monitor (name + comment only). */
-    suspend fun secretComments(): List<Pair<String, String>> =
-        objects(call("GET", "/ppp/secret?.proplist=name,comment"))
-            .map { it.optString("name") to it.optString("comment") }
+    /** Light version of the secret list for the background monitor (name, comment and disabled flag). */
+    suspend fun secretComments(): List<Triple<String, String, Boolean>> =
+        objects(call("GET", "/ppp/secret?.proplist=name,comment,disabled"))
+            .map { Triple(it.optString("name"),it.optString("comment"),it.optBoolean("disabled")) }
 
     suspend fun listActive(): List<JSONObject> = objects(call("GET", "/ppp/active"))
 
@@ -257,17 +274,18 @@ class RouterApi(
         val dishes = mutableListOf<DishWatch>()
         for (o in objects(call("GET", "/tool/netwatch"))) {
             val comment = o.optString("comment")
+            val status=if(o.optString("disabled") in setOf("true","yes"))"disabled" else o.optString("status")
             if (SectorCodec.isSector(comment)) {
                 SectorCodec.parse(
                     o.optString(".id"), o.optString("host"), comment,
-                    o.optString("interval"), o.optString("status"), o.optString("since")
+                    o.optString("interval"), status, o.optString("since")
                 )?.let { sectors += it }
             } else if (comment.startsWith("Dish |")) {
                 dishes += DishWatch(
                     id = o.optString(".id"),
                     host = o.optString("host"),
                     user = comment.substringAfter("|").trim(),
-                    status = o.optString("status"),
+                    status = status,
                     since = o.optString("since")
                 )
             }
@@ -328,8 +346,10 @@ class RouterApi(
         val body = JSONObject().put("interface", names.joinToString(",")).put("once", "")
         val out = mutableMapOf<String, Pair<Long, Long>>()
         for (o in objects(call("POST", "/interface/monitor-traffic", body))) {
-            out[o.optString("name")] = (o.optString("rx-bits-per-second").toLongOrNull() ?: 0L) to
-                (o.optString("tx-bits-per-second").toLongOrNull() ?: 0L)
+            val name=o.optString("name")
+            val rx=o.optString("rx-bits-per-second").toLongOrNull()?.takeIf{it>=0} ?: continue
+            val tx=o.optString("tx-bits-per-second").toLongOrNull()?.takeIf{it>=0} ?: continue
+            if(name in names)out[name]=rx to tx
         }
         return out
     }
@@ -399,7 +419,7 @@ class RouterApi(
     // ---- System --------------------------------------------------------------
 
     suspend fun resources(): ResourceInfo {
-        val o = JSONObject(call("GET", "/system/resource"))
+        val o = readResource()
         val total = o.optString("total-memory").toLongOrNull() ?: 0L
         val free = o.optString("free-memory").toLongOrNull() ?: 0L
         val memPct = if (total > 0) (100 - free * 100 / total).toInt() else 0
@@ -714,9 +734,20 @@ class RouterApi(
     // Used only by the setup wizard, with the router's admin login typed in by the person. Nothing here is saved.
     // Every call can be repeated safely: it finds what is already there and updates it.
 
+    private var setupResource:JSONObject?=null
+    internal suspend fun verifySetupResource() {
+        val resource=setupRead("/system/resource")
+        resource.getString("version")
+        setupResource=resource
+    }
+
     suspend fun identity(): RouterIdentity {
-        val res = JSONObject(call("GET", "/system/resource"))
-        val board = try { JSONObject(call("GET", "/system/routerboard")) } catch (e: RouterException) { null }
+        val res = setupResource ?: readResource()
+        setupResource=null
+        val board = try { setupRead("/system/routerboard") }
+            catch (e: SetupFailure) { throw RouterException(tr("Request failed"),endpoint="REST /system/routerboard") }
+            catch (e: RouterUnreachable) { throw e }
+            catch (e: RouterException) { if(e.code==401) throw e else null }
         val serial = board?.optString("serial-number")?.trim()?.takeIf { it.isNotBlank() }
         return RouterIdentity(serial, res.optString("board-name", "RouterOS"), res.optString("version"))
     }
@@ -857,13 +888,15 @@ class RouterApi(
     /** A time about a minute from now on the router's clock, so a corrected scheduler runs soon, not after a full interval. */
     private suspend fun soonOnRouterClock(): String? =
         try {
-            val parts = JSONObject(call("GET", "/system/clock")).optString("time").split(':').map { it.trim().toInt() }
+            val parts = setupRead("/system/clock").optString("time").split(':').map { it.trim().toInt() }
             if (parts.size != 3) null
             else {
                 val s = (parts[0] * 3600 + parts[1] * 60 + parts[2] + 60) % 86400
                 String.format(java.util.Locale.US, "%02d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60)
             }
         } catch (e: RouterUnreachable) {
+            throw e
+        } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             null
@@ -976,17 +1009,33 @@ class RouterApi(
      */
     suspend fun runTemporaryScript(
         name: String, source: String,
-        policy: String = "ftp,reboot,read,write,policy,test,password,sniff,sensitive,romon"
+        policy: String = "ftp,reboot,read,write,policy,test,password,sniff,sensitive,romon",
+        enrollment:Boolean=false
     ) {
-        findId("/system/script", name)?.let { call("DELETE", "/system/script/$it") }
-        val created = JSONObject(
-            call("PUT", "/system/script", JSONObject().put("name", name).put("comment",RouterTags.scheduler(name)).put("source", source).put("policy", policy))
-        )
-        val id = created.optString(".id")
+        if(!enrollment)findId("/system/script", name)?.let { call("DELETE", "/system/script/$it") }
+        suspend fun <T> stage(label:String,action:suspend ()->T):T = try { action() }
+        catch(e:RouterException){
+            if(!enrollment)throw e
+            throw SetupFailure(enrollmentFailure(label,e,I18n.current==Lang.AR))
+        }
+        val id=stage("create"){
+            val created=JSONObject(call("PUT","/system/script",JSONObject().put("name",name)
+                .put("comment",RouterTags.scheduler(name)).put("source",source).put("policy",policy)))
+            created.optString(".id")
+        }
+        var ran=false
         try {
-            call("POST", "/system/script/run", JSONObject().put("number", id.ifBlank { name }))
+            stage("run"){call("POST","/system/script/run",JSONObject().put("number",id.ifBlank{name}))}
+            ran=true
         } finally {
-            try { call("DELETE", "/system/script/${id.ifBlank { findId("/system/script", name).orEmpty() }}") } catch (e: Exception) { /* leave it */ }
+            try {
+                withContext(kotlinx.coroutines.NonCancellable){
+                    stage("cleanup"){
+                        val target=id.ifBlank{findId("/system/script",name).orEmpty()}
+                        if(target.isNotBlank())call("DELETE","/system/script/$target")
+                    }
+                }
+            } catch(e:Exception){if(enrollment && ran)throw e}
         }
     }
 
@@ -1400,7 +1449,8 @@ class RouterApi(
 
     // ---- cards ---------------------------------------------------------------------------
 
-    suspend fun manageHs(row:HsEntry,session:Boolean,action:String,value:String):HotspotCard? {
+    suspend fun manageHs(row:HsEntry,session:Boolean,action:String,value:String,
+        beforeMutation:(HotspotCard)->Unit = {}):HotspotCard? {
         require(row.id.matches(Regex("[*][a-fA-F0-9]+")))
         val users="/ip/hotspot/user"
         val active="/ip/hotspot/active"
@@ -1427,10 +1477,10 @@ class RouterApi(
         suspend fun reset(){call("POST","$users/reset-counters",JSONObject().put("numbers",id))}
         when(action){
             "Share / print" -> {
-                require(CardCodec.isCard(email) && o.has("password") && card.password!="*****")
+                require(CardCodec.isCard(email) && card.credentialsKnown) { tr("Request failed") }
                 return card
             }
-            "Delete" -> { kick();call("DELETE",path);return null }
+            "Delete" -> { if(CardCodec.isCard(email)) beforeMutation(card); kick();call("DELETE",path);return null }
             "Reset usage" -> { reset();return null }
             "Enable" -> { require(!card.expired){tr("Extend or renew the expired card")}; changes.put("disabled","no") }
             "Disable" -> changes.put("disabled","yes")
@@ -1447,11 +1497,13 @@ class RouterApi(
                 require(CardCodec.isCard(email)){tr("Not a managed card")}
                 val renew=action=="Renew as new"
                 val validity=if(renew) card.validity else CardCodec.changePeriod(card.validity,value,action=="Extend validity")
+                require(CardCodec.validitySeconds(validity)!=null) { "Invalid card validity" }
                 val meta=if(email.endsWith(CardCodec.SUFFIX)) CardCodec.metadata(card.batch,card.price)
                     else Regex("<aram=[^>]*>").find(card.comment)?.value.orEmpty()
                 changes.put("email",CardCodec.encode(validity))
                 if(renew) {
                     require(card.comment.isBlank() || card.comment.startsWith("<aram=") || "first" in CardCodec.tokens(card.comment)) { "Review existing comment first" }
+                    beforeMutation(card)
                     kick()
                     reset()
                     changes.put("comment",meta).put("disabled","no")
@@ -1460,8 +1512,10 @@ class RouterApi(
                     val saved=if(email.endsWith(CardCodec.SUFFIX)) (meta+" "+comment).trim() else comment
                     if(saved!=card.comment) changes.put("comment",saved)
                     if(card.expired) {
-                        val end=card.firstTime?.plusSeconds(rosSeconds(validity))
-                        require(end!=null && end.isAfter(java.time.LocalDateTime.now())) {tr("Extension must cover the elapsed period")}
+                        val end=card.firstTime?.plusSeconds(requireNotNull(CardCodec.validitySeconds(validity)))
+                        val clock=setupRead("/system/clock")
+                        val now=parseRosDateTime(clock.optString("date")+" "+clock.optString("time"))
+                        require(end!=null && now!=null && end.isAfter(now)) {tr("Extension must cover the elapsed period")}
                         changes.put("disabled","no")
                     }
                 }
@@ -1485,7 +1539,7 @@ class RouterApi(
             .associate {
                 val t = CardCodec.tokens(it.optString("comment"))
                 it.optString("name") to (it.optString("profile") to when {
-                    "expired" in t -> CardState.EXPIRED
+                    t["expired"]=="1" -> CardState.EXPIRED
                     "first" in t || "at" in t -> CardState.USED
                     else -> CardState.NEW
                 })
@@ -1499,7 +1553,8 @@ class RouterApi(
             id = o.optString(".id"), name = o.optString("name"), password = o.optString("password"),
             profile = o.optString("profile"), disabled = o.optString("disabled") == "true", comment = comment,
             validity = d.first, batch = d.second, price = d.third, firstAt = t["at"].orEmpty(),
-            expired = "expired" in t, uptime = o.optString("uptime")
+            expired = t["expired"]=="1", uptime = o.optString("uptime"),
+            credentialsKnown = o.has("password") && !o.isNull("password") && o.optString("password")!="*****"
         )
     }
 
@@ -1515,8 +1570,15 @@ class RouterApi(
     suspend fun hotspotUserNames(): Set<String> =
         objects(call("GET", "/ip/hotspot/user?.proplist=name")).map { it.optString("name") }.toSet()
 
-    suspend fun deleteHotspotUser(id: String) {
-        call("DELETE", "/ip/hotspot/user/$id")
+    suspend fun deleteExpiredCard(expected:HotspotCard,beforeDelete:(HotspotCard)->Unit) {
+        require(expected.id.matches(Regex("[*][a-fA-F0-9]+")))
+        val path="/ip/hotspot/user/"+expected.id
+        val row=JSONObject(call("GET",path))
+        require(CardCodec.isCard(row.optString("email")) && !row.optBoolean("default"))
+        val live=toCard(row)
+        check(expiredCardMatches(expected,live)) { "Card changed. Refresh and review before deleting." }
+        beforeDelete(live)
+        call("DELETE",path)
     }
 
     suspend fun listBindings(): List<Binding> = objects(call("GET", "/ip/hotspot/ip-binding")).map {
@@ -1580,8 +1642,8 @@ class RouterApi(
     }
 
     /** Unknown DHCP servers reported by the alerts that are on right now, with their ports. */
-    suspend fun rogueDhcp(): List<RogueDhcp> {
-        val guards = try { listDhcpGuards() } catch (e: RouterException) { return emptyList() }
+    suspend fun rogueDhcp(strict:Boolean=false): List<RogueDhcp> {
+        val guards = try { listDhcpGuards() } catch (e: RouterException) { if(strict)throw e;return emptyList() }
         val found = guards.filter { !it.disabled }.flatMap { g -> g.unknown.map { g.iface to it } }
         if (found.isEmpty()) return emptyList()
         val ports = bridgePorts()
@@ -1603,7 +1665,7 @@ class RouterApi(
 
     private fun priceOf(comment: String): Double? =
         comment.split("|").map { it.trim() }.firstOrNull { it.lowercase().startsWith("price:") }
-            ?.substringAfter(":")?.trim()?.toDoubleOrNull()
+            ?.substringAfter(":")?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
 
     private fun profileBody(p: Profile): JSONObject {
         val b = JSONObject().put("name", p.name).put("rate-limit", p.rateLimit)

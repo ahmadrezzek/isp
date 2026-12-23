@@ -109,12 +109,13 @@ object RouterSetup {
             val api=RouterApi(conn,readSeconds=120,connectSeconds=input.policy.timeout.toLong())
             attempts.add((if(https)"HTTPS" else "HTTP")+":$port")
             try {
-                api.systemSummary()
+                api.verifySetupResource()
                 return api
             } catch(e:RouterException) {
                 if(known!=null && api.seenFingerprint?.equals(known,ignoreCase=true)==false)
                     throw SetupFailure(tr("Router certificate mismatch."))
                 when(e.code) {
+                    500 -> throw SetupFailure(if(e is ReadFallbackFailure) e.message.orEmpty() else "REST /system/resource [500] · "+tr("Request failed"))
                     401 -> throw SetupFailure(tr("Wrong username or password (401)."))
                     403 -> if(https && input.method==SetupMethod.Auto && register!=null && input.allowPlainHttp) return null else throw SetupFailure(tr("This login has no permission for the setup. Use the admin login of the router."))
                 }
@@ -167,7 +168,7 @@ object RouterSetup {
      * Runs the whole setup. [report] is told about each step as it starts and ends.
      * Returns the connection to save: the limited user, the secure port, the pinned certificate and the tunnel address.
      */
-    suspend fun run(input: SetupInput, session: Session, repair:Boolean=true, approveRest:suspend ()->Boolean={false}, approveRoot:suspend ()->Boolean={false}, report: (SetupStep, StepState, String) -> Unit): RouterConn {
+    suspend fun run(input: SetupInput, session: Session, repair:Boolean=true, approveRest:suspend ()->Boolean={false}, approveRoot:suspend ()->Boolean={false}, retryTrust:suspend ()->Boolean={false}, report: (SetupStep, StepState, String) -> Unit): RouterConn {
         val token = session.token ?: throw SetupFailure(tr("Sign in again"))
         var step = SetupStep.Connect
         var temporary:SetupBridge?=null
@@ -178,12 +179,11 @@ object RouterSetup {
             val ident = adminApi.identity()
             if (!versionAtLeast(ident.version,7,13))
                 throw SetupFailure(tr("Linking needs RouterOS 7.13 or newer. This router has %s. Update it first.",ident.version))
+            adminApi.checkSetupAccount(I18n.current==Lang.AR)
             if(!adminApi.connection().useHttps){
                 val path="/ip/service/webserver"
                 suspend fun secure():String {
-                    val raw=adminApi.call("GET",path).trim()
-                    val obj=if(raw.startsWith("[")) org.json.JSONArray(raw).optJSONObject(0) else JSONObject(raw)
-                    return obj?.optString("rest-secure").orEmpty()
+                    return adminApi.setupRead(path).optString("rest-secure")
                 }
                 val value=try { secure() } catch(e:RouterException){
                     if(e.code==404 || (e.code==400 && e.message.orEmpty().contains("no such command",true))) "" else throw e
@@ -197,14 +197,17 @@ object RouterSetup {
                 }
             }
             try {
-                RootTrust.check(adminApi,approveRoot)
+                RootTrust.check(adminApi,ident.version,retryTrust,approveRoot)
             } catch(e:RouterException) {
-                throw SetupFailure(when {
-                    e.code==401 || e.code==403 -> tr("Check fetch permissions in WinBox (403).")
-                    setupReason(e.message.orEmpty())=="dns" -> tr("DNS failed. Check IP > DNS and resolve aramtek.tech from the router, then retry.")
-                    setupReason(e.message.orEmpty())=="certificate" -> tr("Check the router clock and trusted certificates.")
-                    else -> tr("Cannot reach the health endpoint from the router. Check HTTPS, routing and fetch permissions.")
-                })
+                val ar=I18n.current==Lang.AR
+                if(e is RouterUnreachable)throw SetupFailure(fetchMessage(FetchIssue.LINK,0,ar))
+                val reason=when {
+                    e.code==401 -> tr("Wrong username or password (401).")
+                    e.code==403 -> if(ar)"لا يملك حساب الإعداد صلاحية فحص الساعة أو الشهادات." else "Setup account denied access to clock or certificate operations."
+                    RootTrust.missing(e.message.orEmpty()) -> fetchMessage(FetchIssue.TLS,e.code,ar)
+                    else -> if(ar)"تعذّر إكمال فحص الساعة والشهادات." else "Clock and certificate checks could not complete."
+                }
+                throw SetupFailure(e.endpoint+" ["+e.code+"] · "+reason)
             }
             report(step, StepState.Done, "${ident.model} · v${ident.version} · REST ${adminApi.connection().port}")
 
@@ -218,12 +221,10 @@ object RouterSetup {
                 .singleOrNull { text(it,"serial").equals(serial,true) }
             if(row?.optString("licence_state") in listOf("expired","disabled"))
                 throw SetupFailure(tr("Renew the licence for this router"))
-            if (!repair && row!=null) throw SetupFailure(tr("Existing installation found. Choose repair."))
             io { ServerApi.requireSignedEnrollment(token,session.publicKeyPem) }
             val restPort=RouterLifecycle.checkNetwork(adminApi,row?.let { text(it,"public_key") }.orEmpty(),
                 row?.let { text(it,"tunnel_ip") }.orEmpty())
-            val repairing=repair && row!=null
-            RouterLifecycle.prepare(adminApi,session,serial,repairing)
+            val repairing=RouterLifecycle.prepare(adminApi,session,serial,registered=row!=null,allowRepair=repair)
             val routerId = row?.optInt("id") ?: io { ServerApi.addRouter(token, serial, name) }
             val routerFingerprint = within(tr("Could not make the router's certificate")) { adminApi.ensureCertificate(CERT) }
             val pin=routerFingerprint?.takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
@@ -288,11 +289,7 @@ object RouterSetup {
                     throw SetupFailure(tr("Linking needs RouterOS 7.13 or newer. This router has %s. Update it first.", ident.version))
                 }
                 val script = io { ServerApi.routerScript(token, routerId, session.publicKeyPem) }
-                try {
-                    adminApi.runTemporaryScript("aramtek-enroll", script)
-                } catch (e: RouterException) {
-                    throw SetupFailure(tr("The linking script failed on the router: %s", e.message ?: ""))
-                }
+                adminApi.runTemporaryScript("aramtek-enroll-"+UUID.randomUUID().toString().take(12),script,enrollment=true)
                 var linked = false
                 var round = 0
                 while (!linked && round < 30) {
@@ -363,7 +360,8 @@ object RouterSetup {
                     seen = api.seenFingerprint
                 } catch (e: RouterException) {
                     lastError = e.message.orEmpty()
-                    delay(1500)
+                    if(e.code in listOf(401,403) || e is ReadFallbackFailure) break
+                    if(tries<input.policy.retries) delay(1500)
                 }
             }
             if (seen == null) throw SetupFailure(tr("The app's user could not connect on port %s: %s", restPort, lastError))
@@ -387,7 +385,7 @@ object RouterSetup {
             report(step, StepState.Failed, msg)
             throw SetupFailure(msg)
         } catch (e: RouterException) {
-            val msg = e.message ?: tr("Request failed")
+            val msg = if(step==SetupStep.Connect && e.code>0) e.endpoint+" ["+e.code+"] · "+tr("Request failed") else e.message ?: tr("Request failed")
             report(step, StepState.Failed, msg)
             throw SetupFailure(msg)
         } finally {

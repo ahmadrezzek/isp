@@ -1,5 +1,9 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.netTotal
+import com.ispmanager.app.data.paymentTotal
+import com.ispmanager.app.data.billingMoney
+import com.ispmanager.app.data.hotspotTotals
 import com.ispmanager.app.data.TrafficText
 
 import androidx.compose.foundation.BorderStroke
@@ -56,11 +60,13 @@ import com.ispmanager.app.data.PayKind
 import com.ispmanager.app.data.payStatus
 import com.ispmanager.app.data.tr
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     vm: AppViewModel,
@@ -79,6 +85,7 @@ fun DashboardScreen(
     val res by vm.resource.collectAsStateWithLifecycle()
     val wan by vm.wanName.collectAsStateWithLifecycle()
     val wanHistory by vm.wanHistory.collectAsStateWithLifecycle()
+    val wanLive by vm.wanLive.collectAsStateWithLifecycle()
     val top by vm.topUsers.collectAsStateWithLifecycle()
     val error by vm.dashError.collectAsStateWithLifecycle()
     val language by vm.language.collectAsStateWithLifecycle()
@@ -89,7 +96,8 @@ fun DashboardScreen(
     val connected = route=="Local network" || route=="Connected via VPN"
 
     val routerKey by vm.activeId.collectAsStateWithLifecycle()
-    val counts by androidx.compose.runtime.produceState<Pair<Int,Int>?>(null, routerKey, connected, owner) {
+    val manual=remember(routerKey){androidx.compose.runtime.mutableIntStateOf(0)}
+    val counts by androidx.compose.runtime.produceState<Pair<Int,Int>?>(null, routerKey, route, owner,manual.intValue) {
         value = null
         if (connected) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
@@ -100,7 +108,7 @@ fun DashboardScreen(
     }
 
     // Live data: a sample every 2 seconds, the client list again every 30 seconds, only while visible.
-    LaunchedEffect(connected,routerKey) {
+    LaunchedEffect(route,routerKey,owner) {
         if (!connected) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             vm.loadDashboard()
@@ -108,7 +116,7 @@ fun DashboardScreen(
             while (true) {
                 delay(2000)
                 vm.tickDashboard()
-                if (++n % 15 == 0) vm.refreshQuiet()
+                if (++n % 15 == 0) launch { vm.refreshQuiet() }
             }
         }
     }
@@ -119,10 +127,10 @@ fun DashboardScreen(
     val offline = subs.count { !it.online && !it.disabled }
     val active = subs.filter { !it.disabled }
     val today = LocalDate.now()
-    val unpaid = active.filter { payStatus(it.info).kind == PayKind.UNPAID }
-    val dueSoon = active.count { payStatus(it.info).kind == PayKind.SOON }
-    val expected = active.sumOf { it.info.net ?: 0.0 }
-    val collected = active.filter { it.info.isPaid(today.year, today.monthValue) == true }.sumOf { it.info.net ?: 0.0 }
+    val unpaid = active.filter { payStatus(it.info,today).kind == PayKind.UNPAID }
+    val dueSoon = active.count { payStatus(it.info,today).kind == PayKind.SOON }
+    val expected = active.netTotal()
+    val collected = active.filter { it.info.isPaid(today.year, today.monthValue) == true }.netTotal()
 
     val downSectors = sectors.filter { it.isDown }
     val downNums = downSectors.map { it.num }.toSet()
@@ -132,7 +140,12 @@ fun DashboardScreen(
 
     val dateText = today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale(language.code)))
 
-    Column(Modifier.fillMaxSize()) {
+    val updated by vm.lastRefresh.collectAsStateWithLifecycle()
+    androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+        isRefreshing=loading,
+        onRefresh={ if(connected){ if(!loading){ manual.intValue++;vm.refresh() } } else vm.retryRoute.value++ },
+        modifier=Modifier.fillMaxSize()
+    ) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(0.dp)
@@ -148,11 +161,13 @@ fun DashboardScreen(
                             )
                         )
                     )
-                    .padding(horizontal = 20.dp, vertical = 20.dp)
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    InlineSupport()
-                    RouterSelector(vm)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)){RouterSelector(vm)}
+                        InlineSupport()
+                    }
                     // Top row: lang + settings
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -174,9 +189,17 @@ fun DashboardScreen(
                     // Title + router status
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.weight(1f)) {
-                            Text("Overview", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = Ui.Text)
+                            Text("Overview", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Ui.Text)
                         }
                         ConnectionBadge(vm)
+                    }
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Box(Modifier.weight(1f)){
+                            Text(phrase("آخر تحديث ","Updated ")+(updated?.let {
+                                java.text.SimpleDateFormat("HH:mm:ss",Locale.getDefault()).format(java.util.Date(it))
+                            } ?: "—"),fontSize=12.sp,color=Ui.Muted)
+                        }
+                        Diagnostics(vm)
                     }
                 }
             }
@@ -206,13 +229,11 @@ fun DashboardScreen(
             run {
                 val todays = salesList.filter { it.date == today.toString() }
                 val (hs, bb) = todays.partition { it.kind == com.ispmanager.app.data.SaleEntry.HOTSPOT }
-                val unit = remember(routerKey) { vm.hotspotUnit() }
-                fun f(d: Double) = com.ispmanager.app.data.CommentCodec.fmtFee(d)
                 @Composable fun line(label:String, value:String, tint:Color, open:()->Unit) {
                     Row(Modifier.fillMaxWidth().clickable(onClick=open).padding(vertical=3.dp),
                         verticalAlignment=Alignment.CenterVertically) {
                         Text(label, modifier=Modifier.weight(1f), fontSize=14.sp)
-                        Text(value, color=tint, fontWeight=FontWeight.Bold, fontSize=15.sp)
+                        Text(value, modifier=Modifier.weight(1.4f), textAlign=androidx.compose.ui.text.style.TextAlign.End, color=tint, fontWeight=FontWeight.Bold, fontSize=15.sp)
                     }
                 }
                 SectionCard {
@@ -220,14 +241,13 @@ fun DashboardScreen(
                     line("Online now", online.toString(), Ui.Good, onOpenClients)
                     line("Offline", offline.toString() + " · " + tr("%s disabled", disabled), Ui.Bad, onOpenClients)
                     line("Unpaid", unpaid.size.toString() + " · " + tr("%s due soon", dueSoon), Ui.Warn, onOpenClients)
-                    line("Collected", "$" + f(collected) + " / $" + f(expected), Ui.Primary, onOpenSales)
-                    line("Today's sales", tr("%s payments", bb.size) + " · $" + f(bb.sumOf { it.amount }), Ui.Primary, onOpenSales)
+                    line("Collected", billingMoney(collected) + " / " + billingMoney(expected), Ui.Primary, onOpenSales)
+                    line("Today's sales", tr("%s payments", bb.size) + " · " + billingMoney(bb.paymentTotal()), Ui.Primary, onOpenSales)
                 }
                 SectionCard {
                     line("Hotspot", tr("%s cards total", counts?.first?.toString() ?: "—"), Ui.Primary, onOpenHotspot)
                     line("Connected cards", counts?.second?.toString() ?: "—", Ui.Good, onOpenHotspot)
-                    line("Today's sales", tr("%s cards", hs.size) + " · " + f(hs.sumOf { it.amount }) +
-                        if (unit.isBlank()) "" else " $unit", Ui.Primary, onOpenSales)
+                    line("Today's sales", tr("%s cards", hs.size) + " · " + hotspotTotals(hs), Ui.Primary, onOpenSales)
                 }
             }
 
@@ -240,15 +260,15 @@ fun DashboardScreen(
                     Column(Modifier.weight(1f)) {
                         Text("WAN traffic", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Text(
-                            if (wan != null) tr("Port %s · last 15 minutes", wan) else tr("Looking for the WAN port..."),
+                            if (wan != null) phrase("المنفذ $wan · آخر العينات","Port $wan · recent samples") else tr("Looking for the WAN port..."),
                             color = Ui.Muted,
                             fontSize = 12.sp
                         )
                     }
-                    val last = wanHistory.lastOrNull()
+                    val last = wanLive
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(TrafficText.speed(last?.first ?: 0L, false), color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text(TrafficText.speed(last?.second ?: 0L, true), color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(last?.let{TrafficText.speed(it.first,false)} ?: "—", color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(last?.let{TrafficText.speed(it.second,true)} ?: "—", color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
                 Sparkline(
@@ -406,10 +426,10 @@ internal fun RouterSelector(vm:AppViewModel, enabled:Boolean=true) {
     val list by vm.connections.collectAsStateWithLifecycle()
     val current by vm.activeId.collectAsStateWithLifecycle()
     val dialog=remember { androidx.compose.runtime.mutableStateOf(false) }
-    if(list.size<2) return
+    if(list.isEmpty()) return
     val selected=list.firstOrNull { it.id==current }
-    OutlinedButton(onClick={dialog.value=true},enabled=enabled,modifier=Modifier.fillMaxWidth()){
-        Text(phrase("تبديل الراوتر · ","Switch router · ")+(selected?.name ?: tr("Select a linked router"))+" · "+(selected?.tunnelHost ?: selected?.host.orEmpty()))
+    OutlinedButton(onClick={dialog.value=true},enabled=enabled && list.size>1){
+        Text((selected?.name?.takeIf{it.isNotBlank()} ?: selected?.host ?: tr("Select a linked router"))+if(list.size>1) " ▾" else "")
     }
     if(dialog.value) ChoiceDialog(title=tr("My routers"),options=list,
         optionLabel={it.name+" · "+(it.tunnelHost ?: it.host)},

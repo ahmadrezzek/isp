@@ -35,7 +35,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.animation.togetherWith
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -72,8 +71,6 @@ sealed interface Screen {
     data object AddRouter : Screen
     data object Routers : Screen
     data class RouterScript(val id: Int) : Screen
-    /** Connection preferences. */
-    data object Start : Screen
     /** First-time router setup done by the app itself. */
     data object SetupWizard : Screen
     data object ServerBackups : Screen
@@ -168,12 +165,30 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
     val sectors by vm.sectors.collectAsStateWithLifecycle()
     val dishes by vm.dishes.collectAsStateWithLifecycle()
     val noRouter = vm.connections.collectAsStateWithLifecycle().value.isEmpty()
+    val router by vm.activeId.collectAsStateWithLifecycle()
+    var previousRouter by remember { mutableStateOf(router) }
+    val routerChanged=previousRouter!=router
+    val detail=screen is Screen.Detail || screen is Screen.Form || screen is Screen.SectorDetail ||
+        screen is Screen.SectorForm || screen==Screen.DishTools
+    val target=if(routerChanged && detail)Screen.List else screen
+    LaunchedEffect(router){
+        if(previousRouter!=router){
+            snackbar.currentSnackbarData?.dismiss()
+            if(detail)go(Screen.List)
+            previousRouter=router
+        }
+    }
 
     // The snackbar runs in its own scope: clearing the message must not cancel the one being shown.
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     LaunchedEffect(message) {
         message?.let {
-            val canUndo = vm.undo.value != null
+            if(it.contains("Coroutine was cancelled",true) || it.contains("CancellationException")){
+                vm.message.value=null
+                return@LaunchedEffect
+            }
+            val pendingUndo=vm.undo.value
+            val canUndo = pendingUndo != null
             vm.message.value = null
             scope.launch {
                 val result = snackbar.showSnackbar(
@@ -181,7 +196,9 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                     actionLabel = if (canUndo) tr("Undo") else null,
                     duration = if (canUndo) SnackbarDuration.Long else SnackbarDuration.Short
                 )
-                if (result == SnackbarResult.ActionPerformed) vm.undoLast() else vm.dismissUndo()
+                if(pendingUndo!=null && vm.undo.value===pendingUndo){
+                    if (result == SnackbarResult.ActionPerformed) vm.undoLast() else vm.dismissUndo()
+                }
             }
         }
     }
@@ -199,7 +216,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 Screen.DishTools -> Screen.List
                 is Screen.Detail -> Screen.List
                 is Screen.RouterScript -> Screen.Routers
-                Screen.RouterSettings, Screen.Activity, Screen.ApiGuide, Screen.AddRouter, Screen.Routers, Screen.Start, Screen.SetupWizard, Screen.ServerBackups -> Screen.Settings
+                Screen.RouterSettings, Screen.Activity, Screen.ApiGuide, Screen.AddRouter, Screen.Routers, Screen.SetupWizard, Screen.ServerBackups -> Screen.Settings
                 else -> Screen.Home
             }
         )
@@ -227,19 +244,11 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
             }
         }
     ) { padding ->
-        val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-        androidx.compose.animation.AnimatedContent(
-            targetState = screen,
-            modifier = Modifier.padding(padding),
-            transitionSpec = {
-                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)).togetherWith(
-                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120))
-                )
-            },
-            label = "screen"
-        ) { target ->
-          // Each screen keeps its scroll position and typed text while you visit another one.
-          holder.SaveableStateProvider(target.toString()) {
+        val holder = key(router){androidx.compose.runtime.saveable.rememberSaveableStateHolder()}
+        Box(Modifier.padding(padding).fillMaxSize()) {
+          // Only the six main tabs retain scroll state. Detail forms must not accumulate
+          // saved state for every subscriber or survive a switch to another router.
+          val page:@Composable ()->Unit = {
             when (val s = target) {
                 Screen.Home -> DashboardScreen(
                     vm,
@@ -280,7 +289,6 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                     onApiGuide = { go(Screen.ApiGuide) },
                     onAddRouter = { go(Screen.AddRouter) },
                     onRouters = { go(Screen.Routers) },
-                    onChooseLocation = { go(Screen.Start) },
                     onServerBackups = { go(Screen.ServerBackups) }
                 )
                 is Screen.Detail -> DetailScreen(
@@ -319,8 +327,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 Screen.Activity -> ActivityScreen(vm, onBack = { go(Screen.Settings) })
                 Screen.ApiGuide -> ApiGuideScreen(onBack = { go(Screen.Settings) })
                 Screen.AddRouter -> AddRouterScreen(onDone = { go(Screen.Routers) })
-                Screen.Start -> StartScreen(vm, onReady = { go(Screen.Home) })
-                Screen.ServerBackups -> ServerBackupsScreen(vm=vm,tunnel=vm.activeConn()?.tunnelHost,onBack = { go(Screen.Settings) })
+                Screen.ServerBackups -> ServerBackupsScreen(vm=vm,onBack = { go(Screen.Settings) })
                 Screen.Routers -> RoutersScreen(
                     onBack = { go(Screen.Settings) },
                     onAdd = { go(Screen.AddRouter) },
@@ -328,6 +335,12 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 )
                 is Screen.RouterScript -> RouterScriptScreen(s.id, onBack = { go(Screen.Routers) })
             }
+          }
+          val tab=target==Screen.Home || target==Screen.List || target==Screen.Hotspot ||
+              target==Screen.Addons || target==Screen.Alerts || target==Screen.Settings
+          key(target,if(tab || detail)router else null){
+              if(tab)holder.SaveableStateProvider(target.toString(),content=page)
+              else page()
           }
         }
     }
@@ -345,8 +358,8 @@ private fun androidx.compose.foundation.layout.RowScope.TabItem(
         selected = selected,
         onClick = onClick,
         icon = {
-            if (badge > 0) BadgedBox(badge = { Badge { androidx.compose.material3.Text(badge.toString()) } }) { Icon(icon, contentDescription = null) }
-            else Icon(icon, contentDescription = null)
+            if (badge > 0) BadgedBox(badge = { Badge { androidx.compose.material3.Text(badge.toString()) } }) { Icon(icon, contentDescription = tr(label)) }
+            else Icon(icon, contentDescription = tr(label))
         },
         label = { Text(label, fontSize = 10.sp, maxLines = 1) },
         colors = NavigationBarItemDefaults.colors(

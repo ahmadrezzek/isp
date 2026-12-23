@@ -72,8 +72,22 @@ export class UbuntuAdapter {
   // The helper derives all permitted pairs from owner IDs. Callers cannot grant arbitrary targets.
   setAccess() {return this.sync();}
   start() {
-    const tick=()=>this.sync().catch(e=>console.error('Ubuntu WireGuard:',e.message));
-    tick();
-    setInterval(tick,5000).unref();
+    if (this.timer) return;
+    // Never enqueue a second periodic sync while the previous one is waiting.
+    // Explicit add/remove requests still use the ordered queue.
+    const tick=async()=>{
+      if (this.refreshing) return;
+      this.refreshing=true;
+      try { await this.sync(); }
+      catch (e) { console.error('Ubuntu WireGuard:',e.message); }
+      finally { this.refreshing=false; }
+    };
+    this.timer=setInterval(tick,5000);
+    this.timer.unref();
+    void tick();
+  }
+  stop() {
+    clearInterval(this.timer);
+    this.timer=null;
   }
 }

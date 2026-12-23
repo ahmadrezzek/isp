@@ -59,18 +59,36 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
         return Duration.between(value.toInstant(offset),now).abs()<=Duration.ofMinutes(15)
     }
     private suspend fun probe(api:RouterApi) {
-        api.call("POST","/tool/fetch",JSONObject().put("url","https://aramtek.tech/health")
+        checkedFetch(I18n.current==Lang.AR,modeDisabled={
+            try {
+                fetchDisabled(api.setupRead("/system/device-mode").toString())
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+              catch(_:RouterException){false}
+              catch(_:SetupFailure){false}
+              catch(_:org.json.JSONException){false}
+        }) {
+            api.call("POST","/tool/fetch",JSONObject().put("url","https://aramtek.tech/health")
             .put("output","none").put("check-certificate","yes"))
+        }
     }
     private suspend fun roots(api:RouterApi)=api.objects(api.call("GET","/certificate?.proplist=.id,fingerprint,trusted"))
         .filter { it.optString("fingerprint").replace(":","").equals(digest,true) }
 
-    suspend fun check(api:RouterApi,approve:suspend ()->Boolean) {
-        val clock=JSONObject(api.call("GET","/system/clock"))
+    suspend fun check(api:RouterApi,version:String,retryTrust:suspend ()->Boolean,approve:suspend ()->Boolean) {
+        val clock=api.setupRead("/system/clock")
         if(runCatching { clockOK(clock,Instant.now()) }.getOrNull()==false)
             throw SetupFailure(tr("Check the phone and router clocks. Sync the time before retrying."))
-        try { probe(api); return } catch(e:RouterException) {
+        suspend fun verified():Boolean = try { probe(api); true } catch(e:RouterException) {
             if(!missing(e.message.orEmpty()) || e.code==401 || e.code==403)throw e
+            false
+        }
+        if(verified())return
+        if(RouterSetup.versionAtLeast(version,7,19) && !RouterSetup.versionAtLeast(version,7,21)){
+            val settings=try{api.setupRead("/certificate/settings")}
+                catch(e:RouterUnreachable){throw e}
+                catch(e:RouterException){if(e.code==401)throw e else null}
+                catch(_:SetupFailure){null}
+            if(settings!=null && legacyTrust(version,settings) && retryTrust() && verified())return
         }
         if(roots(api).isNotEmpty())throw SetupFailure(tr("ISRG Root X1 already exists. Check its trust settings and the server chain."))
         if(!approve())throw SetupFailure(tr("Certificate import cancelled."))

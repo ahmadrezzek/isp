@@ -1,10 +1,12 @@
 package com.ispmanager.app.ui
 
 import android.content.Intent
+import com.ispmanager.app.service.ActivationNotice
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
 import com.ispmanager.app.data.PhoneVpn
@@ -59,6 +61,7 @@ sealed interface GateState {
     data object SignedOut : GateState
     data class Pending(val waText: String) : GateState
     data class Blocked(val message: String) : GateState
+    data object AwaitingLicence : GateState
     data object SetupOnly : GateState
     data object Expired : GateState
     data object Granted : GateState
@@ -107,15 +110,20 @@ fun AccountGate(content: @Composable () -> Unit) {
             var shown=""
             while(isActive) {
                 if(session.token==null) {
-                    if(state==GateState.Checking) state=GateState.SignedOut
+                    if(state==GateState.Checking) state=session.waitingMessage?.let { GateState.Pending(it) } ?: GateState.SignedOut
                     break
                 }
-                val result=withContext(Dispatchers.IO){checkAccess(session)}
+                val waiting=state==GateState.AwaitingLicence
+                val result=withContext(Dispatchers.IO){checkAccess(session,waiting)}
                 ensureActive()
                 if(exiting)break
                 if(result==GateState.Expired || result==GateState.SignedOut){logout();break}
                 com.ispmanager.app.data.I18n.current=com.ispmanager.app.data.AppPrefs(context).language
                 state=result
+                if(result==GateState.AwaitingLicence) {
+                    delay(15000L)
+                    continue
+                }
                 if(result!=GateState.Granted) break
                 val licences=session.windows()
                 val now=System.currentTimeMillis()
@@ -149,8 +157,20 @@ fun AccountGate(content: @Composable () -> Unit) {
             onPending = { state = GateState.Pending(it) },
         )
         is GateState.Pending -> PendingScreen(
-            waText = s.waText,
+            waText = s.waText, session = session,
+            onApproved = {
+                android.widget.Toast.makeText(context,phrase("تم تفعيل حسابك","Account activated"),android.widget.Toast.LENGTH_LONG).show()
+                state=GateState.Checking
+                round++
+            },
             onBack = { state = GateState.SignedOut },
+        )
+        GateState.AwaitingLicence -> BlockedScreen(
+            title = phrase("تم تفعيل حسابك","Your account is activated"),
+            message = phrase("بانتظار إضافة الترخيص من الإدارة. سنتحقق تلقائياً، ولا تحتاج لتسجيل الدخول مجدداً.",
+                "Waiting for the owner to add a licence. We will check automatically without another sign-in."),
+            onRetry = { state=GateState.Checking; round++ },
+            onSignOut = logout
         )
         is GateState.Blocked -> BlockedScreen(
             message = s.message,
@@ -180,7 +200,7 @@ fun AccountGate(content: @Composable () -> Unit) {
             if(warning.isNotEmpty()) androidx.compose.material3.AlertDialog(
                 onDismissRequest={warning=""},
                 title={Text(tr("Licence renewal required"))},
-                text={Text(tr("Your licence expired. Renew before the 72-hour grace period ends. Local deadline by router:")+"\n"+warning)},
+                text={DialogBody { Text(tr("Your licence expired. Renew before the 72-hour grace period ends. Local deadline by router:")+"\n"+warning) } },
                 confirmButton={TextButton(onClick={warning=""}) { Text(tr("Continue")) }}
             )
         }
@@ -189,7 +209,7 @@ fun AccountGate(content: @Composable () -> Unit) {
 }
 
 /** Runs on Dispatchers.IO. Online: fresh licence list. Offline: cached list within its grace period. */
-private fun checkAccess(session: Session): GateState {
+private fun checkAccess(session: Session, waiting:Boolean): GateState {
     val token = session.token ?: return GateState.SignedOut
     return try {
         val pem = session.publicKeyPem ?: ServerApi.publicKey().also { session.publicKeyPem = it }
@@ -198,11 +218,16 @@ private fun checkAccess(session: Session): GateState {
         session.bind(response.optLong("account_id"))
         val list=response.getJSONArray("licences")
         session.licenceTokens = list.toString()
-        if(list.length()==0 && response.optBoolean("setup_allowed")) GateState.SetupOnly else grant(list, pem)
+        when {
+            list.length()!=0 -> grant(list,pem)
+            response.optBoolean("setup_allowed") -> GateState.SetupOnly
+            response.optBoolean("awaiting_licence") -> GateState.AwaitingLicence
+            else -> grant(list,pem)
+        }
     } catch (e: ServerException) {
         when (e.code) {
             401 -> GateState.SignedOut
-            0 -> offline(session)
+            0 -> if(waiting) GateState.AwaitingLicence else offline(session)
             else -> GateState.Blocked(tr(e.message ?: "Could not reach the server"))
         }
     }
@@ -259,29 +284,33 @@ private fun AuthScreen(session: Session, onSignedIn: () -> Unit, onPending: (Str
             error = tr("Fill in all fields")
             return
         }
+        val address=email.trim()
+        val secret=password
+        val name=fullName.trim()
+        val network=networkName.trim()
+        val number=phone.trim()
+        val creating=signup
         busy = true
         scope.launch {
             try {
-                if (signup) {
-                    withContext(Dispatchers.IO) {
-                        ServerApi.signup(email.trim(), phone.trim(), fullName.trim(), networkName.trim(), password)
+                val message=if(creating) activationText(address,name,network,number) else activationText(address)
+                val pending=withContext(Dispatchers.IO) {
+                    val data=if(creating) ServerApi.signup(address,number,name,network,secret,session.clientId)
+                        else ServerApi.login(address,secret,session.clientId,Build.MODEL ?: "phone")
+                    val wait=creating || data.optBoolean("pending")
+                    val ticket=data.optString("activation_ticket")
+                    if(!wait || ticket.isNotBlank()) {
+                        val key=runCatching { com.ispmanager.app.data.RouterVault.derive(address,secret) }.getOrNull()
+                        if(wait) session.waitForApproval(ticket,message,key)
+                        else session.completeLogin(data.getString("token"),key)
                     }
-                    onPending(activationText(email.trim(), fullName.trim(), networkName.trim(), phone.trim()))
-                } else {
-                    val loginEmail=email.trim()
-                    val loginPassword=password
-                    val token = withContext(Dispatchers.IO) {
-                        ServerApi.login(loginEmail, loginPassword, session.clientId, Build.MODEL ?: "phone").also {
-                            session.vaultKey=runCatching { com.ispmanager.app.data.RouterVault.derive(loginEmail,loginPassword) }.getOrNull()
-                        }
-                    }
-                    session.token = token
-                    session.licenceTokens = null
-                    onSignedIn()
+                    wait
                 }
+                password=""
+                if(pending) onPending(message) else onSignedIn()
             } catch (e: ServerException) {
-                if (!signup && e.code == 403 && e.message?.contains("pending", ignoreCase = true) == true) {
-                    onPending(activationText(email.trim()))
+                if (!creating && e.code == 403 && e.message?.contains("pending", ignoreCase = true) == true) {
+                    onPending(activationText(address))
                 } else if(e.code==403 && e.message?.startsWith("device limit reached")==true) {
                     error=tr("Device limit reached. Sign out on another phone or contact support.")
                 } else {
@@ -314,7 +343,7 @@ private fun AuthScreen(session: Session, onSignedIn: () -> Unit, onPending: (Str
         Button(onClick = { submit() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
             Text(if (signup) tr("Create account") else tr("Sign in"))
         }
-        TextButton(onClick = { signup = !signup; error = null }) {
+        TextButton(enabled = !busy, onClick = { signup = !signup; error = null }) {
             Text(if (signup) tr("Already have an account? Sign in") else tr("No account? Create one"))
         }
         TextButton(onClick={runCatching { context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://wa.me/"+BuildConfig.OWNER_WHATSAPP))) }}){Text("WhatsApp +963937017967")}
@@ -323,31 +352,98 @@ private fun AuthScreen(session: Session, onSignedIn: () -> Unit, onPending: (Str
     }
 }
 
+private val approvalExchange=kotlinx.coroutines.sync.Mutex()
+
 @Composable
-private fun PendingScreen(waText: String, onBack: () -> Unit) {
-    val context = LocalContext.current
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(tr("Your account is waiting for activation"), style = MaterialTheme.typography.titleMedium)
-        Text(tr("Send the activation request to the owner on WhatsApp. The account is activated after the owner confirms it, then sign in again."))
-        Button(onClick = { openWhatsApp(context, waText) }, modifier = Modifier.fillMaxWidth()) {
+private fun PendingScreen(waText:String, session:Session, onApproved:()->Unit, onBack:()->Unit) {
+    val context=LocalContext.current
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val ticket=remember { session.waitingTicket }
+    val signals=remember { kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED) }
+    var busy by remember { mutableStateOf(false) }
+    var expired by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("") }
+    val automatic=ticket!=null
+    LaunchedEffect(lifecycle,ticket) {
+        if(ticket==null)return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while(isActive && !expired) {
+                busy=true
+                try {
+                    // Persist a one-use response even if rotation or WhatsApp pauses the UI.
+                    val approved=withContext(Dispatchers.IO) {
+                        approvalExchange.withLock {
+                            val current=Session(context.applicationContext)
+                            if(current.waitingTicket==ticket) {
+                                val reply=ServerApi.activation(ticket,current.clientId,retryId=current.activationRetryId())
+                                if(!reply.optBoolean("pending") && current.waitingTicket==ticket)
+                                    current.completeLogin(reply.getString("token"))
+                            }
+                            current.token!=null
+                        }
+                    }
+                    if(approved) {
+                        ActivationNotice.stop(context)
+                        onApproved()
+                        break
+                    }
+                    status=phrase("لم تصل الموافقة بعد","Still waiting for approval")
+                } catch(e:ServerException) {
+                    status=when(e.code) {
+                        401 -> {
+                            expired=true
+                            session.forgetWait()
+                            ActivationNotice.stop(context)
+                            phrase("انتهت صلاحية الطلب. سجّل الدخول للمتابعة.","Request expired. Sign in to continue.")
+                        }
+                        403 -> tr(e.message ?: "Access denied")
+                        else -> phrase("تعذّر الاتصال. سنحاول مجدداً.","Connection failed. Retrying.")
+                    }
+                } catch(e:kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch(_:Exception) {
+                    status=phrase("تعذّر التحقق. سنحاول مجدداً.","Unable to check. Retrying.")
+                } finally { busy=false }
+                if(!expired) kotlinx.coroutines.withTimeoutOrNull(15000L) { signals.receive() }
+            }
+        }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        Text(tr("Your account is waiting for activation"),style=MaterialTheme.typography.titleMedium)
+        if(automatic && !expired) {
+            Text(phrase("أرسل طلب التفعيل عبر واتساب. بعد الموافقة سندخلك تلقائياً على هذا الهاتف عند فتح التطبيق خلال 72 ساعة من الطلب.",
+                "Send the request on WhatsApp. After approval, open the app on this phone within 72 hours of requesting to sign in automatically."))
+        } else if(!automatic) Text(tr("Send the activation request to the owner on WhatsApp. The account is activated after the owner confirms it, then sign in again."))
+        if(!expired) Button(onClick={openWhatsApp(context,waText)},modifier=Modifier.fillMaxWidth()) {
             Text(tr("Send activation request on WhatsApp"))
         }
-        OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-            Text(tr("Back to sign in"))
+        if(automatic && !expired) {
+            OutlinedButton(onClick={signals.trySend(Unit)},enabled=!busy,modifier=Modifier.fillMaxWidth()) {
+                Text(if(busy) phrase("جارٍ التحقق…","Checking…") else phrase("التحقق الآن","Check now"))
+            }
+            ActivationNotice.Offer()
+        }
+        if(status.isNotBlank()) Text(status)
+        OutlinedButton(enabled=!busy,onClick={
+            session.forgetWait()
+            ActivationNotice.stop(context)
+            if(ticket!=null && !expired) ActivationNotice.cancelRequest(ticket,session.clientId)
+            onBack()
+        },modifier=Modifier.fillMaxWidth()) {
+            Text(if(automatic && !expired) phrase("تغيير الحساب","Change account") else tr("Back to sign in"))
         }
     }
 }
 
 @Composable
-private fun BlockedScreen(message: String, onRetry: () -> Unit, onSignOut: () -> Unit) {
+private fun BlockedScreen(message: String, onRetry: () -> Unit, onSignOut: () -> Unit,
+    title: String = tr("Your licence is not active")) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(tr("Your licence is not active"), style = MaterialTheme.typography.titleMedium)
+        Text(title, style = MaterialTheme.typography.titleMedium)
         Text(message)
         Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) { Text(tr("Check again")) }
         OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) { Text(tr("Sign out")) }

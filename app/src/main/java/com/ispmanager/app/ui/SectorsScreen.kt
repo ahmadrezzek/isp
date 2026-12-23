@@ -294,11 +294,10 @@ fun SectorDetailScreen(
                 onDismissRequest = { confirmDelete = false },
                 title = { Text(tr("Delete Sector %s?", s.num)) },
                 text = {
-                    Text(
+                    DialogBody { Text(
                         if (members.isEmpty()) "The Netwatch entry is removed from the router."
                         else tr("%s subscribers still point to this sector. They stay in the router, but will show no sector.", members.size)
-                    )
-                },
+                    ) } },
                 confirmButton = {
                     TextButton(onClick = {
                         confirmDelete = false

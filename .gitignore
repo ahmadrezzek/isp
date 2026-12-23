@@ -23,3 +23,11 @@ keystore.properties
 **/google-services.json
 **/*firebase-adminsdk*.json
 **/firebase.json
+
+.env
+.env.*
+!.env.example
+server.env
+wg-isp.conf
+*.db.enc
+*.key

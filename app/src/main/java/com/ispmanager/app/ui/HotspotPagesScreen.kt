@@ -297,7 +297,7 @@ private fun PosDialog(initial: PosEntry?, onSave: (PosEntry) -> Unit, onDismiss:
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) tr("Add a point of sale") else tr("Edit")) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text(tr("Name")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(note, { note = it }, label = { Text(tr("Note")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
@@ -317,7 +317,7 @@ private fun AdminDialog(initial: AdminNumber?, onSave: (AdminNumber) -> Unit, on
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) tr("Add a number") else tr("Edit")) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(label, { label = it }, label = { Text(tr("Label")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     number, { number = normalizeDigits(it) }, label = { Text(tr("Number")) }, singleLine = true,

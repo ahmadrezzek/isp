@@ -71,13 +71,9 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
     var pending by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
 
     fun matches(s: Subscriber): Boolean {
-        val q = query.trim().lowercase()
-        val textOk = q.isEmpty() ||
-            s.label.lowercase().contains(q) ||
-            s.username.lowercase().contains(q) ||
-            s.info.phone.contains(q) ||
-            s.info.dishIp.contains(q) ||
-            s.address.contains(q)
+        val q=normalizeDigits(query.trim())
+        val textOk=q.isEmpty() || listOf(s.label,s.username,s.info.phone,s.info.dishIp,s.address)
+            .any{normalizeDigits(it).contains(q,ignoreCase=true)}
         if (!textOk) return false
         return when (filter) {
             Filter.All -> true

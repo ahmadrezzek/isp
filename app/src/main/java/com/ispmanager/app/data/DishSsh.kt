@@ -14,7 +14,8 @@ data class DishProbe(
     val mode: String,
     val hasKey: Boolean
 ) {
-    val isStation: Boolean get() = mode.isBlank() || mode.equals("managed", true) || mode.equals("sta", true)
+    val isStation: Boolean get() = mode.lowercase() in setOf("managed","sta","station")
+    val isAccessPoint: Boolean get() = mode.lowercase() in setOf("master","ap","access point")
 }
 
 class DishException(message: String) : Exception(message)
@@ -44,7 +45,7 @@ object DishSsh {
             val i = l.indexOf('='); if (i > 0) l.substring(0, i).trim() to l.substring(i + 1).trim() else null
         }
         val map = cfg.toMap()
-        if (ver.isBlank() && map.isEmpty()) throw DishException("This does not look like a Ubiquiti radio.")
+        if (ver.isBlank() || map["wireless.1.ssid"].isNullOrBlank() || (map["radio.1.mode"] ?: map["wireless.1.mode"]).isNullOrBlank()) throw DishException("This does not look like a Ubiquiti radio.")
         return DishProbe(
             firmware = ver,
             name = map["resolv.host.1.name"].orEmpty(),
@@ -58,7 +59,7 @@ object DishSsh {
     suspend fun waitUntilReachable(host: String, c: SshCreds, seconds: Int, secrets: SectorSecrets? = null): DishProbe? {
         val end = System.currentTimeMillis() + seconds * 1000L
         while (System.currentTimeMillis() < end) {
-            try { return probe(host, c, secrets) } catch (e: Exception) { /* not back yet */ }
+            try { return probe(host, c, secrets) } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { /* not back yet */ }
             delay(6000)
         }
         return null
@@ -76,7 +77,8 @@ object DishSsh {
             host, c,
             "grep -q '\\.psk=' /tmp/system.cfg || { echo NOKEY; exit 1; }; " +
                 "grep -q '^wireless\\.1\\.ssid=' /tmp/system.cfg || { echo NOSSID; exit 1; }; " +
-                "cp /tmp/system.cfg /tmp/system.cfg.app-bak; " +
+                "test ! -e $TAG_ROLLBACK || { echo PENDING; exit 1; }; " +
+                "cp /tmp/system.cfg /tmp/system.cfg.app-bak || exit 1; " +
                 "nohup sh -c 'sleep 900; reboot' >/dev/null 2>&1 & echo \$! > $TAG_ROLLBACK; " +
                 "sed -i 's|^wireless\\.1\\.ssid=.*|wireless.1.ssid=$ssid|' /tmp/system.cfg; " +
                 "sed -i 's|^\\([A-Za-z0-9_.]*\\.psk\\)=.*|\\1=$key|' /tmp/system.cfg; " +
@@ -84,6 +86,7 @@ object DishSsh {
             secrets
         )
         when {
+            "PENDING" in out -> throw DishException("A previous wireless change is pending. Check the radio before retrying.")
             "NOKEY" in out -> throw DishException("This radio has no wireless key (open network?). Not changed.")
             "NOSSID" in out -> throw DishException("The configuration has no SSID line. Not changed.")
             "STAGED" !in out -> throw DishException("The radio did not confirm the change.")
@@ -91,12 +94,17 @@ object DishSsh {
     }
 
     /** The radio answers on the new network: cancel the automatic reboot and save to flash. */
-    suspend fun confirmWireless(host: String, c: SshCreds, ssid: String, secrets: SectorSecrets? = null) {
+    suspend fun confirmWireless(host: String, c: SshCreds, ssid: String, key:String, secrets: SectorSecrets? = null) {
+        require(cleanValue(ssid,1,32) && cleanValue(key,8,63))
         val p = probe(host, c, secrets)
         if (p.ssid != ssid) throw DishException("The radio still shows the old name; not saved.")
         val out = run(
             host, c,
-            "kill \$(cat $TAG_ROLLBACK 2>/dev/null) 2>/dev/null; cfgmtd -w -p /etc/ && echo SAVED",
+            "grep -Fxq 'wireless.1.ssid=$ssid' /tmp/system.cfg && " +
+                "grep -q '\\.psk=' /tmp/system.cfg && " +
+                "! (grep '\\.psk=' /tmp/system.cfg | cut -d= -f2- | grep -Fvx -- '$key') && " +
+                "test -s $TAG_ROLLBACK && cfgmtd -w -p /etc/ && " +
+                "kill \$(cat $TAG_ROLLBACK 2>/dev/null) 2>/dev/null && rm -f $TAG_ROLLBACK && echo SAVED",
             secrets
         )
         if ("SAVED" !in out) throw DishException("Could not save the configuration on the radio.")
@@ -206,7 +214,7 @@ object DishSsh {
         val oldLine = live.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("OLDLINE=") }?.removePrefix("OLDLINE=").orEmpty()
         // 3) Check that the new password really logs in.
         val newCreds = c.copy(password = newPassword)
-        val works = "LIVE" in live && try { probe(host, newCreds, secrets); true } catch (e: Exception) { false }
+        val works = "LIVE" in live && try { probe(host, newCreds, secrets); true } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { false }
         if (works) return
         // The new password was not accepted now. Put the old entries back, using whichever password still works.
         val restoreCmd = "sed -i 's|^users\\.1\\.password=.*|users.1.password=$oldHash|' /tmp/system.cfg; cfgmtd -w -p /etc/; " +

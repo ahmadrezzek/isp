@@ -85,7 +85,7 @@ dependencies {
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("com.github.mwiede:jsch:0.2.20")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
-    implementation("com.wireguard.android:tunnel:1.0.20230706")
+    implementation("com.wireguard.android:tunnel:1.0.20260102")
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     // Android's org.json is only a stub on the JVM, so unit tests that build JSON need the real library.

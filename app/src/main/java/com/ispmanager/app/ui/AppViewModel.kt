@@ -1,11 +1,14 @@
 package com.ispmanager.app.ui
 
 import com.ispmanager.app.data.TrafficText
+import com.ispmanager.app.data.routerBatch
+import com.ispmanager.app.data.routerRead
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.ensureActive
 import com.ispmanager.app.data.AddonSnapshot
 import com.ispmanager.app.data.AddonState
 import com.ispmanager.app.data.Addons
@@ -20,6 +23,9 @@ import com.ispmanager.app.data.EventLog
 import com.ispmanager.app.data.I18n
 import com.ispmanager.app.data.ImportRow
 import com.ispmanager.app.data.Lang
+import com.ispmanager.app.data.PaymentRow
+import com.ispmanager.app.data.paymentChanges
+import com.ispmanager.app.data.paymentMatches
 import com.ispmanager.app.data.PayInfo
 import com.ispmanager.app.data.PingResult
 import com.ispmanager.app.data.Port
@@ -37,7 +43,6 @@ import com.ispmanager.app.data.ActivityLog
 import com.ispmanager.app.data.QualitySample
 import com.ispmanager.app.data.QualityStore
 import com.ispmanager.app.data.SecurityInfo
-import com.ispmanager.app.data.WidgetState
 import com.ispmanager.app.data.PayKind
 import com.ispmanager.app.data.rosSeconds
 import com.ispmanager.app.data.durationAr
@@ -95,7 +100,8 @@ data class SubForm(
 /** What a subscriber looked like before an action, so the action can be undone. */
 data class SubSnap(val id: String, val username: String, val disabled: Boolean, val profile: String, val comment: String, val online: Boolean)
 
-data class UndoAction(val label: String, val snaps: List<SubSnap>)
+data class PaymentBefore(val key:String,val entry:com.ispmanager.app.data.SaleEntry?,val written:String)
+data class UndoAction(val label: String, val snaps: List<SubSnap>,val payments:Map<String,PaymentBefore> = emptyMap())
 
 /** One subscriber in the "top users right now" card. Speeds are bits per second. */
 data class TopUser(val id: String, val label: String, val down: Long, val up: Long)
@@ -138,12 +144,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val activityLog = ActivityLog(app)
     private val qualityStore = QualityStore(app)
-    private val sectorSecrets = com.ispmanager.app.data.SectorSecrets(app)
-    private val sectorStore = com.ispmanager.app.data.SectorReportStore(app)
+    private var sectorData=com.ispmanager.app.data.SectorData(app,store.loadActiveId(),store.loadAll().map{it.id})
+    private val sectorSecrets get()=sectorData.secrets
+    private val sectorStore get()=sectorData.reports
     val sectorReports = MutableStateFlow(sectorStore.all())
     /** Host of the sector being read over SSH, or null. */
     val sectorBusy = MutableStateFlow<String?>(null)
-    private val widget = WidgetState(app)
     private val application = app
 
     val language = MutableStateFlow(appPrefs.language)
@@ -162,12 +168,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val security = MutableStateFlow<SecurityInfo?>(null)
     val connections = MutableStateFlow(store.loadAll())
     val activeId = MutableStateFlow(store.loadActiveId())
-    private fun salesFor(id:String?): com.ispmanager.app.data.SalesStore {
-        val prefs=application.getSharedPreferences(application.accountFile("sales_v1"),0)
-        if(id!=null && !prefs.contains("originalRouter")) prefs.edit().putString("originalRouter",id).apply()
-        val original=prefs.getString("originalRouter",null)
-        return com.ispmanager.app.data.SalesStore(application,if(id==original) null else id)
-    }
+    private fun salesFor(id:String?)=com.ispmanager.app.data.SalesStore.forRouter(application,id)
     private var salesStore=salesFor(activeId.value)
     val sales = MutableStateFlow(salesStore.all())
     val subscribers = MutableStateFlow<List<Subscriber>>(emptyList())
@@ -181,18 +182,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val resource = MutableStateFlow<ResourceInfo?>(null)
     val backups = MutableStateFlow<List<RouterFile>>(emptyList())
     val events = MutableStateFlow<List<AlertEvent>>(emptyList())
+    private var runningOperations=0
     val loading = MutableStateFlow(false)
     val message = MutableStateFlow<String?>(null)
 
     /** WAN interface in use, and its last samples as (download, upload) bits per second. */
     val wanName = MutableStateFlow<String?>(null)
     val wanHistory = MutableStateFlow<List<Pair<Long, Long>>>(emptyList())
+    val wanLive = MutableStateFlow<Pair<Long,Long>?>(null)
     val topUsers = MutableStateFlow<List<TopUser>>(emptyList())
     val dashError = MutableStateFlow<String?>(null)
 
     /** Live traffic of the subscriber page, as (download, upload) bits per second. */
     val subTraffic = MutableStateFlow<List<Pair<Long, Long>>>(emptyList())
 
+    private var wanSampleAt=0L
+    val routerLatencyMs=MutableStateFlow<Long?>(null)
+    val lastRefresh=MutableStateFlow<Long?>(null)
+    private val loadLock=kotlinx.coroutines.sync.Mutex()
+    private var refreshing:RouterApi?=null
     private var apiCache: Pair<RouterConn, RouterApi>? = null
     private var portTick = 0
     private var dashTick = 0
@@ -209,9 +217,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val routeMode=MutableStateFlow(routePrefs.getInt("mode",0))
     val routeState=MutableStateFlow("Connecting…")
     val retryRoute=MutableStateFlow(0)
+    internal fun invalidateRoute(state:String) {
+        apiCache=null
+        routerLatencyMs.value=null
+        routeState.value=state
+    }
+
     fun changeRoute(mode:Int) {
         routePrefs.edit().putInt("mode",mode).apply()
-        routeState.value="Connecting…"
+        invalidateRoute("Connecting…")
         routeMode.value=mode
         retryRoute.value++
     }
@@ -219,6 +233,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Called once the way to reach the router is ready. */
     fun beginSession(outsideNetwork: Boolean) {
+        dashError.value = null
+        routerLatencyMs.value=null
         appPrefs.outsideNetwork = outsideNetwork
         outside.value = outsideNetwork
         apiCache = null
@@ -230,7 +246,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- the router's ARAM-TEK setup, checked every time the app connects ------------------------
 
-    private var setupChecking = false
+    private var setupChecking:RouterApi? = null
 
     /**
      * Looks at what the router should have for ARAM-TEK (the tunnel, the heartbeat, the two backup schedulers) and
@@ -239,14 +255,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun checkSetup() {
         val a = api() ?: return
-        if (setupChecking) return
-        setupChecking = true
+        if (setupChecking===a) return
+        setupChecking = a
+        val selected=activeConn() ?: return
+        val generation=retryRoute.value
+        fun current()=generation==retryRoute.value && selected==activeConn() && apiCache?.second===a && routeState.value in listOf("Local network","Connected via VPN")
         viewModelScope.launch {
             try {
                 val token = session.token ?: return@launch
                 val rows = withContext(Dispatchers.IO) { ServerApi.routers(token) }
                 if (rows.length() == 0) return@launch
-                val host=activeConn()?.tunnelHost
+                if(!current() || session.token!=token)return@launch
+                val host=selected.tunnelHost
                 val row=(0 until rows.length()).map { rows.getJSONObject(it) }.singleOrNull {
                     if(host.isNullOrBlank()) rows.length()==1 else it.optString("tunnel_ip")==host
                 } ?: return@launch
@@ -257,8 +277,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val linkedSerial = if (row.isNull("serial")) "" else row.optString("serial")
                 if (serial != null && linkedSerial.isNotBlank() && !serial.equals(linkedSerial, ignoreCase = true)) return@launch
                 if (!a.matchesHubIdentity(row.optString("public_key"))) return@launch
+                if(!current() || session.token!=token)return@launch
                 val specs = withContext(Dispatchers.IO) { ServerApi.schedulerSpecs(token, routerId) }
+                if(!current() || session.token!=token)return@launch
                 val report = a.inspectSetup(specs)
+                if(!current() || session.token!=token)return@launch
                 if (!report.tunnelThere) {
                     message.value = tr("The router's tunnel is missing, so the app cannot reach it from outside. Run the router setup again.")
                 }
@@ -268,7 +291,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     message.value = tr("The router's backup schedules are missing and cannot be restored from here: %s. Run the router setup again.", names)
                     return@launch
                 }
+                if(!current() || session.token!=token)return@launch
                 val fixed = a.repairSchedulers(report.problems, report.token)
+                if(!current() || session.token!=token)return@launch
                 val text = fixed.joinToString(" · ") { SetupHealth.label(it) }
                 message.value = tr("The router's setup was corrected: %s", text)
                 logAct(tr("Corrected the router's setup: %s", text), "router.setup.repair", true)
@@ -279,9 +304,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: com.ispmanager.app.data.ServerException) {
                 // The server is not reachable, or does not have this yet; the next connection checks again.
             } catch (e: Exception) {
-                message.value = tr("Could not check the router's setup: %s", e.message ?: tr("Request failed"))
+                if(current()) message.value = tr("Could not check the router's setup: %s", e.message ?: tr("Request failed"))
             } finally {
-                setupChecking = false
+                if(setupChecking===a)setupChecking=null
             }
         }
     }
@@ -384,16 +409,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Puts the subscribers back as they were before the last action. */
     fun undoLast() {
         val u = undo.value ?: return
-        undo.value = null
-        exec(tr("Undone")) { a ->
-            for (s in u.snaps) {
-                try {
-                    a.patchSecret(s.id, mapOf("disabled" to s.disabled.toString(), "profile" to s.profile, "comment" to s.comment))
-                    if (s.online) a.kick(s.username)
-                } catch (e: Exception) { /* skip this one */ }
+        exec(tr("Undone"),payment=u.payments.isNotEmpty()) { a ->
+            val ledger=salesStore
+            if(u.payments.isNotEmpty()){
+                ledger.checkedEntries()
+                val rows=a.paymentRows()
+                if(apiCache?.second!==a)return@exec
+                check(undo.value===u && u.snaps.all { sub ->
+                    rows[sub.id]==PaymentRow(sub.username,sub.profile,u.payments.getValue(sub.id).written)
+                }) { billingChanged() }
             }
-            logAct(tr("Undone: %s", u.label), "undo")
+            undo.value=null
+            var failures=0
+            for (s in u.snaps) {
+                if(apiCache?.second!==a)return@exec
+                try {
+                    val payment=u.payments[s.id]
+                    if(payment!=null){
+                        a.patchSecret(s.id,mapOf("comment" to s.comment))
+                        val restored=ledger.restorePayment(payment.key,payment.entry)
+                        if(ledger===salesStore)sales.value=restored
+                    } else {
+                        a.patchSecret(s.id, mapOf("disabled" to s.disabled.toString(), "profile" to s.profile, "comment" to s.comment))
+                        if (s.online) a.kick(s.username)
+                    }
+                } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                  catch (_: Exception) { failures++ }
+            }
+            if(apiCache?.second!==a)return@exec
+            if(failures==0)logAct(tr("Undone: %s", u.label), "undo")
             load(a)
+            if(failures>0)error(if(language.value==Lang.AR)"تعذر التراجع عن $failures عملية" else "Could not undo $failures changes")
         }
     }
 
@@ -446,6 +492,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearReport() {
         reportJob?.cancel()
+        reportJob=null
         report.value = null
     }
 
@@ -493,6 +540,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun runReport(s: Subscriber) {
         val a=api() ?: return
         reportJob?.cancel()
+        val router=activeConn()
+        val mode=outside.value
+        fun current()=apiCache?.second===a && router==activeConn() && mode==outside.value &&
+            subscribers.value.any{it.id==s.id && it.username==s.username && it.info.dishIp==s.info.dishIp && it.info.sector==s.info.sector}
         report.value=ReportState(true,0f)
         reportJob=viewModelScope.launch {
             try {
@@ -559,9 +610,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 both(if(findings.isEmpty()) "لا يظهر عطل مؤكد من القياسات المتاحة." else findings.joinToString("\n"))
-                report.value=ReportState(false,1f,client.toString(),owner=owner.toString())
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if(current())report.value=ReportState(false,1f,client.toString(),owner=owner.toString())
+                else report.value=null
             } catch(e:kotlinx.coroutines.CancellationException){ throw e }
-            catch(e:Exception){report.value=ReportState(false,0f,error=e.message?:tr("Request failed"))}
+            catch(e:Exception){if(current())report.value=ReportState(false,0f,error=tr("Request failed")) else report.value=null}
         }
     }
 
@@ -578,10 +631,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun timedFree(s:Subscriber,minutes:Int)=exec(tr("Settings updated")){ a ->
         a.timedSpeed(s.username,s.address,minutes)
-        freeQueues.value=a.listFreeQueues()
+        freeQueues.readFor(a){a.listFreeQueues()}
     }
-    fun refreshQueues() { val a=api()?:return
-        viewModelScope.launch { runCatching {freeQueues.value=a.listFreeQueues()} }
+    suspend fun refreshQueues() {
+        val a=api()?:return
+        try { freeQueues.readFor(a){a.listFreeQueues()} }
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){ /* Keep last reading until the next visible tick. */ }
     }
     fun freeAll() = freeQueues.value.firstOrNull { it.name == "free-all" }
     fun freeOf(user: String) = freeQueues.value.firstOrNull { it.name == "free-u-$user" }
@@ -590,13 +646,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ex = freeQueues.value.firstOrNull { it.name == name }
         a.saveFreeQueue(ex?.id, name, target, time, !active)
         logAct(tr("Open speed saved: %s", name), "free.save", true)
-        freeQueues.value = a.listFreeQueues()
+        freeQueues.readFor(a){a.listFreeQueues()}
     }
 
     fun removeFree(q: com.ispmanager.app.data.FreeQueue) = exec(tr("Removed")) { a ->
         a.deleteQueue(q.id)
         logAct(tr("Open speed removed: %s", q.name), "free.remove", true)
-        freeQueues.value = a.listFreeQueues()
+        freeQueues.readFor(a){a.listFreeQueues()}
     }
 
     // ---- sector radios over SSH ------------------------------------------------------
@@ -618,17 +674,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun fetchSectorReport(sec: Sector, quiet: Boolean = false) {
         val creds = sectorSecrets.get(sec.host) ?: return
         if (sectorBusy.value != null) return
+        val scope=sectorData
         sectorBusy.value = sec.host
         viewModelScope.launch {
             try {
-                val r = com.ispmanager.app.data.SectorSsh.fetch(sec.host, sec.brand, creds, sectorSecrets)
+                val r = com.ispmanager.app.data.SectorSsh.fetch(sec.host, sec.brand, creds, scope.secrets)
+                if(scope!==sectorData || scope.secrets.get(sec.host)!=creds)return@launch
                 sectorStore.save(sec.host, r)
                 sectorReports.value = sectorStore.all()
                 if (!quiet) message.value = tr("Sector report updated")
-            } catch (e: Exception) {
-                if (!quiet) message.value = e.message ?: tr("Cannot read the sector")
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch (e: Exception) {
+                if (scope===sectorData && !quiet) message.value = e.message ?: tr("Cannot read the sector")
             } finally {
-                sectorBusy.value = null
+                if(scope===sectorData)sectorBusy.value = null
             }
         }
     }
@@ -646,12 +705,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Radios whose login password was already changed in this session: key -> the password they have now. */
     private val dishChanged = mutableMapOf<String, String>()
     private val dishLimit = kotlinx.coroutines.sync.Semaphore(4)
+    private var dishGeneration=0L
+    private var dishTask:kotlinx.coroutines.Job?=null
+    private val verifiedDishes=mutableMapOf<String,String>()
+    private data class WirelessStage(val host:String,val ssid:String,val key:String,val at:Long)
+    private val wirelessStages=mutableMapOf<String,WirelessStage>()
+    private var passwordPilot:Pair<String,String>?=null
+    private val passwordDone=mutableMapOf<String,String>()
 
     fun setDishSelection(users: Set<String>) { dishSel.value = users }
 
     fun clearDishSession() {
+        dishGeneration++
+        dishTask?.cancel()
         dishCreds = null
         dishChanged.clear()
+        verifiedDishes.clear()
+        wirelessStages.clear()
+        passwordPilot=null
+        passwordDone.clear()
         dishRuns.value = emptyMap()
     }
 
@@ -672,24 +744,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun dishJob(
         keys: List<String>,
         target: (String) -> Triple<String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?>?,
-        work: suspend (String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?) -> DishRun
+        work: suspend (String,String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?) -> DishRun
     ) {
-        if (dishBusy.value) return
+        if (dishBusy.value || keys.isEmpty()) return
+        val scope=sectorData
+        val generation=dishGeneration
+        val router=activeConn()
+        val mode=outside.value
+        val targets=keys.distinct().associateWith(target)
+        val duplicates=targets.values.mapNotNull{it?.first}.groupingBy{it}.eachCount().filterValues{it>1}.keys
+        fun current()=scope===sectorData && generation==dishGeneration && router==activeConn() && mode==outside.value &&
+            router!=null && routeState.value in setOf("Local network","Connected via VPN")
+        if(!current())return
         dishBusy.value = true
-        keys.forEach { setRun(it, DishRun(0)) }
-        viewModelScope.launch {
+        targets.keys.forEach { setRun(it, DishRun(0)) }
+        dishTask=viewModelScope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             try {
                 kotlinx.coroutines.coroutineScope {
-                    keys.map { k ->
+                    targets.keys.map { k ->
                         async {
                             dishLimit.acquire()
                             try {
+                                if(!current())return@async
                                 setRun(k, DishRun(1))
-                                val t = target(k)
-                                val r = if (t == null) DishRun(3, tr("No address or login for this radio."))
-                                else try { work(t.first, t.second, t.third) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                val t = targets[k]
+                                val r = if (t == null || t.first in duplicates || target(k)!=t)
+                                    DishRun(3, tr("No address or login for this radio."))
+                                else try {
+                                    val result=work(k,t.first,t.second,t.third)
+                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                    result
+                                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                                 catch (e: Exception) { DishRun(3, friendly(e)) }
-                                setRun(k, r)
+                                if(current())setRun(k, r)
                             } finally { dishLimit.release() }
                         }
                     }.forEach { it.await() }
@@ -703,58 +790,117 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun dishTarget(key: String): Triple<String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?>? {
         val c = dishCreds ?: return null
         if (key.startsWith("sector:")) {
-            val sec = sectors.value.firstOrNull { it.num.toString() == key.removePrefix("sector:") } ?: return null
+            val sec = sectors.value.singleOrNull { it.num.toString() == key.removePrefix("sector:") && it.brand.equals("ubiquiti",true) } ?: return null
             val sc = sectorSecrets.get(sec.host) ?: return null
             return Triple(sec.host, sc, sectorSecrets)
         }
-        val host = subscribers.value.firstOrNull { it.username == key }?.info?.dishIp?.takeIf { it.isNotBlank() } ?: return null
+        val host = subscribers.value.singleOrNull { it.username == key }?.info?.dishIp?.takeIf { it.isNotBlank() } ?: return null
         val own = dishChanged[key]
-        return Triple(host, if (own != null) c.copy(password = own) else c, null)
+        return Triple(host, if (own != null) c.copy(password = own) else c, sectorSecrets)
     }
 
     /** Checks the login on every selected dish before anything is changed. */
     fun verifyDishes(users: List<String>, user: String, password: String) {
         if (dishBusy.value) return
-        dishCreds = com.ispmanager.app.data.SshCreds(user.trim(), password, 22)
-        dishChanged.clear()
-        dishJob(users, { dishTarget(it) }) { host, c, sec ->
+        val creds=com.ispmanager.app.data.SshCreds(user.trim(), password, 22)
+        if(dishCreds!=creds){verifiedDishes.clear();dishChanged.clear();passwordDone.clear();passwordPilot=null;wirelessStages.clear()}
+        dishCreds=creds
+        users.forEach{verifiedDishes.remove(it)}
+        val generation=dishGeneration
+        dishJob(users, { dishTarget(it) }) { k,host,c,sec ->
             val p = com.ispmanager.app.data.DishSsh.probe(host, c, sec)
+            if(generation==dishGeneration && dishTarget(k)?.first==host)verifiedDishes[k]=host
             DishRun(2, "", p.ssid, p.firmware, p.isStation)
         }
     }
 
     /** Read only: shows what the radio keeps for its users, to find out why a change was not applied. */
+    private fun verifiedTarget(k:String)=dishTarget(k)?.takeIf {
+        k.startsWith("sector:") || verifiedDishes[k]==it.first
+    }
+
     fun inspectDishes(users: List<String>) {
-        dishJob(users, { dishTarget(it) }) { host, c, sec ->
-            DishRun(2, com.ispmanager.app.data.DishSsh.inspect(host, c, sec))
+        dishJob(users, { verifiedTarget(it) }) { k,host,c,sec ->
+            DishRun(2, com.ispmanager.app.data.DishSsh.inspect(host, c, sec),
+                dishRuns.value[k]?.ssid.orEmpty())
         }
+    }
+
+    fun passwordVerified(user:String,password:String)=passwordDone[user]==password && verifiedTarget(user)!=null
+    fun wirelessStaged(user:String,ssid:String,key:String):Boolean {
+        val stage=wirelessStages[user] ?: return false
+        return stage.host==verifiedTarget(user)?.first && stage.ssid==ssid && stage.key==key &&
+            android.os.SystemClock.elapsedRealtime()-stage.at in 0L..780000L
     }
 
     fun changeDishPassword(users: List<String>, newPassword: String) {
-        dishCreds ?: return
-        dishJob(users, { dishTarget(it) }) { host, c, sec ->
-            com.ispmanager.app.data.DishSsh.changePassword(host, c, newPassword, sec)
-            logAct(tr("Dish password changed on %s", host), "dish.password")
-            DishRun(2, tr("Password changed"))
+        if(dishBusy.value || dishCreds==null)return
+        val pending=users.distinct().filterNot{passwordVerified(it,newPassword)}
+        if(pending.isEmpty())return
+        val pilot=passwordPilot
+        if(pending.size>1 && (pilot==null || pilot.second!=newPassword || !passwordVerified(pilot.first,newPassword))) {
+            message.value=if(language.value==Lang.AR)"اختبر كلمة المرور على صحن واحد أولاً." else "Verify the password on one radio first."
+            return
         }
-        // Each radio that took the new password is remembered with it; the others keep the old one.
-        viewModelScope.launch {
-            while (dishBusy.value) kotlinx.coroutines.delay(500)
-            users.forEach { if (dishRuns.value[it]?.state == 2 && dishRuns.value[it]?.message == tr("Password changed")) dishChanged[it] = newPassword }
+        val generation=dishGeneration
+        dishJob(pending, { verifiedTarget(it) }) { k,host,c,sec ->
+            com.ispmanager.app.data.DishSsh.changePassword(host, c, newPassword, sec)
+            if(generation==dishGeneration && verifiedTarget(k)?.first==host){
+                dishChanged[k]=newPassword
+                passwordDone[k]=newPassword
+                if(pending.size==1)passwordPilot=k to newPassword
+                logAct(tr("Dish password changed on %s", host), "dish.password")
+            }
+            DishRun(2, tr("Password changed"))
         }
     }
 
+    fun sectorWirelessReady(num:Int,ssid:String,key:String):Boolean {
+        val members=subscribers.value.filter{it.info.sector==num}
+        return members.isNotEmpty() && members.all{wirelessStaged(it.username,ssid,key)}
+    }
+
     fun stageDishWireless(keys: List<String>, ssid: String, key: String) {
-        dishJob(keys, { dishTarget(it) }) { host, c, sec ->
+        if(dishBusy.value || keys.isEmpty())return
+        if(keys.filter{it.startsWith("sector:")}.any{
+            val num=it.removePrefix("sector:").toIntOrNull()
+            num==null || !sectorWirelessReady(num,ssid,key)
+        }){
+            message.value=if(language.value==Lang.AR)"يجب تطبيق الإعدادات على كل المستقبلات المسجلة في السكتر أولاً." else "Stage all registered receivers of the sector first."
+            return
+        }
+        val generation=dishGeneration
+        val pending=keys.distinct().filterNot{wirelessStaged(it,ssid,key)}
+        if(pending.isEmpty())return
+        if(pending.any{wirelessStages.containsKey(it)}){
+            message.value=if(language.value==Lang.AR)"هناك تعديل سابق غير محسوم. تحقق من الأجهزة قبل إعادة المحاولة." else "A previous change is unresolved. Check the radios before retrying."
+            return
+        }
+        dishJob(pending, { verifiedTarget(it) }) { k,host,c,sec ->
+            val probe=com.ispmanager.app.data.DishSsh.probe(host,c,sec)
+            check(if(k.startsWith("sector:"))probe.isAccessPoint else probe.isStation) { "Unexpected radio mode" }
+            val at=android.os.SystemClock.elapsedRealtime()
             com.ispmanager.app.data.DishSsh.stageWireless(host, c, ssid, key, sec)
+            if(generation==dishGeneration && verifiedTarget(k)?.first==host)
+                wirelessStages[k]=WirelessStage(host,ssid,key,at)
             DishRun(2, tr("Applied, not saved. Reverts by itself in 15 minutes."))
         }
     }
 
-    fun confirmDishWireless(keys: List<String>, ssid: String) {
-        dishJob(keys, { dishTarget(it) }) { host, c, sec ->
-            com.ispmanager.app.data.DishSsh.confirmWireless(host, c, ssid, sec)
-            logAct(tr("Wireless settings saved on %s", host), "dish.wireless")
+    fun confirmDishWireless(keys: List<String>, ssid: String,key:String) {
+        if(dishBusy.value || keys.isEmpty())return
+        if(keys.any{!wirelessStaged(it,ssid,key)}){
+            message.value=if(language.value==Lang.AR)"لم يتأكد تطبيق الإعدادات على جميع الأجهزة أو انتهت المهلة." else "Not all radios are staged, or the confirmation window expired."
+            return
+        }
+        val generation=dishGeneration
+        dishJob(keys, { verifiedTarget(it) }) { k,host,c,sec ->
+            check(wirelessStaged(k,ssid,key)) { "Wireless confirmation expired" }
+            com.ispmanager.app.data.DishSsh.confirmWireless(host, c, ssid, key, sec)
+            if(generation==dishGeneration){
+                wirelessStages.remove(k)
+                logAct(tr("Wireless settings saved on %s", host), "dish.wireless")
+            }
             DishRun(2, tr("Saved"))
         }
     }
@@ -769,14 +915,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Why the last add-on request failed, shown on the screen until the next one works. */
     val addonError = MutableStateFlow<String?>(null)
 
-    fun loadAddons() = exec { a ->
+    private val addonLock=kotlinx.coroutines.sync.Mutex()
+    private fun addonOp(ok:String?=null,block:suspend (RouterApi)->Unit)=exec(ok){a->
+        addonLock.lock()
+        try { if(apiCache?.second===a)block(a) } finally { addonLock.unlock() }
+    }
+
+    fun loadAddons() = addonOp { a ->
         try {
-            addons.value = a.addonSnapshot()
-            addonError.value = null
+            addons.readFor(a){a.addonSnapshot()}
+            if(apiCache?.second===a)addonError.value = null
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            addonError.value = e.message ?: tr("Request failed")
+            if(apiCache?.second===a)addonError.value = e.message ?: tr("Request failed")
             throw e
         }
     }
@@ -784,17 +936,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun addonStates(): Map<String, AddonState> = addons.value?.let { Addons.states(it) }.orEmpty()
 
     /** Turns an add-on on or off. The state is read again afterwards, also when the router refused part of it. */
-    fun refreshAddonSettings() = exec(tr("Settings updated")) { api ->
+    fun refreshAddonSettings() = addonOp(tr("Settings updated")) { api ->
         api.refreshAddonSettings()
-        addons.value = api.addonSnapshot()
-        addonError.value = null
+        addons.readFor(api){api.addonSnapshot()}
+        if(apiCache?.second===api)addonError.value = null
     }
 
     fun setAddon(id: String, on: Boolean, title: String) {
-        val states = addonStates()
-        exec(if (on) tr("Turned on: %s", title) else tr("Turned off: %s", title)) { a ->
+        addonOp(if (on) tr("Turned on: %s", title) else tr("Turned off: %s", title)) { a ->
             try {
-                if (on) a.enableAddon(id) else a.disableAddon(id, Addons.keepLists(id, states))
+                if (on) a.enableAddon(id) else {
+                    val live=Addons.states(a.addonSnapshot())
+                    if(apiCache?.second!==a)return@addonOp
+                    a.disableAddon(id,Addons.keepLists(id,live))
+                }
+                if(apiCache?.second!==a)return@addonOp
                 addonError.value = null
                 logAct(
                     if (on) tr("Turned on add-on: %s", title) else tr("Turned off add-on: %s", title),
@@ -803,19 +959,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                addonError.value = e.message ?: tr("Request failed")
+                if(apiCache?.second===a)addonError.value = e.message ?: tr("Request failed")
                 throw e
             } finally {
-                try { addons.value = a.addonSnapshot() } catch (e: Exception) { /* keep the old state on screen */ }
+                try { addons.readFor(a){a.addonSnapshot()} } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (_:Exception){if(apiCache?.second===a)addons.value=null}
             }
         }
     }
 
     /** The hotspot-sharing block on one port of the router. */
     fun setTtlBlock(iface: String, on: Boolean) {
-        exec(if (on) tr("Hotspot sharing blocked on %s", iface) else tr("Hotspot sharing allowed again on %s", iface)) { a ->
+        addonOp(if (on) tr("Hotspot sharing blocked on %s", iface) else tr("Hotspot sharing allowed again on %s", iface)) { a ->
             try {
                 if (on) a.addTtlBlock(iface) else a.removeTtlBlock(iface)
+                if(apiCache?.second!==a)return@addonOp
                 addonError.value = null
                 logAct(
                     if (on) tr("Blocked hotspot sharing on %s", iface) else tr("Allowed hotspot sharing again on %s", iface),
@@ -824,10 +981,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                addonError.value = e.message ?: tr("Request failed")
+                if(apiCache?.second===a)addonError.value = e.message ?: tr("Request failed")
                 throw e
             } finally {
-                try { addons.value = a.addonSnapshot() } catch (e: Exception) { /* keep the old state on screen */ }
+                try { addons.readFor(a){a.addonSnapshot()} } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (_:Exception){if(apiCache?.second===a)addons.value=null}
             }
         }
     }
@@ -843,41 +1000,72 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return RouterApi(c).also { apiCache = c to it }
     }
 
-    private fun exec(ok: String? = null, onDone: (() -> Unit)? = null, block: suspend (RouterApi) -> Unit) {
+    private var paymentBusy=false
+    private fun exec(ok: String? = null, onDone: (() -> Unit)? = null, payment:Boolean=false, block: suspend (RouterApi) -> Unit) {
         val a = api()
         if (a == null) {
             message.value = tr(if(activeConn()==null) "Add a router in the router settings first." else routeState.value)
             return
         }
         viewModelScope.launch {
+            if(payment && paymentBusy){
+                message.value=if(language.value==Lang.AR)"هناك عملية دفع قيد التنفيذ" else "Payment in progress"
+                return@launch
+            }
+            if(payment) paymentBusy=true
+            runningOperations++
             loading.value = true
             try {
                 block(a)
+                if(apiCache?.second!==a)return@launch
                 ok?.let { message.value = it }
                 onDone?.invoke()
-            } catch (e: Exception) {
-                message.value = e.message ?: tr("Request failed")
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+                if(apiCache?.second===a) message.value = when(e){
+                    is com.ispmanager.app.data.RouterUnreachable -> if(language.value==Lang.AR) "تعذر الوصول إلى الراوتر. افحص الاتصال." else "Router unreachable. Check the connection."
+                    is com.ispmanager.app.data.RouterException -> if(e.code in listOf(401,403)) e.message ?: tr("Request failed") else tr("Router error %s.",e.code)
+                    is java.io.IOException, is org.json.JSONException -> tr("Request failed")
+                    else -> e.message?.takeIf{it.length<180 && !it.contains("Exception")} ?: tr("Request failed")
+                }
             } finally {
-                loading.value = false
+                if(payment) paymentBusy=false
+                runningOperations--
+                loading.value = runningOperations>0
             }
         }
     }
 
     private suspend fun load(a: RouterApi) {
+        loadLock.lock()
+        try { if(apiCache?.second===a) loadSnapshot(a) } finally { loadLock.unlock() }
+    }
+
+    private suspend fun loadSnapshot(a: RouterApi) {
         val secrets = a.listSecrets()
+        if(apiCache?.second !== a) return
         val active = a.listActive().associateBy { it.optString("name") }
+        if(apiCache?.second !== a) return
         val profs = a.listProfiles()
+        if (apiCache?.second !== a) return
         profiles.value = profs
         val prices = profs.mapNotNull { pr -> pr.price?.let { pr.name to it } }.toMap()
+        var downNow:Int?=null
         // Netwatch is optional: a missing permission must not break the client list.
         try {
             val (sec, dish) = a.watchLists()
+            if (apiCache?.second !== a) return
+            downNow=sec.count{it.isDown}
             sectors.value = sec.sortedBy { it.num }
             dishes.value = dish
-        } catch (e: Exception) {
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
             // keep the previous values
         }
-        try { freeQueues.value = a.listFreeQueues() } catch (e: Exception) { /* queue access is optional */ }
+        try {
+            val queues = a.listFreeQueues()
+            if (apiCache?.second !== a) return
+            freeQueues.value = queues
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { /* queue access is optional */ }
+        if (apiCache?.second !== a) return
         events.value = eventLog.all()
         subscribers.value = secrets.map { o ->
             val name = o.optString("name")
@@ -899,18 +1087,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 lastReason = o.optString("last-disconnect-reason")
             )
         }.sortedBy { it.label.lowercase() }
-        widget.save(subscribers.value.count { it.online }, subscribers.value.size, sectors.value.count { it.isDown })
-        StatusWidget.refresh(application)
+        lastRefresh.value=System.currentTimeMillis()
+        activeConn()?.let { c ->
+            StatusWidget.publish(application,c.id,subscribers.value.count{it.online},subscribers.value.size,
+                subscribers.value.count{!it.disabled && !it.online},downNow,wanLive.value?.takeIf{android.os.SystemClock.elapsedRealtime()-wanSampleAt in 0L..10000L})
+        }
     }
 
-    fun refresh() = exec { a -> load(a) }
+    fun refresh() = exec { a -> refreshOnce(a) }
+    private suspend fun refreshOnce(a:RouterApi) {
+        if(refreshing===a) return
+        refreshing=a
+        try { load(a) } finally { if(refreshing===a) refreshing=null }
+    }
 
     /** Refresh without the loading bar, used by the dashboard timer. */
-    fun refreshQuiet() {
+    suspend fun refreshQuiet() {
         val a = api() ?: return
-        viewModelScope.launch {
-            try { load(a) } catch (e: Exception) { /* the next tick tries again */ }
-        }
+        try { refreshOnce(a) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { /* the next visible tick tries again */ }
     }
 
     // ---- subscribers -------------------------------------------------------
@@ -962,9 +1157,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val rogueNow = MutableStateFlow<List<com.ispmanager.app.data.RogueDhcp>>(emptyList())
     val bridgeNames = MutableStateFlow<List<String>>(emptyList())
 
+    private suspend fun <T> MutableStateFlow<T>.readFor(a:RouterApi, read:suspend ()->T) {
+        routerRead({apiCache?.second===a},read){value=it}
+    }
+
     fun loadHotspot() = exec { a ->
-        hotspotInfo.value = a.hotspotInfo()
-        monitorInstalled.value = try { a.monitorInstalled() } catch (e: Exception) { null }
+        hotspotInfo.readFor(a){ a.hotspotInfo() }
+        monitorInstalled.readFor(a){ try { a.monitorInstalled() } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { null } }
     }
 
     // ---- hotspot: page templates (login/status/logout skins) -----------------------------
@@ -1006,6 +1205,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "logout.html" to com.ispmanager.app.data.buildLogoutPage(skin, data)
         )
         viewModelScope.launch {
+            runningOperations++
             loading.value = true
             try {
                 val directory = hotspotHtmlDirectoryOrDefault(a)
@@ -1019,10 +1219,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 logAct(tr("Hotspot pages pushed to the router"), "hotspot.pages_push", true)
                 onDone(Result.success(Unit))
-            } catch (e: Exception) {
+            } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) {
                 onDone(Result.failure(e))
             } finally {
-                loading.value = false
+                runningOperations--
+                loading.value = runningOperations>0
             }
         }
     }
@@ -1041,6 +1242,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         viewModelScope.launch {
+            runningOperations++
             loading.value = true
             try {
                 val directory = hotspotHtmlDirectoryOrDefault(a)
@@ -1050,10 +1252,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 logAct(tr("Hotspot pages restored"), "hotspot.pages_restore", true)
                 onDone(Result.success(Unit))
-            } catch (e: Exception) {
+            } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) {
                 onDone(Result.failure(e))
             } finally {
-                loading.value = false
+                runningOperations--
+                loading.value = runningOperations>0
             }
         }
     }
@@ -1067,40 +1270,41 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         exec(tr("Saved"), onDone) { a ->
             logAct(tr("Hotspot package saved: %s", name), "hotspot.package_save", true)
             a.saveHotspotProfile(existingId, name.trim(), rate.trim(), shared.trim())
-            hotspotInfo.value = a.hotspotInfo()
+            hotspotInfo.readFor(a){ a.hotspotInfo() }
         }
 
     fun deleteHsProfile(p: com.ispmanager.app.data.HotspotProfile) = exec(tr("Removed")) { a ->
         logAct(tr("Hotspot package removed: %s", p.name), "hotspot.package_remove", true)
         a.deleteHotspotProfile(p.id)
-        hotspotInfo.value = a.hotspotInfo()
+        hotspotInfo.readFor(a){ a.hotspotInfo() }
     }
 
     fun setLoginScript(p: com.ispmanager.app.data.HotspotProfile, on: Boolean) =
         exec(if (on) tr("Card script installed on %s", p.name) else tr("Card script removed from %s", p.name)) { a ->
             logAct(if (on) tr("Card script installed on %s", p.name) else tr("Card script removed from %s", p.name), "hotspot.card_script", true)
             if (on) a.installLoginScript(p) else a.removeLoginScript(p)
-            hotspotInfo.value = a.hotspotInfo()
+            hotspotInfo.readFor(a){ a.hotspotInfo() }
         }
 
     /** One step: the first-login script on every package that lacks it, and the monitor that ends expired cards. */
     fun activateValidity() = exec(tr("Validity activated")) { a ->
         logAct(tr("Validity activated"), "hotspot.validity", true)
-        a.listHotspotProfiles().filter { !it.hasOurScript }.forEach { a.installLoginScript(it) }
+        routerBatch(a.listHotspotProfiles().filter { !it.hasOurScript },{apiCache?.second===a},{a.installLoginScript(it)})
+        if(apiCache?.second!==a)return@exec
         a.installMonitor()
-        monitorInstalled.value = a.monitorInstalled()
-        hotspotInfo.value = a.hotspotInfo()
+        monitorInstalled.readFor(a){ a.monitorInstalled() }
+        hotspotInfo.readFor(a){ a.hotspotInfo() }
     }
 
     fun setExpiryMonitor(on: Boolean) = exec(if (on) tr("Expiry monitor installed") else tr("Expiry monitor removed")) { a ->
         logAct(if (on) tr("Expiry monitor installed") else tr("Expiry monitor removed"), "hotspot.monitor", true)
         if (on) a.installMonitor() else a.removeMonitor()
-        monitorInstalled.value = a.monitorInstalled()
+        monitorInstalled.readFor(a){ a.monitorInstalled() }
     }
 
     fun runHotspotTest() {
         hotspotTest.value = null
-        exec { a -> hotspotTest.value = a.runSelfTest() }
+        exec { a -> hotspotTest.readFor(a){ a.runSelfTest() } }
     }
 
     /** Writes every card that has been used into the sales ledger (once per card). */
@@ -1114,19 +1318,112 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Broadband: the sale is the day the month is marked paid. Marking it unpaid again takes it back out. */
-    private fun recordPayment(s: Subscriber, year: Int, month: Int, paid: Boolean) {
-        val id = "bb:" + s.username + ":" + year + "-" + month
-        sales.value = if (paid) salesStore.addNew(listOf(com.ispmanager.app.data.SaleEntry(id, LocalDate.now().toString(), com.ispmanager.app.data.SaleEntry.BROADBAND, s.info.net ?: 0.0, s.username)))
-        else salesStore.remove(id)
+    private fun paymentKey(s:Subscriber,year:Int,month:Int)="bb:"+s.username+":"+year+"-"+month
+
+    private fun billingChanged()=if(language.value==Lang.AR)
+        "تغيّرت بيانات الفوترة. حدّث القائمة وراجعها قبل المحاولة مجدداً."
+        else "Billing data changed. Refresh and review before retrying."
+
+    private fun changePayments(list:List<Subscriber>,year:Int,month:Int,paid:Boolean,onDone:(()->Unit)?=null) =
+        exec(onDone=onDone,payment=true) { a ->
+            val ledger=salesStore
+            val changes=list.filter { paymentChanges(it.info,year,month,paid) }
+            if(changes.isEmpty()){
+                message.value=if(language.value==Lang.AR)"لا توجد تغييرات" else "No changes"
+                return@exec
+            }
+            val shown=subscribers.value.associateBy { it.id }
+            check(changes.distinctBy { it.id }.size==changes.size &&
+                changes.all { shown[it.id]===it }) { billingChanged() }
+            val prices=a.listProfiles().mapNotNull { p -> p.price?.let { p.name to it } }.toMap()
+            if(apiCache?.second!==a)return@exec
+            val rows=a.paymentRows()
+            if(apiCache?.second!==a)return@exec
+            check(changes.all { paymentMatches(it,rows[it.id],prices[it.profile]) }) { billingChanged() }
+            val entries=ledger.checkedEntries().associateBy { it.id }
+            val before=changes.associate { sub ->
+                val key=paymentKey(sub,year,month)
+                val written=CommentCodec.paymentComment(sub.rawComment,year,month,paid)
+                check(CommentCodec.parse(written).isPaid(year,month)==paid) { billingChanged() }
+                sub.id to PaymentBefore(key,entries[key],written)
+            }
+            val completed=mutableListOf<Subscriber>()
+            undo.value=null
+            var uncertain=false
+            for(sub in changes){
+                if(apiCache?.second!==a)return@exec
+                try {
+                    a.patchSecret(sub.id,mapOf("comment" to before.getValue(sub.id).written))
+                    recordPayment(ledger,sub,year,month,paid)
+                    completed.add(sub)
+                } catch(e:kotlinx.coroutines.CancellationException){ throw e }
+                  catch(e:com.ispmanager.app.data.RouterUnreachable){
+                      uncertain=true
+                      break
+                  } catch(e:com.ispmanager.app.data.RouterException){
+                      if(changes.size==1)throw e
+                  }
+            }
+            if(apiCache?.second!==a)return@exec
+            val label=if(paid)tr("Marked paid") else tr("Marked unpaid")
+            val failed=changes.size-completed.size
+            if(completed.isNotEmpty()){
+                undo.value=UndoAction(label,snap(completed),before)
+                if(list.size==1){
+                    val sub=completed.single()
+                    logAct(if(paid)tr("%s: month %s marked paid",sub.label,month)
+                        else tr("%s: month %s marked unpaid",sub.label,month),"sub.paid")
+                } else logAct(tr("%s: %s subscribers",label,completed.size),"sub.bulk")
+            }
+            if(uncertain){
+                val count=completed.size
+                error(if(language.value==Lang.AR)
+                    "تأكدت $count عملية. انقطع الاتصال أثناء الدفع. حدّث القائمة وراجع السجل قبل التكرار."
+                    else "$count confirmed. Connection lost during payment. Refresh and check the ledger before retrying.")
+            }
+            message.value=if(list.size==1)tr("Payment updated") else
+                tr("%s: %s done",label,completed.size)+(if(failed>0)tr(", %s failed",failed) else "")
+            load(a)
+        }
+
+    private fun recordPayment(ledger:com.ispmanager.app.data.SalesStore,s: Subscriber, year: Int, month: Int, paid: Boolean) {
+        val id = paymentKey(s,year,month)
+        val updated = if (paid) ledger.addNew(listOf(com.ispmanager.app.data.SaleEntry(id, LocalDate.now().toString(), com.ispmanager.app.data.SaleEntry.BROADBAND, s.info.net ?: 0.0, s.username)))
+        else ledger.remove(id)
+        if(ledger===salesStore)sales.value=updated
     }
 
-    fun loadCards() = exec { a -> cards.value = a.listCards().also { recordCardSales(it) } }
-
-    fun deleteCards(list: List<com.ispmanager.app.data.HotspotCard>) = exec(tr("Removed")) { a ->
-        logAct(tr("%s hotspot cards removed", list.size), "hotspot.cards_remove")
+    private suspend fun refreshCards(a:RouterApi) {
+        val list=a.listCards()
+        if(apiCache?.second!==a)return
         recordCardSales(list)
-        list.forEach { a.deleteHotspotUser(it.id) }
-        cards.value = a.listCards()
+        cards.value=list
+    }
+    fun loadCards() = exec { a -> refreshCards(a) }
+
+    fun deleteCards(router:String?,list: List<com.ispmanager.app.data.HotspotCard>) = exec { a ->
+        check(router!=null && router==a.connection().id && list.isNotEmpty() && list.map{it.id}.distinct().size==list.size)
+        var removed=0
+        try {
+            routerBatch(list,{apiCache?.second===a},{ card ->
+                a.deleteExpiredCard(card){ live ->
+                    check(apiCache?.second===a)
+                    recordCardSales(listOf(live))
+                }
+            }){removed=it}
+        } finally {
+            if(apiCache?.second===a && removed>0)
+                logAct(tr("%s hotspot cards removed", removed), "hotspot.cards_remove")
+        }
+        if(apiCache?.second!==a)return@exec
+        refreshCards(a)
+        message.value=tr("%s hotspot cards removed",removed)
+    }
+
+    internal fun recordCardBeforeMutation(a:RouterApi,card:com.ispmanager.app.data.HotspotCard) {
+        check(activeConn()?.forMode(outside.value)==a.connection() &&
+            routeState.value in setOf("Local network","Connected via VPN"))
+        recordCardSales(listOf(card))
     }
 
     /** Cards worked out on the phone and shown in the A4 preview. Nothing is on the router until [sendCardDraft]. */
@@ -1134,7 +1431,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Works out the user names and passwords on the phone. Returns an error text, or null when the draft is ready. */
     fun draftCards(spec: CardSpec): String? {
-        val batch = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
+        if(spec.count !in 1..500 || spec.nameLen !in 3..12 || spec.nameMode !in 0..2 ||
+            spec.passMode !in 0..2 || spec.passMode2 !in 0..2 || (spec.passMode==1 && spec.passLen !in 3..12) ||
+            spec.validityValue !in 1..36500 || com.ispmanager.app.data.CardCodec.validitySeconds(spec.validity())==null ||
+            spec.prefix.length>6 || spec.prefix.any { it.code !in 33..126 } ||
+            spec.profile.isBlank() || (spec.limitHours!=null && spec.limitHours<=0) ||
+            (spec.limitMb!=null && spec.limitMb<=0))
+            return if(language.value==Lang.AR) "راجع عدد البطاقات والرموز والصلاحية والحدود." else "Check card count, codes, validity and limits."
+        if(spec.price.isNotBlank() && com.ispmanager.app.data.CardCodec.priceNumber(spec.price)==null)
+            return if(language.value==Lang.AR) "اكتب سعراً رقمياً صالحاً مع العملة." else "Enter a valid numeric price with its currency."
+        val batch = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))+
+            "-"+java.util.UUID.randomUUID().toString().take(8)
         val rnd = java.security.SecureRandom()
         fun pick(len: Int, chars: String) = buildString { repeat(len) { append(chars[rnd.nextInt(chars.length)]) } }
         val seen = HashSet<String>()
@@ -1153,65 +1460,85 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Writes the drafted cards to the router one by one, so a failure in the middle keeps the ones already made. */
+    private var sendingDraft:CardDraft?=null
     fun sendCardDraft(onDone: () -> Unit) {
         val d = cardDraft.value ?: return
-        exec(null, { cardDraft.value = null; onDone() }) { a ->
-            val spec = d.spec
-            if (spec.price.isNotBlank()) cardStore.saveUnit(com.ispmanager.app.data.CardCodec.priceUnit(spec.price))
-            val taken = a.hotspotUserNames().toSet()
-            if (d.codes.any { it.first in taken }) {
-                throw IllegalStateException(tr("A code is already used on the router. Go back and make the preview again."))
-            }
-            var made = 0
+        if(sendingDraft!=null)return
+        exec(null, { if(cardDraft.value===d){cardDraft.value=null;onDone()} }) { a ->
+            if(sendingDraft!=null || cardDraft.value!==d)return@exec
+            sendingDraft=d
+            val spec=d.spec
+            var made=0
+            fun current()=apiCache?.second===a && cardDraft.value===d && sendingDraft===d
             try {
-                for ((name, pass) in d.codes) {
-                    a.addCard(name, pass, spec.profile, spec.validity(), d.batch, spec.price, spec.limitUptime(), spec.limitBytes())
-                    made++
-                    cardProgress.value = made to d.codes.size
+                val profile=a.listHotspotProfiles().singleOrNull { it.name==spec.profile }
+                if(!current())return@exec
+                check(profile?.hasOurScript==true) { tr("Check profile and login script") }
+                val monitor=a.monitorInstalled()
+                if(!current())return@exec
+                check(monitor) { tr("Install the expiry monitor first (Status tab). Without it the cards do not end.") }
+                val taken=a.hotspotUserNames().toSet()
+                if(!current())return@exec
+                if(d.codes.any { it.first in taken })
+                    throw IllegalStateException(tr("A code is already used on the router. Go back and make the preview again."))
+                if(spec.price.isNotBlank())cardStore.saveUnit(com.ispmanager.app.data.CardCodec.priceUnit(spec.price))
+                routerBatch(d.codes,::current,{ (name,pass) ->
+                    a.addCard(name,pass,spec.profile,spec.validity(),d.batch,spec.price,spec.limitUptime(),spec.limitBytes())
+                }) { count ->
+                    made=count
+                    cardProgress.value=count to d.codes.size
                 }
             } finally {
-                cardProgress.value = null
-                if (made > 0) {
-                    logAct(tr("%s hotspot cards created", made), "hotspot.cards_create")
-                    message.value = tr("%s cards created", made)
+                if(sendingDraft===d){
+                    sendingDraft=null
+                    cardProgress.value=null
                 }
-                cards.value = a.listCards()
+                if(made>0 && apiCache?.second===a){
+                    logAct(tr("%s hotspot cards created", made), "hotspot.cards_create")
+                    message.value=tr("%s cards created",made)
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    try { refreshCards(a) }
+                    catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(_:Exception){
+                        if(apiCache?.second===a)message.value=tr("%s cards created",made)+" · "+tr("Request failed")
+                    }
+                }
             }
         }
     }
 
-    fun loadBindings() = exec { a -> bindings.value = a.listBindings() }
+    fun loadBindings() = exec { a -> bindings.readFor(a){ a.listBindings() } }
 
     fun saveBinding(id: String?, address: String, mac: String, comment: String, onDone: () -> Unit = {}) =
         exec(tr("Saved"), onDone) { a ->
             logAct(tr("Hotspot bypass saved: %s", address.ifBlank { mac }), "hotspot.bypass_save", true)
             a.saveBinding(id, address.trim(), CommentCodec.normalizeMac(mac).takeIf { mac.isNotBlank() }.orEmpty(), "bypassed", comment.trim())
-            bindings.value = a.listBindings()
+            bindings.readFor(a){ a.listBindings() }
         }
 
     fun removeBinding(b: com.ispmanager.app.data.Binding) = exec(tr("Removed")) { a ->
         logAct(tr("Hotspot bypass removed: %s", b.address.ifBlank { b.mac }), "hotspot.bypass_remove", true)
         a.deleteBinding(b.id)
-        bindings.value = a.listBindings()
+        bindings.readFor(a){ a.listBindings() }
     }
 
     fun loadDhcpGuards() = exec { a ->
-        dhcpGuards.value = try { a.listDhcpGuards() } catch (e: Exception) { emptyList() }
-        rogueNow.value = a.rogueDhcp()
-        bridgeNames.value = a.bridgeNames()
+        dhcpGuards.readFor(a){ try { a.listDhcpGuards() } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { emptyList() } }
+        rogueNow.readFor(a){ a.rogueDhcp() }
+        bridgeNames.readFor(a){ a.bridgeNames() }
     }
 
     fun addDhcpGuard(iface: String, extraValid: List<String>) = exec(tr("DHCP guard added on %s", iface)) { a ->
         logAct(tr("DHCP guard added on %s", iface), "hotspot.dhcp_guard_add", true)
         a.addDhcpGuard(iface, extraValid)
-        dhcpGuards.value = a.listDhcpGuards()
+        dhcpGuards.readFor(a){ a.listDhcpGuards() }
     }
 
     fun removeDhcpGuard(g: com.ispmanager.app.data.DhcpGuard) = exec(tr("Removed")) { a ->
         logAct(tr("DHCP guard removed on %s", g.iface), "hotspot.dhcp_guard_remove", true)
         a.deleteDhcpGuard(g.id)
-        dhcpGuards.value = a.listDhcpGuards()
-        rogueNow.value = a.rogueDhcp()
+        dhcpGuards.readFor(a){ a.listDhcpGuards() }
+        rogueNow.readFor(a){ a.rogueDhcp() }
     }
 
     // ---- discovery: devices the router sees, and radios on the phone's own network ------------
@@ -1249,6 +1576,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         load(a)
     }
 
+    private var lanScanJob:kotlinx.coroutines.Job?=null
+    private var lanReadJob:kotlinx.coroutines.Job?=null
     fun scanLan() {
         if (lanScanning.value) return
         val net = com.ispmanager.app.data.LanScan.localNetwork(application)
@@ -1259,13 +1588,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         lanNetwork.value = net.first + "/" + net.second
         lanScanning.value = true
         lanProgress.value = 0f
-        viewModelScope.launch {
+        lanScanJob=viewModelScope.launch {
             try {
                 val ips = com.ispmanager.app.data.LanScan.hosts(net.first, net.second)
                 lanHosts.value = com.ispmanager.app.data.LanScan.scan(ips, com.ispmanager.app.data.LanScan.broadcast(net.first, net.second)) { lanProgress.value = it }
                     .sortedWith(compareByDescending<com.ispmanager.app.data.LanHost> { it.looksLikeRadio }.thenBy { it.ip.split(".").fold(0L) { a, p -> a * 256 + (p.toLongOrNull() ?: 0) } })
                 lanScanned.value = true
-            } catch (e: Exception) {
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch (e: Exception) {
                 message.value = friendly(e)
             } finally {
                 lanScanning.value = false
@@ -1278,7 +1608,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (lanLoginBusy.value != null) return
         val creds = com.ispmanager.app.data.SshCreds(user.trim(), password, 22)
         lanLoginBusy.value = ip
-        viewModelScope.launch {
+        lanReadJob=viewModelScope.launch {
             try {
                 val who = com.ispmanager.app.data.DishSsh.identify(ip, creds)
                 lanCreds = creds
@@ -1299,7 +1629,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (lanLoginBusy.value != null) return
         val creds = com.ispmanager.app.data.SshCreds(user.trim(), password, 22)
         val targets = lanHosts.value.filter { it.kind == com.ispmanager.app.data.RadioKind.UBIQUITI }.map { it.ip }
-        viewModelScope.launch {
+        lanReadJob=viewModelScope.launch {
             for (ip in targets) {
                 lanLoginBusy.value = ip
                 try {
@@ -1326,27 +1656,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reloadSectorReports() { sectorReports.value = sectorStore.all() }
 
-    fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean) = exec(tr("Payment updated")) { a ->
-        offerUndo(tr("Payment of %s", s.label), listOf(s))
-        logAct(if (paid) tr("%s: month %s marked paid", s.label, month) else tr("%s: month %s marked unpaid", s.label, month), "sub.paid")
-        a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
-        recordPayment(s, year, month, paid)
-        load(a)
-    }
+    fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean) =
+        changePayments(listOf(s),year,month,paid)
 
     fun setDisabled(s: Subscriber, disabled: Boolean) =
         exec(if (disabled) tr("Subscriber disabled") else tr("Subscriber enabled")) { a ->
+            a.patchSecret(s.id, mapOf("disabled" to disabled.toString()))
+            if(apiCache?.second!==a)return@exec
             offerUndo(tr("Account of %s", s.label), listOf(s))
             logAct(if (disabled) tr("%s: disabled", s.label) else tr("%s: enabled", s.label), "sub.disable")
-            a.patchSecret(s.id, mapOf("disabled" to disabled.toString()))
             if (disabled && s.online) a.kick(s.username)
             load(a)
         }
 
     fun changeProfile(s: Subscriber, profile: String) = exec(tr("Speed changed to %s", profile)) { a ->
+        a.patchSecret(s.id, mapOf("profile" to profile))
+        if(apiCache?.second!==a)return@exec
         offerUndo(tr("Speed of %s", s.label), listOf(s))
         logAct(tr("%s: speed %s -> %s", s.label, s.profile, profile), "sub.speed")
-        a.patchSecret(s.id, mapOf("profile" to profile))
         if (s.online) a.kick(s.username)
         load(a)
     }
@@ -1400,11 +1727,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         exec(null, onDone) { a ->
             var done = 0
             var failed = 0
-            offerUndo(label, list)
+            val completed=mutableListOf<Subscriber>()
+            undo.value=null
             logAct(tr("%s: %s subscribers", label, list.size), "sub.bulk")
             for (s in list) {
-                try { step(a, s); done++ } catch (e: Exception) { failed++ }
+                if(apiCache?.second!==a)return@exec
+                try { step(a, s); completed.add(s); done++ } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { failed++ }
             }
+            if(apiCache?.second!==a)return@exec
+            if(completed.isNotEmpty())undo.value=UndoAction(label,snap(completed))
             message.value = tr("%s: %s done", label, done) + if (failed > 0) tr(", %s failed", failed) else ""
             load(a)
         }
@@ -1422,10 +1753,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     fun bulkPaid(list: List<Subscriber>, year: Int, month: Int, paid: Boolean, onDone: () -> Unit) =
-        bulk(list, if (paid) tr("Marked paid") else tr("Marked unpaid"), onDone) { a, s ->
-            a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
-            recordPayment(s, year, month, paid)
-        }
+        changePayments(list,year,month,paid,onDone)
 
     fun bulkSector(list: List<Subscriber>, sector: Int, onDone: () -> Unit) =
         bulk(list, tr("Moved to Sector %s", sector), onDone) { a, s ->
@@ -1521,7 +1849,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         if (now - gatewayAt > 60_000 || (monitorGateway.value == null && now - gatewayAt > 15_000)) {
             gatewayAt = now
-            try { monitorGateway.value = a.defaultGateway() } catch (e: Exception) { /* keep the last one */ }
+            try {
+                val gateway=a.defaultGateway()
+                if(apiCache?.second!==a) return
+                monitorGateway.value=gateway
+            } catch(e:kotlinx.coroutines.CancellationException){throw e} catch(_:Exception){}
         }
         val targets = mapOf(
             "google" to "8.8.8.8",
@@ -1556,7 +1888,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }.awaitAll()
         }
-        monitor.value = readings.toMap()
+        if(apiCache?.second===a) monitor.value = readings.toMap().filterKeys {
+            it!="custom" || targets["custom"]==monitorCustom.value.second
+        }
     }
 
     // ---- profiles ----------------------------------------------------------
@@ -1596,8 +1930,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun resolveWan(a: RouterApi): String? {
         val chosen = appPrefs.wanPort
         if (chosen.isNotBlank()) return chosen
-        return try { a.defaultRouteInterface() } catch (e: Exception) { null }
-            ?: try { a.listPorts().firstOrNull { it.type == "ether" && it.running }?.name } catch (e: Exception) { null }
+        return try { a.defaultRouteInterface() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+            ?: try { a.listPorts().firstOrNull { it.type == "ether" && it.running }?.name } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
     }
 
     fun capacity()=application.getSharedPreferences(application.accountFile("line_mbps"),0).getString(activeId.value.orEmpty(),"").orEmpty()
@@ -1608,6 +1942,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         appPrefs.wanPort = name
         wanName.value = null
         wanHistory.value = emptyList()
+        wanLive.value=null
+        wanSampleAt=0L
     }
 
     /** First load of the dashboard; after that call [tickDashboard] every couple of seconds. */
@@ -1618,7 +1954,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     } catch (_: Exception) { null }
 
     suspend fun loadDashboard() {
+        dashError.value = null
         wanHistory.value = emptyList()
+        wanLive.value=null
+        wanSampleAt=0L
         wanName.value = null
         dashTick = 0
         tickDashboard()
@@ -1628,22 +1967,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val WAN_SAMPLES = 450
 
     suspend fun tickDashboard() {
-        val a = api() ?: return
+        val a = api() ?: run { wanLive.value=null;return }
         try {
-            if (wanName.value == null) wanName.value = resolveWan(a)
+            if (wanName.value == null) {
+                val chosen=appPrefs.wanPort
+                val resolved=resolveWan(a)
+                if(apiCache?.second!==a || chosen!=appPrefs.wanPort) return
+                wanName.value=resolved
+            }
             val wan = wanName.value
             if (wan != null) {
                 val t = a.trafficNow(listOf(wan))[wan]
                 // On the WAN port, rx is what comes in from the provider (download).
+                if(apiCache?.second!==a || wanName.value!=wan) return
+                wanLive.value=t
+                if(t!=null)wanSampleAt=android.os.SystemClock.elapsedRealtime()
+                else wanSampleAt=0L
                 if (t != null) wanHistory.value = (wanHistory.value + (t.first to t.second)).takeLast(WAN_SAMPLES)
-            }
+            } else { wanLive.value=null;wanSampleAt=0L }
             if (dashTick % 5 == 0) {
-                resource.value = a.resources()
+                val start=android.os.SystemClock.elapsedRealtime()
+                val sample=a.resources()
+                if(apiCache?.second!==a) return
+                routerLatencyMs.value=android.os.SystemClock.elapsedRealtime()-start
+                resource.value = sample
                 updateTopUsers(a)
+                if(apiCache?.second!==a)return
             }
             dashError.value = null
-        } catch (e: Exception) {
-            dashError.value = e.message ?: tr("Request failed")
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (apiCache?.second !== a) return
+            routerLatencyMs.value=null
+            wanLive.value=null
+            wanSampleAt=0L
+            dashError.value = when ((e as? com.ispmanager.app.data.RouterException)?.code) {
+                401 -> tr("Wrong username or password (401).")
+                403 -> tr("This user has no permission for that action (403).")
+                else -> if (language.value == Lang.AR) "تعذر تحديث بيانات الراوتر. سنحاول مجدداً تلقائياً."
+                        else "Could not refresh router data. Retrying automatically."
+            }
         }
         dashTick++
     }
@@ -1653,13 +2016,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (online.isEmpty()) { topUsers.value = emptyList(); return }
         try {
             val traffic = a.trafficNow(online.map { "<pppoe-${it.username}>" })
+            if(apiCache?.second!==a)return
             topUsers.value = online.mapNotNull { s ->
                 val t = traffic["<pppoe-${s.username}>"] ?: return@mapNotNull null
                 // On a PPPoE server interface, tx goes to the subscriber (their download).
                 TopUser(s.id, s.label, down = t.second, up = t.first)
             }.sortedByDescending { it.down + it.up }.filter { it.down + it.up > 0 }.take(5)
-        } catch (e: Exception) {
-            topUsers.value = emptyList()
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            if(apiCache?.second===a)topUsers.value = emptyList()
         }
     }
 
@@ -1674,8 +2038,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val name = "<pppoe-$username>"
         try {
             val t = a.trafficNow(listOf(name))[name] ?: return
+            if(apiCache?.second!==a)return
             subTraffic.value = (subTraffic.value + (t.second to t.first)).takeLast(40)
-        } catch (e: Exception) {
+        } catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch (e: Exception) {
             // The session may have just ended; the next tick shows it.
         }
     }
@@ -1686,14 +2052,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun loadPorts() {
         val a = api() ?: return
         try {
-            ports.value = a.listPorts()
+            val items=a.listPorts()
+            if(apiCache?.second!==a)return
+            ports.value=items
             portHistory.value = emptyMap()
-            resource.value = a.resources()
-            portError.value = null
-        } catch (e: Exception) {
-            portError.value = e.message ?: tr("Cannot read ports")
+            resource.readFor(a){a.resources()}
+            if(apiCache?.second===a)portError.value = null
+        } catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch (e: Exception) {
+            if(apiCache?.second===a)portError.value = e.message ?: tr("Cannot read ports")
         }
-        tickPorts()
+        if(apiCache?.second===a)tickPorts()
     }
 
     suspend fun tickPorts() {
@@ -1703,7 +2072,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val running = current.filter { it.running }.map { it.name }
             val traffic = a.trafficNow(running)
+            if(apiCache?.second!==a || ports.value!==current)return
             val ether = a.ethernetStatus(current.filter { it.type == "ether" && it.running }.map { it.name })
+            if(apiCache?.second!==a || ports.value!==current)return
             val history = portHistory.value.toMutableMap()
             ports.value = current.map { p ->
                 val t = traffic[p.name]
@@ -1717,22 +2088,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             portHistory.value = history
-            if (++portTick % 5 == 0) resource.value = a.resources()
-            portError.value = null
-        } catch (e: Exception) {
-            portError.value = e.message ?: tr("Cannot read ports")
+            if (++portTick % 5 == 0) resource.readFor(a){a.resources()}
+            if(apiCache?.second===a)portError.value = null
+        } catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch (e: Exception) {
+            if(apiCache?.second===a)portError.value = e.message ?: tr("Cannot read ports")
         }
     }
 
     // ---- backup, events ------------------------------------------------------
 
     fun createBackup() = exec(tr("Backup saved on the router")) { a ->
-        val name = "isp-app-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
-        a.createBackup(name)
-        backups.value = a.listBackupFiles()
+        val started=com.ispmanager.app.data.BackupGate.exclusive {
+            val name="isp-app-"+LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))+"-"+java.util.UUID.randomUUID().toString().take(6)
+            a.createBackup(name)
+            if(apiCache?.second!==a)return@exclusive
+            val files=a.listBackupFiles()
+            if(apiCache?.second!==a)return@exclusive
+            backups.value=files
+            check(com.ispmanager.app.data.backupPairExists(files,name)){
+                phrase("تعذر تأكيد اكتمال ملفي النسخة. راجع الملفات قبل إعادة المحاولة.","Both backup files could not be verified. Check Files before retrying.")
+            }
+        }
+        check(started){phrase("توجد عملية نسخ أو استعادة قيد التنفيذ.","A backup or restore is already running.")}
     }
 
-    fun loadBackups() = exec { a -> backups.value = a.listBackupFiles() }
+    fun loadBackups() = exec { a -> backups.readFor(a){a.listBackupFiles()} }
 
     fun refreshEvents() {
         events.value = eventLog.all()
@@ -1799,10 +2180,48 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearRouterData() {
+        clearReport()
+        routerLatencyMs.value=null
+        lastRefresh.value=null
+        monitor.value=emptyMap()
+        monitorGateway.value=null
+        gatewayAt=0L
+        dashError.value = null
+        undo.value=null
+        freeQueues.value=emptyList()
+        clearSubTraffic()
+        wanSampleAt=0L
+        backups.value=emptyList()
+        cards.value=emptyList()
+        bindings.value=emptyList()
         salesStore=salesFor(activeId.value)
         sales.value=salesStore.all()
         hotspotInfo.value=null
         cardDraft.value=null
+        sendingDraft=null
+        cardProgress.value=null
+        monitorInstalled.value=null
+        hotspotTest.value=null
+        dhcpGuards.value=emptyList()
+        rogueNow.value=emptyList()
+        bridgeNames.value=emptyList()
+        sectorData=com.ispmanager.app.data.SectorData(application,activeId.value,connections.value.map{it.id})
+        sectorBusy.value=null
+        sectorReports.value=sectorStore.all()
+        clearDishSession()
+        dishSel.value=emptySet()
+        lanScanJob?.cancel()
+        lanNetwork.value=""
+        lanReadJob?.cancel()
+        lanHosts.value=emptyList()
+        lanScanned.value=false
+        lanProgress.value=0f
+        lanLoginBusy.value=null
+        clearLanSession()
+        addonError.value=null
+        portHistory.value=emptyMap()
+        portError.value=null
+        portTick=0
         ports.value=emptyList()
         addons.value=null
         apiCache = null
@@ -1813,6 +2232,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         resource.value = null
         wanName.value = null
         wanHistory.value = emptyList()
+        wanLive.value=null
+        wanSampleAt=0L
         topUsers.value = emptyList()
     }
 

@@ -88,7 +88,8 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
     // Live traffic of this subscriber's PPPoE session, refreshed every 2 seconds while the page is open.
     val username = s?.username
     val online = s?.online == true
-    LaunchedEffect(username, online) {
+    val trafficRouter by vm.activeId.collectAsStateWithLifecycle()
+    VisibleUpdates(trafficRouter,username,online) {
         vm.clearSubTraffic()
         if (username != null && online) {
             while (true) {
@@ -397,7 +398,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
             AlertDialog(
                 onDismissRequest = { confirmDelete = false },
                 title = { Text(tr("Delete %s?", s.label)) },
-                text = { Text("The PPP secret is removed from the router. This cannot be undone.") },
+                text = { DialogBody { Text("The PPP secret is removed from the router. This cannot be undone.") } },
                 confirmButton = {
                     TextButton(onClick = {
                         confirmDelete = false
@@ -441,30 +442,29 @@ private fun diagnose(s: Subscriber, dish: DishWatch?, sector: Sector?): Diag {
 @Composable
 private fun CloudUsage(vm: AppViewModel,user:String) {
     val id by vm.activeId.collectAsStateWithLifecycle()
-    var data by remember(user,id){mutableStateOf<org.json.JSONObject?>(null)}
-    LaunchedEffect(user,id){
+    var data by remember(user,id){mutableStateOf<com.ispmanager.app.data.UsageWindow?>(null)}
+    VisibleUpdates(user,id){
         while(true){
-            data=runCatching { vm.serverTraffic(user) }.getOrNull()
+            try {
+                val next=com.ispmanager.app.data.usageWindow(vm.serverTraffic(user))
+                if(vm.activeId.value==id)data=next
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+              catch(_:Exception){data=data?.copy(stale=true)}
             kotlinx.coroutines.delay(60000)
         }
     }
     SectionCard("Data usage") {
         val snapshot=data
-        val arr=snapshot?.optJSONArray("days")
-        if(snapshot==null || arr==null || arr.length()==0) Text("No server samples yet",color=Ui.Muted)
+        if(snapshot==null) Text("No server samples yet",color=Ui.Muted)
         else {
-            val today=java.time.LocalDate.parse(snapshot.getString("today"))
-            val rows=(0 until arr.length()).map { arr.getJSONObject(it) }.associateBy { it.getString("date") }
-            val days=(29 downTo 0).map {
-                val date=today.minusDays(it.toLong())
-                val r=rows[date.toString()]
-                Triple(date,r?.optLong("down")?:0L,r?.optLong("up")?:0L)
-            }
-            val month=days.filter { it.first.month==today.month }
+            val today=snapshot.today
+            val rows=snapshot.rows
+            val days=snapshot.days
+            val month=snapshot.month
             KeyValue("Last 30 days",TrafficText.usage(days.sumOf{it.second},days.sumOf{it.third}))
             UsageBars(days,Modifier.fillMaxWidth().height(70.dp))
-            KeyValue("This month",if(rows.keys.none{it.startsWith(today.toString().take(7))}) "—" else TrafficText.usage(month.sumOf{it.second},month.sumOf{it.third}))
-            if(snapshot.optBoolean("stale")) Text("No recent readings",color=Ui.Warn)
+            KeyValue(if(snapshot.partialMonth) phrase("هذا الشهر (آخر 30 يوماً فقط)","This month (last 30 days only)") else tr("This month"),if(rows.keys.none{it.startsWith(today.toString().take(7))}) "—" else TrafficText.usage(month.sumOf{it.second},month.sumOf{it.third}))
+            if(snapshot.stale) Text("No recent readings",color=Ui.Warn)
             var show by remember { mutableStateOf(false) }
             TextButton(onClick={show=!show}){ Text("Daily details") }
             if(show) for((date,d,u) in days.reversed()) {

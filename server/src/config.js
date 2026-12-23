@@ -80,6 +80,8 @@ export function loadConfig(env = process.env, overrides = {}) {
     // Days after a payment during which a full refund can be asked for. 0 = no refunds after activation.
     refundDays: (() => { const n = num(env.REFUND_DAYS, 7); return Number.isFinite(n) && n >= 0 ? Math.min(60, Math.trunc(n)) : 7; })(),
     // APK releases uploaded from the owner panel. Files are stored here as plain data, never executed.
+    apkSignerSha256: env.APK_SIGNER_SHA256 || '',
+    androidToolsDir: env.ANDROID_TOOLS_DIR || '/usr/bin',
     apkDir: env.APK_DIR || './data/apk',
     apkMaxBytes: num(env.APK_MAX_MB, 100) * 1024 * 1024,
     // Router backups (RSC exports and binary backups) uploaded by the routers. Stored gzipped and

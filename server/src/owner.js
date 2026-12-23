@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { hashPassword, verifyPassword, sha256, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, encrypt, decrypt } from './util.js';
+import { hashPassword, verifyPassword, sha256, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, encrypt, decrypt, DUMMY_HASH, readJsonObject } from './util.js';
 import { newSecret, verifyTotp, otpauthUri } from './totp.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -38,15 +38,7 @@ function send(res, status, body, headers = {}) {
 }
 const fail = (res, status, msg) => send(res, status, { error: msg });
 
-function readJson(req, maxBytes = 65536) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let total = 0;
-    req.on('data', (c) => { total += c.length; if (total > maxBytes) reject(new Error('body too large')); else chunks.push(c); });
-    req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString() || '{}')); } catch { resolve({}); } });
-    req.on('error', reject);
-  });
-}
+const readJson=readJsonObject;
 
 function cookieValue(req, name) {
   const raw = req.headers.cookie ?? '';
@@ -109,13 +101,14 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const owner = db.prepare('SELECT * FROM owners WHERE email = ?').get(normalizeEmail(body.email) ?? '');
       const pass = String(body.password ?? '');
       // Always run the password check to avoid a timing oracle on the email.
-      const passOk = verifyPassword(pass, owner?.password_hash ?? hashPassword('dummy-owner'));
+      const passOk = verifyPassword(pass, owner?.password_hash ?? DUMMY_HASH);
       if (!owner || !passOk) { limiter.hit(ip); return fail(res, 401, 'invalid credentials'), true; }
       const secret = decrypt(cfg.masterKey, owner.totp_secret_enc);
       if (!verifyTotp(secret, body.code)) { limiter.hit(ip); return fail(res, 401, 'invalid credentials'), true; }
       limiter.clear(ip);
       const raw = randomBytes(32).toString('base64url');
       const expires = new Date(Date.now() + SESSION_HOURS * 3600_000).toISOString();
+      db.prepare('DELETE FROM owner_sessions WHERE expires_at<=?').run(nowIso());
       db.prepare('INSERT INTO owner_sessions (owner_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?)').run(owner.id, sha256(raw), nowIso(), expires);
       audit(null, `owner:${owner.email}`, 'owner.login', ip);
       send(res, 200, { role: 'owner', email: owner.email, expires_at: expires }, {
@@ -171,10 +164,15 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       return true;
     }
     if (parts[1] !== 'api') return false;
+    // SameSite cookies alone do not exclude requests from sibling subdomains.
+    // Browser fetch metadata is not sent by older clients and command-line tools.
+    if(!['GET','HEAD','OPTIONS'].includes(method) &&
+       ['cross-site','same-site'].includes(req.headers['sec-fetch-site']))
+      return fail(res,403,'cross-origin request refused'),true;
 
     // ---- login: password, then TOTP. Two-factor is mandatory. ---------------------
     if (method === 'POST' && parts[2] === 'login') {
-      return loginWithBody(req, res, await readJson(req)), true;
+      return await loginWithBody(req, res, await readJson(req));
     }
 
     // Everything below needs a valid session.
@@ -342,13 +340,12 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
         .map((l) => ({ ...l, grace:slots.deadline(l)>now && Date.parse(l.expires_at)<=now, active: l.status === 'active' && Date.parse(l.expires_at) > now }));
       const routers = db.prepare(`
         SELECT r.id, r.name, r.serial, r.tunnel_ip, r.enrolled_at, r.last_seen, r.latency_ms, r.backup_checked_at,
-               (SELECT cpu FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS cpu,
-               (SELECT mem_free_kb FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS mem_free_kb,
-               (SELECT mem_total_kb FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS mem_total_kb,
+               m.cpu, m.mem_free_kb, m.mem_total_kb,
                (SELECT COUNT(*) FROM router_backups b WHERE b.router_id = r.id AND b.kind = 'rsc') AS rsc_copies,
                (SELECT COUNT(*) FROM router_backups b WHERE b.router_id = r.id AND b.kind = 'backup') AS binary_copies,
                (SELECT MAX(created_at) FROM router_backups b WHERE b.router_id = r.id) AS last_copy_at
-        FROM routers r WHERE r.account_id = ? ORDER BY r.id`).all(accountId)
+        FROM routers r LEFT JOIN metrics m ON m.id=(SELECT id FROM metrics WHERE router_id=r.id ORDER BY id DESC LIMIT 1)
+        WHERE r.account_id = ? ORDER BY r.id`).all(accountId)
         .map((r) => ({ ...r, online: !!r.last_seen && now - Date.parse(r.last_seen) < cfg.onlineSeconds * 1000 }));
       const phones = db.prepare('SELECT tunnel_ip, on_hub, created_at FROM vpn_peers WHERE account_id = ? ORDER BY id').all(accountId)
         .map((p) => ({ tunnel_ip: p.tunnel_ip, on_hub: !!p.on_hub, created_at: p.created_at }));
@@ -523,10 +520,9 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const rows = db.prepare(`
         SELECT r.id, r.name, r.serial, r.tunnel_ip, r.enrolled_at, r.last_seen, r.latency_ms,
                a.id AS account_id, a.email, a.network_name,
-               (SELECT cpu FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS cpu,
-               (SELECT mem_free_kb FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS mem_free_kb,
-               (SELECT mem_total_kb FROM metrics m WHERE m.router_id = r.id ORDER BY m.id DESC LIMIT 1) AS mem_total_kb
+               m.cpu, m.mem_free_kb, m.mem_total_kb
         FROM routers r JOIN accounts a ON a.id = r.account_id
+        LEFT JOIN metrics m ON m.id=(SELECT id FROM metrics WHERE router_id=r.id ORDER BY id DESC LIMIT 1)
         ORDER BY r.id DESC LIMIT 300
       `).all();
       const limit = cfg.onlineSeconds * 1000;

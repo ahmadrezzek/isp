@@ -1,5 +1,8 @@
 package com.ispmanager.app.ui
 
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.VpnKey
@@ -10,8 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
@@ -39,30 +40,35 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** The subscriber whose dish matches a station of the sector: by dish IP, then by name. */
-fun matchSub(st: Station, subs: List<Subscriber>): Subscriber? =
-    subs.firstOrNull {
-        it.info.dishMac.isNotBlank() && com.ispmanager.app.data.CommentCodec.normalizeMac(st.mac) == it.info.dishMac
-    } ?: subs.firstOrNull { it.info.dishIp.isNotBlank() && it.info.dishIp == st.ip }
-        ?: subs.firstOrNull { st.name.isNotBlank() && (it.username.equals(st.name, true) || it.info.name.equals(st.name, true)) }
+/** Prefer a unique MAC match. Never fall back to a name or IP that conflicts with a saved MAC. */
+fun matchSub(st: Station, subs: List<Subscriber>): Subscriber? {
+    val mac=com.ispmanager.app.data.CommentCodec.normalizeMac(st.mac)
+    val exact=subs.filter { mac.isNotBlank() && com.ispmanager.app.data.CommentCodec.normalizeMac(it.info.dishMac)==mac }
+    if(exact.isNotEmpty())return exact.singleOrNull()
+    val candidates=subs.filter{it.info.dishMac.isBlank() || mac.isBlank()}
+    val byIp=candidates.filter{st.ip.isNotBlank() && it.info.dishIp==st.ip}
+    if(byIp.isNotEmpty())return byIp.singleOrNull()
+    return candidates.filter{st.name.isNotBlank() && (it.username.equals(st.name,true) || it.info.name.equals(st.name,true))}.singleOrNull()
+}
 
 fun stationFor(rep: SectorReport?, s: Subscriber): Station? =
-    rep?.stations?.firstOrNull { matchSub(it, listOf(s)) != null }
+    rep?.stations?.filter { matchSub(it,listOf(s))!=null }?.singleOrNull()
 
 @Composable
 fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
+    val router by vm.activeId.collectAsStateWithLifecycle()
     val reports by vm.sectorReports.collectAsStateWithLifecycle()
     val busy by vm.sectorBusy.collectAsStateWithLifecycle()
     val rep = reports[sector.host]
-    var login by remember { mutableStateOf(false) }
-    var showPw by remember { mutableStateOf(false) }
+    var login by remember(router,sector.host) { mutableStateOf(false) }
+    var showPw by remember(router,sector.host) { mutableStateOf(false) }
     val creds = vm.sshCreds(sector.host)
-    var linkFor by remember { mutableStateOf<Station?>(null) }
+    var linkFor by remember(router,sector.host) { mutableStateOf<Station?>(null) }
     val allSubs by vm.subscribers.collectAsStateWithLifecycle()
 
     // While this page is open the radio is read again every two minutes.
-    androidx.compose.runtime.LaunchedEffect(sector.host, creds != null) {
-        if (creds == null) return@LaunchedEffect
+    VisibleUpdates(router,sector,creds != null) {
+        if (creds == null) return@VisibleUpdates
         while (true) {
             vm.reloadSectorReports()
             val last = vm.sectorReports.value[sector.host]?.time ?: 0L
@@ -140,11 +146,10 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
     }
 
     linkFor?.let { st ->
-        var q by remember { mutableStateOf("") }
-        val taken = members.map { it.id }.toSet()
+        var q by remember(router,sector.host) { mutableStateOf("") }
         val list = allSubs.filter {
             q.isBlank() || it.label.contains(q, true) || it.username.contains(q, true)
-        }.sortedWith(compareBy({ it.info.dishIp.isNotBlank() }, { it.label.lowercase() })).take(40)
+        }.sortedWith(compareBy({ it.info.dishIp.isNotBlank() }, { it.label.lowercase() }))
         AlertDialog(
             onDismissRequest = { linkFor = null },
             title = { Text("Link this dish to a subscriber") },
@@ -152,16 +157,18 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(listOfNotNull(st.name.ifBlank { null }, st.ip.ifBlank { null }, st.mac).joinToString(" · "), color = Ui.Muted, fontSize = 12.sp)
                     OutlinedTextField(q, { q = it }, singleLine = true, label = { Text("Search") })
-                    Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
-                        list.forEach { m ->
-                            Column(Modifier.fillMaxWidth().clickable {
-                                vm.linkDish(m, st, sector.num); linkFor = null
-                            }.padding(vertical = 8.dp)) {
-                                Text(m.label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                Text(
-                                    listOfNotNull(m.username, m.profile, if (m.info.dishMac.isNotBlank() || m.info.dishIp.isNotBlank()) tr("has dish %s", m.info.dishMac.ifBlank { m.info.dishIp }) else null).joinToString(" · "),
-                                    color = Ui.Muted, fontSize = 12.sp
-                                )
+                    androidx.compose.runtime.key(q) {
+                        LazyColumn(Modifier.width(400.dp).weight(1f, fill = false).heightIn(max = 280.dp)) {
+                            items(list, key = { it.id }) { m ->
+                                Column(Modifier.fillMaxWidth().clickable {
+                                    vm.linkDish(m, st, sector.num); linkFor = null
+                                }.padding(vertical = 8.dp)) {
+                                    Text(m.label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(
+                                        listOfNotNull(m.username, m.profile, if (m.info.dishMac.isNotBlank() || m.info.dishIp.isNotBlank()) tr("has dish %s", m.info.dishMac.ifBlank { m.info.dishIp }) else null).joinToString(" · "),
+                                        color = Ui.Muted, fontSize = 12.sp
+                                    )
+                                }
                             }
                         }
                     }
@@ -173,14 +180,14 @@ fun SectorSshCard(vm: AppViewModel, sector: Sector, members: List<Subscriber>) {
     }
 
     if (login) {
-        var user by remember { mutableStateOf(creds?.user ?: "ubnt") }
-        var pass by remember { mutableStateOf(creds?.password.orEmpty()) }
-        var port by remember { mutableStateOf((creds?.port ?: 22).toString()) }
+        var user by remember(router,sector.host) { mutableStateOf(creds?.user ?: "ubnt") }
+        var pass by remember(router,sector.host) { mutableStateOf(creds?.password.orEmpty()) }
+        var port by remember(router,sector.host) { mutableStateOf((creds?.port ?: 22).toString()) }
         AlertDialog(
             onDismissRequest = { login = false },
             title = { Text("SSH login of the radio") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DialogBody(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(user, { user = it }, singleLine = true, label = { Text("Username") })
                     OutlinedTextField(pass, { pass = it }, singleLine = true, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation())
                     OutlinedTextField(port, { port = it }, singleLine = true, label = { Text("SSH port") })

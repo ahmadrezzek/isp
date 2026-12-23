@@ -4,7 +4,7 @@
  */
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../src/config.js';
@@ -615,5 +615,27 @@ describe('removing a router', () => {
     assert.equal(res.status, 200, res.text);
     assert.equal(existsSync(join(dir, String(routerA.id))), false);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM router_backups WHERE router_id = ?').get(routerA.id).n, 0);
+  });
+});
+
+describe('backup integrity recovery',()=>{
+  test('damaged last export cannot be downloaded or suppress a valid replacement',async()=>{
+    const r=makeClient('integrity@example.com','963933900088','SERIALCHECK88','router-token-check88','client-token-check88');
+    const original=exportText();
+    const first=await push(r,original);
+    assert.equal(first.status,201,first.text);
+    const file=join(dir,String(r.id),first.body.id+'.enc');
+    const data=readFileSync(file,'utf8');
+    // Change ciphertext without changing length.
+    const offset=data.lastIndexOf('.')+1;
+    writeFileSync(file,data.slice(0,offset)+(data[offset]==='A'?'B':'A')+data.slice(offset+1));
+    const download=await call('GET',`/routers/${r.id}/backups/${first.body.id}`,{headers:clientAuth(r)});
+    assert.equal(download.status,409,download.text);
+    const next=await push(r,original);
+    assert.equal(next.status,201,next.text);
+    assert.notEqual(next.body.id,first.body.id);
+    const fresh=await call('GET',`/routers/${r.id}/backups/${next.body.id}`,{headers:clientAuth(r)});
+    assert.equal(fresh.status,200);
+    assert.equal(fresh.text,original);
   });
 });
