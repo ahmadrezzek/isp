@@ -23,6 +23,9 @@ import com.ispmanager.app.data.EventLog
 import com.ispmanager.app.data.I18n
 import com.ispmanager.app.data.ImportRow
 import com.ispmanager.app.data.Lang
+import com.ispmanager.app.data.PaymentRow
+import com.ispmanager.app.data.paymentChanges
+import com.ispmanager.app.data.paymentMatches
 import com.ispmanager.app.data.PayInfo
 import com.ispmanager.app.data.PingResult
 import com.ispmanager.app.data.Port
@@ -97,7 +100,7 @@ data class SubForm(
 /** What a subscriber looked like before an action, so the action can be undone. */
 data class SubSnap(val id: String, val username: String, val disabled: Boolean, val profile: String, val comment: String, val online: Boolean)
 
-data class PaymentBefore(val key:String,val entry:com.ispmanager.app.data.SaleEntry?)
+data class PaymentBefore(val key:String,val entry:com.ispmanager.app.data.SaleEntry?,val written:String)
 data class UndoAction(val label: String, val snaps: List<SubSnap>,val payments:Map<String,PaymentBefore> = emptyMap())
 
 /** One subscriber in the "top users right now" card. Speeds are bits per second. */
@@ -405,9 +408,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Puts the subscribers back as they were before the last action. */
     fun undoLast() {
         val u = undo.value ?: return
-        undo.value = null
-        exec(tr("Undone")) { a ->
+        exec(tr("Undone"),payment=u.payments.isNotEmpty()) { a ->
             val ledger=salesStore
+            if(u.payments.isNotEmpty()){
+                ledger.checkedEntries()
+                val rows=a.paymentRows()
+                if(apiCache?.second!==a)return@exec
+                check(undo.value===u && u.snaps.all { sub ->
+                    rows[sub.id]==PaymentRow(sub.username,sub.profile,u.payments.getValue(sub.id).written)
+                }) { billingChanged() }
+            }
+            undo.value=null
             var failures=0
             for (s in u.snaps) {
                 if(apiCache?.second!==a)return@exec
@@ -898,13 +909,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return RouterApi(c).also { apiCache = c to it }
     }
 
-    private fun exec(ok: String? = null, onDone: (() -> Unit)? = null, block: suspend (RouterApi) -> Unit) {
+    private var paymentBusy=false
+    private fun exec(ok: String? = null, onDone: (() -> Unit)? = null, payment:Boolean=false, block: suspend (RouterApi) -> Unit) {
         val a = api()
         if (a == null) {
             message.value = tr(if(activeConn()==null) "Add a router in the router settings first." else routeState.value)
             return
         }
         viewModelScope.launch {
+            if(payment && paymentBusy){
+                message.value=if(language.value==Lang.AR)"هناك عملية دفع قيد التنفيذ" else "Payment in progress"
+                return@launch
+            }
+            if(payment) paymentBusy=true
             runningOperations++
             loading.value = true
             try {
@@ -920,6 +937,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     else -> e.message?.takeIf{it.length<180 && !it.contains("Exception")} ?: tr("Request failed")
                 }
             } finally {
+                if(payment) paymentBusy=false
                 runningOperations--
                 loading.value = runningOperations>0
             }
@@ -1211,13 +1229,71 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Broadband: the sale is the day the month is marked paid. Marking it unpaid again takes it back out. */
     private fun paymentKey(s:Subscriber,year:Int,month:Int)="bb:"+s.username+":"+year+"-"+month
 
-    private fun paymentSnapshot(list:List<Subscriber>,year:Int,month:Int):Map<String,PaymentBefore>{
-        val entries=salesStore.all().associateBy{it.id}
-        return list.associate { sub ->
-            val key=paymentKey(sub,year,month)
-            sub.id to PaymentBefore(key,entries[key])
+    private fun billingChanged()=if(language.value==Lang.AR)
+        "تغيّرت بيانات الفوترة. حدّث القائمة وراجعها قبل المحاولة مجدداً."
+        else "Billing data changed. Refresh and review before retrying."
+
+    private fun changePayments(list:List<Subscriber>,year:Int,month:Int,paid:Boolean,onDone:(()->Unit)?=null) =
+        exec(onDone=onDone,payment=true) { a ->
+            val ledger=salesStore
+            val changes=list.filter { paymentChanges(it.info,year,month,paid) }
+            if(changes.isEmpty()){
+                message.value=if(language.value==Lang.AR)"لا توجد تغييرات" else "No changes"
+                return@exec
+            }
+            val shown=subscribers.value.associateBy { it.id }
+            check(changes.distinctBy { it.id }.size==changes.size &&
+                changes.all { shown[it.id]===it }) { billingChanged() }
+            val prices=a.listProfiles().mapNotNull { p -> p.price?.let { p.name to it } }.toMap()
+            if(apiCache?.second!==a)return@exec
+            val rows=a.paymentRows()
+            if(apiCache?.second!==a)return@exec
+            check(changes.all { paymentMatches(it,rows[it.id],prices[it.profile]) }) { billingChanged() }
+            val entries=ledger.checkedEntries().associateBy { it.id }
+            val before=changes.associate { sub ->
+                val key=paymentKey(sub,year,month)
+                val written=CommentCodec.paymentComment(sub.rawComment,year,month,paid)
+                check(CommentCodec.parse(written).isPaid(year,month)==paid) { billingChanged() }
+                sub.id to PaymentBefore(key,entries[key],written)
+            }
+            val completed=mutableListOf<Subscriber>()
+            undo.value=null
+            var uncertain=false
+            for(sub in changes){
+                if(apiCache?.second!==a)return@exec
+                try {
+                    a.patchSecret(sub.id,mapOf("comment" to before.getValue(sub.id).written))
+                    recordPayment(ledger,sub,year,month,paid)
+                    completed.add(sub)
+                } catch(e:kotlinx.coroutines.CancellationException){ throw e }
+                  catch(e:com.ispmanager.app.data.RouterUnreachable){
+                      uncertain=true
+                      break
+                  } catch(e:com.ispmanager.app.data.RouterException){
+                      if(changes.size==1)throw e
+                  }
+            }
+            if(apiCache?.second!==a)return@exec
+            val label=if(paid)tr("Marked paid") else tr("Marked unpaid")
+            val failed=changes.size-completed.size
+            if(completed.isNotEmpty()){
+                undo.value=UndoAction(label,snap(completed),before)
+                if(list.size==1){
+                    val sub=completed.single()
+                    logAct(if(paid)tr("%s: month %s marked paid",sub.label,month)
+                        else tr("%s: month %s marked unpaid",sub.label,month),"sub.paid")
+                } else logAct(tr("%s: %s subscribers",label,completed.size),"sub.bulk")
+            }
+            if(uncertain){
+                val count=completed.size
+                error(if(language.value==Lang.AR)
+                    "تأكدت $count عملية. انقطع الاتصال أثناء الدفع. حدّث القائمة وراجع السجل قبل التكرار."
+                    else "$count confirmed. Connection lost during payment. Refresh and check the ledger before retrying.")
+            }
+            message.value=if(list.size==1)tr("Payment updated") else
+                tr("%s: %s done",label,completed.size)+(if(failed>0)tr(", %s failed",failed) else "")
+            load(a)
         }
-    }
 
     private fun recordPayment(ledger:com.ispmanager.app.data.SalesStore,s: Subscriber, year: Int, month: Int, paid: Boolean) {
         val id = paymentKey(s,year,month)
@@ -1456,16 +1532,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reloadSectorReports() { sectorReports.value = sectorStore.all() }
 
-    fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean) = exec(tr("Payment updated")) { a ->
-        val before=paymentSnapshot(listOf(s),year,month)
-        val ledger=salesStore
-        a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
-        recordPayment(ledger,s, year, month, paid)
-        if(apiCache?.second!==a)return@exec
-        undo.value=UndoAction(tr("Payment of %s",s.label),snap(listOf(s)),before)
-        logAct(if (paid) tr("%s: month %s marked paid", s.label, month) else tr("%s: month %s marked unpaid", s.label, month), "sub.paid")
-        load(a)
-    }
+    fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean) =
+        changePayments(listOf(s),year,month,paid)
 
     fun setDisabled(s: Subscriber, disabled: Boolean) =
         exec(if (disabled) tr("Subscriber disabled") else tr("Subscriber enabled")) { a ->
@@ -1531,7 +1599,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- bulk actions ------------------------------------------------------
 
-    private fun bulk(list: List<Subscriber>, label: String, onDone: () -> Unit, payments:Map<String,PaymentBefore> = emptyMap(), step: suspend (RouterApi, Subscriber) -> Unit) =
+    private fun bulk(list: List<Subscriber>, label: String, onDone: () -> Unit, step: suspend (RouterApi, Subscriber) -> Unit) =
         exec(null, onDone) { a ->
             var done = 0
             var failed = 0
@@ -1543,7 +1611,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 try { step(a, s); completed.add(s); done++ } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { failed++ }
             }
             if(apiCache?.second!==a)return@exec
-            if(completed.isNotEmpty())undo.value=UndoAction(label,snap(completed),payments)
+            if(completed.isNotEmpty())undo.value=UndoAction(label,snap(completed))
             message.value = tr("%s: %s done", label, done) + if (failed > 0) tr(", %s failed", failed) else ""
             load(a)
         }
@@ -1561,11 +1629,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     fun bulkPaid(list: List<Subscriber>, year: Int, month: Int, paid: Boolean, onDone: () -> Unit) =
-        bulk(list, if (paid) tr("Marked paid") else tr("Marked unpaid"), onDone,paymentSnapshot(list,year,month)) { a, s ->
-            val ledger=salesStore
-            a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
-            recordPayment(ledger,s, year, month, paid)
-        }
+        changePayments(list,year,month,paid,onDone)
 
     fun bulkSector(list: List<Subscriber>, sector: Int, onDone: () -> Unit) =
         bulk(list, tr("Moved to Sector %s", sector), onDone) { a, s ->

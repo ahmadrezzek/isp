@@ -32,16 +32,15 @@ class SalesStore private constructor(context: Context, router:String?) {
 
     private val prefs = context.getSharedPreferences(context.accountFile(ledgerName(router,original)), Context.MODE_PRIVATE)
 
-    fun all(): List<SaleEntry> {
+    fun all(): List<SaleEntry> = try { checkedEntries() } catch (_: org.json.JSONException) { emptyList() }
+
+    // Fail closed on writes so malformed storage cannot be replaced by a partial ledger.
+    internal fun checkedEntries(): List<SaleEntry> {
         val text = prefs.getString("entries", null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(text)
-            (0 until arr.length()).map {
-                val o = arr.getJSONObject(it)
-                SaleEntry(o.getString("i"), o.getString("d"), o.getString("k"), o.getDouble("a"), o.optString("r"))
-            }
-        } catch (e: Exception) {
-            emptyList()
+        val arr = JSONArray(text)
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            SaleEntry(o.getString("i"), o.getString("d"), o.getString("k"), o.getDouble("a"), o.optString("r"))
         }
     }
 
@@ -53,7 +52,7 @@ class SalesStore private constructor(context: Context, router:String?) {
 
     /** Adds entries that are not there yet. An existing id keeps its first date and amount. */
     fun addNew(entries: List<SaleEntry>): List<SaleEntry> = synchronized(lock) {
-        val current = all()
+        val current = checkedEntries()
         val known = current.map { it.id }.toSet()
         val fresh = entries.filter { it.id !in known }.distinctBy { it.id }
         if (fresh.isNotEmpty()) save(current + fresh)
@@ -71,13 +70,13 @@ class SalesStore private constructor(context: Context, router:String?) {
     }
 
     fun restorePayment(id:String, previous:SaleEntry?):List<SaleEntry> = synchronized(lock) {
-        val restored=restoreSale(all(),id,previous)
+        val restored=restoreSale(checkedEntries(),id,previous)
         save(restored)
         restored
     }
 
     fun remove(id: String): List<SaleEntry> = synchronized(lock) {
-        val left = all().filter { it.id != id }
+        val left = checkedEntries().filter { it.id != id }
         save(left)
         left
     }

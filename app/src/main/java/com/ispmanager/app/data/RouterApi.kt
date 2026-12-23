@@ -158,6 +158,11 @@ class RouterApi(
 
     // ---- PPP secrets -------------------------------------------------------
 
+    internal suspend fun paymentRows(): Map<String,PaymentRow> =
+        objects(call("GET", "/ppp/secret?.proplist=.id,name,profile,comment")).associate {
+            it.getString(".id") to PaymentRow(it.getString("name"),it.optString("profile"),it.optString("comment"))
+        }
+
     suspend fun listSecrets(): List<JSONObject> = objects(call("GET", "/ppp/secret"))
 
     /** Light version of the secret list for the background monitor (name, comment and disabled flag). */
@@ -1644,7 +1649,7 @@ class RouterApi(
 
     private fun priceOf(comment: String): Double? =
         comment.split("|").map { it.trim() }.firstOrNull { it.lowercase().startsWith("price:") }
-            ?.substringAfter(":")?.trim()?.toDoubleOrNull()
+            ?.substringAfter(":")?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
 
     private fun profileBody(p: Profile): JSONObject {
         val b = JSONObject().put("name", p.name).put("rate-limit", p.rateLimit)

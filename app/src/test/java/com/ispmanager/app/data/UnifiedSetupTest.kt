@@ -5,6 +5,45 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun onlyChangedPaymentMonthsAreApplied(){
+        val info=PayInfo().withMonth(2026,1,true).withMonth(2026,2,false)
+        assertEquals(false,paymentChanges(info,2026,1,true))
+        assertEquals(false,paymentChanges(info,2026,2,false))
+        assertEquals(true,paymentChanges(info,2026,1,false))
+        assertEquals(true,paymentChanges(info,2026,3,false))
+        assertEquals(true,paymentChanges(info,2027,1,true))
+    }
+
+    @Test fun monthEditPreservesNotesPastYearsAndOriginalFee(){
+        val raw="علي | 123 | fee:10 | disc:2 | custom:abc | 2024: paid2 | 2025: paid3 | 2026: UNPAID01 paid11"
+        val next=CommentCodec.paymentComment(raw,2026,1,true)
+        assertEquals(raw.replace("UNPAID01 paid11","paid11 paid1"),next)
+        assertEquals(CommentCodec.parse(raw).withMonth(2026,1,true),CommentCodec.parse(next))
+        val future=CommentCodec.paymentComment(next,2027,2,false)
+        assertEquals(next+" | 2027: unpaid2",future)
+        assertEquals(true,CommentCodec.parse(CommentCodec.paymentComment("",2026,12,true)).isPaid(2026,12))
+    }
+
+    @Test fun paymentRequiresUnchangedRouterDataAndEffectiveFee(){
+        val raw="A | - | fee:10 | disc:2"
+        val sub=Subscriber("*1","a","p",false,raw,CommentCodec.parse(raw).copy(fee=15.0),false,"","")
+        val row=PaymentRow("a","p",raw)
+        assertEquals(true,paymentMatches(sub,row,15.0))
+        assertEquals(false,paymentMatches(sub,row,16.0))
+        assertEquals(false,paymentMatches(sub,row,null))
+        assertEquals(false,paymentMatches(sub,null,15.0))
+        assertEquals(false,paymentMatches(sub,row.copy(user="b"),15.0))
+        assertEquals(false,paymentMatches(sub,row.copy(profile="q"),15.0))
+        assertEquals(false,paymentMatches(sub,row.copy(comment=raw+" | 2026: paid1"),15.0))
+        assertEquals(false,paymentMatches(sub,row,Double.NaN))
+    }
+
+    @Test fun invalidNumbersDoNotReachBillingTotals(){
+        assertEquals(null,CommentCodec.parse("fee:NaN | disc:Infinity").fee)
+        assertEquals(null,CommentCodec.parse("fee:-10 | disc:Infinity").discount)
+        assertEquals(0.0,CommentCodec.parse("fee:2 | disc:3").net!!,0.0)
+    }
+
     @Test fun readFallbackRetainsBothCodesWithoutResponseText() {
         kotlinx.coroutines.runBlocking {
             val error=runCatching {

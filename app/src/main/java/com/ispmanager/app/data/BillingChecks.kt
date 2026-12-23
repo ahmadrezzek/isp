@@ -18,3 +18,16 @@ internal fun Subscriber.billingTarget()=BillingTarget(id,username,rawComment,inf
 
 internal fun sameCutoff(router:String?,active:String?,shown:List<BillingTarget>,current:List<BillingTarget>) =
     router!=null && router==active && shown.isNotEmpty() && shown==current
+
+internal data class PaymentRow(val user:String, val profile:String, val comment:String)
+
+internal fun paymentMatches(s:Subscriber, row:PaymentRow?, price:Double?):Boolean {
+    if (s.id.isBlank() || s.username.isBlank() ||
+        row != PaymentRow(s.username,s.profile,s.rawComment)) return false
+    val raw = CommentCodec.parse(s.rawComment)
+    val effective = raw.copy(fee=price ?: raw.fee)
+    return effective == s.info && listOfNotNull(effective.fee,effective.discount).all { it.isFinite() && it >= 0 }
+}
+
+internal fun paymentChanges(info:PayInfo, year:Int, month:Int, paid:Boolean) =
+    info.isPaid(year,month) != paid
