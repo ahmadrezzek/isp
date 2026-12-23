@@ -77,7 +77,8 @@ object DishSsh {
             host, c,
             "grep -q '\\.psk=' /tmp/system.cfg || { echo NOKEY; exit 1; }; " +
                 "grep -q '^wireless\\.1\\.ssid=' /tmp/system.cfg || { echo NOSSID; exit 1; }; " +
-                "cp /tmp/system.cfg /tmp/system.cfg.app-bak; " +
+                "test ! -e $TAG_ROLLBACK || { echo PENDING; exit 1; }; " +
+                "cp /tmp/system.cfg /tmp/system.cfg.app-bak || exit 1; " +
                 "nohup sh -c 'sleep 900; reboot' >/dev/null 2>&1 & echo \$! > $TAG_ROLLBACK; " +
                 "sed -i 's|^wireless\\.1\\.ssid=.*|wireless.1.ssid=$ssid|' /tmp/system.cfg; " +
                 "sed -i 's|^\\([A-Za-z0-9_.]*\\.psk\\)=.*|\\1=$key|' /tmp/system.cfg; " +
@@ -85,6 +86,7 @@ object DishSsh {
             secrets
         )
         when {
+            "PENDING" in out -> throw DishException("A previous wireless change is pending. Check the radio before retrying.")
             "NOKEY" in out -> throw DishException("This radio has no wireless key (open network?). Not changed.")
             "NOSSID" in out -> throw DishException("The configuration has no SSID line. Not changed.")
             "STAGED" !in out -> throw DishException("The radio did not confirm the change.")
@@ -99,7 +101,8 @@ object DishSsh {
         val out = run(
             host, c,
             "grep -Fxq 'wireless.1.ssid=$ssid' /tmp/system.cfg && " +
-                "grep '\\.psk=' /tmp/system.cfg | grep -Fq '=$key' && " +
+                "grep -q '\\.psk=' /tmp/system.cfg && " +
+                "! (grep '\\.psk=' /tmp/system.cfg | cut -d= -f2- | grep -Fvx -- '$key') && " +
                 "test -s $TAG_ROLLBACK && cfgmtd -w -p /etc/ && " +
                 "kill \$(cat $TAG_ROLLBACK 2>/dev/null) 2>/dev/null && rm -f $TAG_ROLLBACK && echo SAVED",
             secrets

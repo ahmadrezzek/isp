@@ -758,7 +758,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if(!current())return
         dishBusy.value = true
         targets.keys.forEach { setRun(it, DishRun(0)) }
-        dishTask=viewModelScope.launch {
+        dishTask=viewModelScope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             try {
                 kotlinx.coroutines.coroutineScope {
                     targets.keys.map { k ->
@@ -855,8 +855,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun sectorWirelessReady(num:Int,ssid:String,key:String):Boolean {
+        val members=subscribers.value.filter{it.info.sector==num}
+        return members.isNotEmpty() && members.all{wirelessStaged(it.username,ssid,key)}
+    }
+
     fun stageDishWireless(keys: List<String>, ssid: String, key: String) {
         if(dishBusy.value || keys.isEmpty())return
+        if(keys.filter{it.startsWith("sector:")}.any{
+            val num=it.removePrefix("sector:").toIntOrNull()
+            num==null || !sectorWirelessReady(num,ssid,key)
+        }){
+            message.value=if(language.value==Lang.AR)"يجب تطبيق الإعدادات على كل المستقبلات المسجلة في السكتر أولاً." else "Stage all registered receivers of the sector first."
+            return
+        }
         val generation=dishGeneration
         val pending=keys.distinct().filterNot{wirelessStaged(it,ssid,key)}
         if(pending.isEmpty())return

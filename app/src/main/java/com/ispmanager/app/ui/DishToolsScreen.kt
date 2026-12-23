@@ -142,6 +142,7 @@ private fun SettingsStep(
     onOpenSector: (String) -> Unit
 ) {
     var newPass by remember { mutableStateOf("") }
+    var revealPass by remember { mutableStateOf(false) }
     var pwFirst by remember { mutableStateOf<String?>(null) } // username of the test dish once it succeeded
     val pwValid = DishSsh.cleanValue(newPass, 6, 40)
     val stations = dishes.filter { it.username !in accessPoints }
@@ -153,7 +154,8 @@ private fun SettingsStep(
         )
         OutlinedTextField(
             newPass, { newPass = it; pwFirst=null }, enabled=!busy, singleLine = true, label = { Text("New password") },
-            visualTransformation=PasswordVisualTransformation(),
+            visualTransformation=if(revealPass) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon={TextButton(onClick={revealPass=!revealPass}){Text(phrase(if(revealPass)"إخفاء" else "إظهار",if(revealPass)"Hide" else "Show"))}},
             supportingText = { Text("6-40 characters. Not allowed: ' \" \\ | & $ `") },
             isError = newPass.isNotEmpty() && !pwValid, modifier = Modifier.fillMaxWidth()
         )
@@ -231,9 +233,12 @@ private fun WirelessGroup(
 
         if (sectorKey != null) {
             OutlinedButton(
-                enabled = valid && !busy && receiversStaged && sectorBrandOk && !sectorStaged, modifier = Modifier.fillMaxWidth(),
+                enabled = valid && !busy && receiversStaged && sectorBrandOk && !sectorStaged &&
+                    num!=null && vm.sectorWirelessReady(num,ssid,key), modifier = Modifier.fillMaxWidth(),
                 onClick = { vm.stageDishWireless(listOf(sectorKey), ssid, key) }
             ) { Text("2) Apply on the sector radio") }
+            if(sectorBrandOk && receiversStaged && num!=null && !vm.sectorWirelessReady(num,ssid,key))
+                Text(phrase("لا تغيّر السكتر قبل تجهيز جميع المستقبلات المسجلة عليه.","Stage all registered receivers before changing the sector."),color=Ui.Warn,fontSize=12.sp)
             if (!sectorBrandOk) Text("To change the sector from here, save its SSH login on the sector page (Ubiquiti only). Otherwise change it yourself.", color = Ui.Muted, fontSize = 11.sp)
             TextButton(onClick = { onOpenSector(sector?.id.orEmpty()) }, enabled = sector != null) { Text("Open the sector") }
         }
