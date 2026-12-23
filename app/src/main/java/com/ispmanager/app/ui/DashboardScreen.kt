@@ -1,5 +1,9 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.netTotal
+import com.ispmanager.app.data.paymentTotal
+import com.ispmanager.app.data.billingMoney
+import com.ispmanager.app.data.hotspotTotals
 import com.ispmanager.app.data.TrafficText
 
 import androidx.compose.foundation.BorderStroke
@@ -122,10 +126,10 @@ fun DashboardScreen(
     val offline = subs.count { !it.online && !it.disabled }
     val active = subs.filter { !it.disabled }
     val today = LocalDate.now()
-    val unpaid = active.filter { payStatus(it.info).kind == PayKind.UNPAID }
-    val dueSoon = active.count { payStatus(it.info).kind == PayKind.SOON }
-    val expected = active.sumOf { it.info.net ?: 0.0 }
-    val collected = active.filter { it.info.isPaid(today.year, today.monthValue) == true }.sumOf { it.info.net ?: 0.0 }
+    val unpaid = active.filter { payStatus(it.info,today).kind == PayKind.UNPAID }
+    val dueSoon = active.count { payStatus(it.info,today).kind == PayKind.SOON }
+    val expected = active.netTotal()
+    val collected = active.filter { it.info.isPaid(today.year, today.monthValue) == true }.netTotal()
 
     val downSectors = sectors.filter { it.isDown }
     val downNums = downSectors.map { it.num }.toSet()
@@ -224,13 +228,11 @@ fun DashboardScreen(
             run {
                 val todays = salesList.filter { it.date == today.toString() }
                 val (hs, bb) = todays.partition { it.kind == com.ispmanager.app.data.SaleEntry.HOTSPOT }
-                val unit = remember(routerKey) { vm.hotspotUnit() }
-                fun f(d: Double) = com.ispmanager.app.data.CommentCodec.fmtFee(d)
                 @Composable fun line(label:String, value:String, tint:Color, open:()->Unit) {
                     Row(Modifier.fillMaxWidth().clickable(onClick=open).padding(vertical=3.dp),
                         verticalAlignment=Alignment.CenterVertically) {
                         Text(label, modifier=Modifier.weight(1f), fontSize=14.sp)
-                        Text(value, color=tint, fontWeight=FontWeight.Bold, fontSize=15.sp)
+                        Text(value, modifier=Modifier.weight(1.4f), textAlign=androidx.compose.ui.text.style.TextAlign.End, color=tint, fontWeight=FontWeight.Bold, fontSize=15.sp)
                     }
                 }
                 SectionCard {
@@ -238,14 +240,13 @@ fun DashboardScreen(
                     line("Online now", online.toString(), Ui.Good, onOpenClients)
                     line("Offline", offline.toString() + " · " + tr("%s disabled", disabled), Ui.Bad, onOpenClients)
                     line("Unpaid", unpaid.size.toString() + " · " + tr("%s due soon", dueSoon), Ui.Warn, onOpenClients)
-                    line("Collected", "$" + f(collected) + " / $" + f(expected), Ui.Primary, onOpenSales)
-                    line("Today's sales", tr("%s payments", bb.size) + " · $" + f(bb.sumOf { it.amount }), Ui.Primary, onOpenSales)
+                    line("Collected", billingMoney(collected) + " / " + billingMoney(expected), Ui.Primary, onOpenSales)
+                    line("Today's sales", tr("%s payments", bb.size) + " · " + billingMoney(bb.paymentTotal()), Ui.Primary, onOpenSales)
                 }
                 SectionCard {
                     line("Hotspot", tr("%s cards total", counts?.first?.toString() ?: "—"), Ui.Primary, onOpenHotspot)
                     line("Connected cards", counts?.second?.toString() ?: "—", Ui.Good, onOpenHotspot)
-                    line("Today's sales", tr("%s cards", hs.size) + " · " + f(hs.sumOf { it.amount }) +
-                        if (unit.isBlank()) "" else " $unit", Ui.Primary, onOpenSales)
+                    line("Today's sales", tr("%s cards", hs.size) + " · " + hotspotTotals(hs), Ui.Primary, onOpenSales)
                 }
             }
 

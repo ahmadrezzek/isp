@@ -51,7 +51,13 @@ data class PayInfo(
     val discount: Double? = null
 ) {
     /** The fee after the discount. This is what the subscriber pays. */
-    val net: Double? get() = fee?.let { (it - (discount ?: 0.0)).coerceAtLeast(0.0) }
+    val net: Double? get() {
+        val price=fee ?: return null
+        val reduction=discount ?: 0.0
+        if(!price.isFinite() || price<0 || !reduction.isFinite() || reduction<0)return null
+        return (java.math.BigDecimal.valueOf(price) - java.math.BigDecimal.valueOf(reduction))
+            .max(java.math.BigDecimal.ZERO).setScale(2,java.math.RoundingMode.HALF_UP).toDouble()
+    }
 
     fun isPaid(year: Int, month: Int): Boolean? = months[year]?.get(month)
 

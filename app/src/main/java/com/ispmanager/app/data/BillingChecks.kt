@@ -31,3 +31,9 @@ internal fun paymentMatches(s:Subscriber, row:PaymentRow?, price:Double?):Boolea
 
 internal fun paymentChanges(info:PayInfo, year:Int, month:Int, paid:Boolean) =
     info.isPaid(year,month) != paid
+
+internal fun Iterable<Subscriber>.netTotal():Double =
+    sumOf { BigDecimal.valueOf(it.info.net ?: 0.0) }.toDouble()
+
+internal fun Iterable<SaleEntry>.paymentTotal():Double =
+    filter { it.kind==SaleEntry.BROADBAND }.sumOf { BigDecimal.valueOf(it.amount) }.toDouble()

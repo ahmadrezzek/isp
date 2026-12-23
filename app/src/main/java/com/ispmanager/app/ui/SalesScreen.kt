@@ -1,5 +1,8 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.paymentTotal
+import com.ispmanager.app.data.billingMoney
+import com.ispmanager.app.data.hotspotTotals
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,13 +23,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.ispmanager.app.data.CommentCodec
 import com.ispmanager.app.data.SaleEntry
 import com.ispmanager.app.data.tr
 
-private class Bucket(val label: String, var hsSum: Double = 0.0, var hsN: Int = 0, var bbSum: Double = 0.0, var bbN: Int = 0)
-
-private fun money(v: Double) = "$" + CommentCodec.fmtFee(v)
+private class Bucket(val label:String,val cards:List<SaleEntry>,val payments:List<SaleEntry>)
 
 /** Daily and monthly sales, hotspot cards and broadband payments apart. */
 @Composable
@@ -34,18 +34,14 @@ fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolea
     val sales by vm.sales.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(0) }
-    val unit = remember { vm.hotspotUnit() }
     // Reading the cards records the ones used since the last visit.
     LaunchedEffect(Unit) { vm.loadCards() }
 
-    val buckets = sales.filter { only == null || (it.kind == SaleEntry.HOTSPOT) == (only == SaleEntry.HOTSPOT) }.groupBy { if (tab == 0) it.date else it.date.take(7) }
-        .map { (key, list) ->
-            Bucket(key).also { b ->
-                list.forEach { e ->
-                    if (e.kind == SaleEntry.HOTSPOT) { b.hsSum += e.amount; b.hsN++ } else { b.bbSum += e.amount; b.bbN++ }
-                }
-            }
-        }.sortedByDescending { it.label }
+    val buckets = remember(sales,only,tab) {
+        sales.filter { only==null || it.kind==only }.groupBy { if(tab==0) it.date else it.date.take(7) }
+            .map { (key,list) -> Bucket(key,list.filter { it.kind==SaleEntry.HOTSPOT },
+                list.filter { it.kind==SaleEntry.BROADBAND }) }.sortedByDescending { it.label }
+    }
 
     Column(Modifier.fillMaxSize()) {
         if (!embedded) Bar("Sales", onBack = onBack)
@@ -54,6 +50,8 @@ fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolea
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("A hotspot card counts on the day it is first used. A broadband month counts on the day it is marked paid.", color = Ui.Muted, fontSize = 12.sp)
+                    if(buckets.any { b -> b.cards.any { it.unit.isBlank() } })
+                        Text(phrase("علامة ? تعني أن العملة غير مسجّلة. تُعرض هذه الأسعار منفصلة.","? means currency was not recorded. These prices are shown separately."),color=Ui.Muted,fontSize=12.sp)
                     OutlinedButton(onClick = { vm.loadCards() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Refresh") }
                 }
             }
@@ -62,12 +60,12 @@ fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolea
                 SectionCard {
                     Text(b.label, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     if (only == null || only == SaleEntry.HOTSPOT) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(tr("Hotspot") + " (" + b.hsN + ")")
-                        Text(CommentCodec.fmtFee(b.hsSum) + if (unit.isBlank()) "" else " $unit", fontWeight = FontWeight.SemiBold)
+                        Text(tr("Hotspot") + " (" + b.cards.size + ")")
+                        Text(hotspotTotals(b.cards), modifier=Modifier.weight(1f), textAlign=androidx.compose.ui.text.style.TextAlign.End, fontWeight = FontWeight.SemiBold)
                     }
                     if (only == null || only == SaleEntry.BROADBAND) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(tr("Broadband") + " (" + b.bbN + ")")
-                        Text(money(b.bbSum), fontWeight = FontWeight.SemiBold)
+                        Text(tr("Broadband") + " (" + b.payments.size + ")")
+                        Text(billingMoney(b.payments.paymentTotal()), fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

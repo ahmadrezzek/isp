@@ -118,12 +118,27 @@ object CardCodec {
 
     private fun westernDigits(t: String) = t.map { ch -> when (ch) { in '\u0660'..'\u0669' -> '0' + (ch - '\u0660'); in '\u06F0'..'\u06F9' -> '0' + (ch - '\u06F0'); else -> ch } }.joinToString("")
 
-    /** The number inside a price text such as "5000 SYP" or "2.5$", or null when there is none. */
-    fun priceNumber(text: String): Double? =
-        Regex("[0-9]+(\\.[0-9]+)?").find(westernDigits(text).replace(",", ""))?.value?.toDoubleOrNull()
+    // Keep currency punctuation (e.g. ل.س). Reject ranges, negatives and multiple amounts.
+    private val pricePattern=Regex("""([^\d+\-−–—]*?)([0-9]+(?:[.,٫٬][0-9]+)*)([^\d+\-−–—]*)""")
+    private val grouped=Regex("""[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?""")
+    private val decimal=Regex("""[0-9]+(?:[.,][0-9]+)?""")
 
-    /** What is left of a price text without its number, for example "SYP". */
-    fun priceUnit(text: String): String = westernDigits(text).replace(Regex("[0-9.,]+"), "").trim()
+    internal fun parsePrice(text:String):Pair<Double,String>? {
+        val match=pricePattern.matchEntire(westernDigits(text).trim()) ?: return null
+        val (left,number,right)=match.destructured
+        if(left.trimEnd().let { it=="." || it.endsWith(',') || it.endsWith('٫') } || right.trimStart().startsWith(',') ||
+            (left.trimStart().startsWith('(') && right.trimEnd().endsWith(')'))) return null
+        val normalized=number.replace('٫','.').replace('٬',',')
+        val value=when {
+            grouped.matches(normalized) -> normalized.replace(",","")
+            '٬' !in number && decimal.matches(normalized) -> normalized.replace(',','.')
+            else -> return null
+        }.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+        return value to (left.trim()+" "+right.trim()).trim()
+    }
+
+    fun priceNumber(text: String): Double? = parsePrice(text)?.first
+    fun priceUnit(text: String): String = parsePrice(text)?.second.orEmpty()
 
     fun details(email: String, comment: String = ""): Triple<String, String, String> {
         nobind.matchEntire(email)?.let { m ->

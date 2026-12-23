@@ -5,7 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** One sale: a hotspot card used for the first time, or a broadband month paid. [date] is yyyy-MM-dd. */
-data class SaleEntry(val id: String, val date: String, val kind: String, val amount: Double, val ref: String) {
+data class SaleEntry(val id: String, val date: String, val kind: String, val amount: Double, val ref: String, val unit:String = "") {
     companion object {
         const val HOTSPOT = "hotspot"
         const val BROADBAND = "broadband"
@@ -40,13 +40,13 @@ class SalesStore private constructor(context: Context, router:String?) {
         val arr = JSONArray(text)
         return (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
-            SaleEntry(o.getString("i"), o.getString("d"), o.getString("k"), o.getDouble("a"), o.optString("r"))
+            SaleEntry(o.getString("i"), o.getString("d"), o.getString("k"), o.getDouble("a"), o.optString("r"), o.optString("u"))
         }
     }
 
     private fun save(list: List<SaleEntry>) {
         val arr = JSONArray()
-        list.forEach { arr.put(JSONObject().put("i", it.id).put("d", it.date).put("k", it.kind).put("a", it.amount).put("r", it.ref)) }
+        list.forEach { arr.put(JSONObject().put("i", it.id).put("d", it.date).put("k", it.kind).put("a", it.amount).put("r", it.ref).put("u",it.unit)) }
         prefs.edit().putString("entries", arr.toString()).apply()
     }
 
@@ -63,8 +63,8 @@ class SalesStore private constructor(context: Context, router:String?) {
     fun recordCards(list: List<HotspotCard>): List<SaleEntry> {
         val entries = list.mapNotNull { c ->
             val first = c.firstTime ?: return@mapNotNull null
-            val price = CardCodec.priceNumber(c.price) ?: return@mapNotNull null
-            SaleEntry("hs:" + c.name + ":" + c.batch, first.toLocalDate().toString(), SaleEntry.HOTSPOT, price, c.name)
+            val (price,unit) = CardCodec.parsePrice(c.price) ?: return@mapNotNull null
+            SaleEntry("hs:" + c.name + ":" + c.batch, first.toLocalDate().toString(), SaleEntry.HOTSPOT, price, c.name,unit)
         }
         return addNew(entries)
     }
@@ -87,3 +87,14 @@ internal fun restoreSale(current:List<SaleEntry>,id:String,previous:SaleEntry?):
     val others=current.filterNot{it.id==id}
     return if(previous==null)others else others+previous
 }
+
+/** Old entries have no recorded currency. Never apply the latest card template to them. */
+internal fun hotspotTotals(rows:List<SaleEntry>):String =
+    rows.filter { it.kind==SaleEntry.HOTSPOT }.groupBy { it.unit.trim().ifEmpty { "?" } }
+        .toSortedMap().entries.joinToString(" · ") { (unit,items) ->
+            if(unit=="?") items.groupingBy { java.math.BigDecimal.valueOf(it.amount).stripTrailingZeros().toPlainString() }
+                .eachCount().entries.joinToString(" · ") { (amount,count) ->
+                    if(count==1) "$amount ?" else "$count × $amount ?"
+                }
+            else items.sumOf { java.math.BigDecimal.valueOf(it.amount) }.stripTrailingZeros().toPlainString()+" "+unit
+        }.ifEmpty { "0" }

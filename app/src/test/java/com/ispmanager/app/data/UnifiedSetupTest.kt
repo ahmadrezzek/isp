@@ -5,6 +5,32 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun cardPricesSupportArabicDecimalsAndRejectAmbiguousNumbers(){
+        assertEquals(2.5 to "ل.س",CardCodec.parsePrice("٢٫٥ ل.س"))
+        assertEquals(1250.75 to "SYP",CardCodec.parsePrice("۱٬۲۵۰٫۷۵ SYP"))
+        assertEquals(1250.5 to "$",CardCodec.parsePrice("$1,250.50"))
+        assertEquals(2.5 to "USD",CardCodec.parsePrice("2,5 USD"))
+        for(raw in listOf("-10","٠ - ٥","3 / 4","2.3.4",".5","1٬5","NaN","9".repeat(400)))
+            assertEquals(null,CardCodec.parsePrice(raw))
+    }
+
+    @Test fun salesSeparateCurrenciesAndDoNotAssumeLegacyUnits(){
+        val card=SaleEntry("1","2026-12-22",SaleEntry.HOTSPOT,0.1,"a","USD")
+        val legacy=card.copy(id="4",amount=20.0,unit="")
+        val rows=listOf(card,card.copy(id="2",amount=0.2),card.copy(id="3",amount=500.0,unit="SYP"),
+            legacy,legacy.copy(id="5"),card.copy(id="6",amount=2.0,kind=SaleEntry.BROADBAND))
+        assertEquals("2 × 20 ? · 500 SYP · 0.3 USD",hotspotTotals(rows))
+        assertEquals(2.0,rows.paymentTotal(),0.0)
+        assertEquals("0",hotspotTotals(emptyList()))
+    }
+
+    @Test fun discountAndRoundingMatchDisplayedPayment(){
+        assertEquals(1.01,PayInfo(fee=1.105,discount=0.1).net!!,0.0)
+        assertEquals(0.0,PayInfo(fee=5.5,discount=6.0).net!!,0.0)
+        assertEquals(null,PayInfo(fee=Double.NaN).net)
+        assertEquals(null,PayInfo(fee=5.0,discount=Double.POSITIVE_INFINITY).net)
+    }
+
     @Test fun onlyChangedPaymentMonthsAreApplied(){
         val info=PayInfo().withMonth(2026,1,true).withMonth(2026,2,false)
         assertEquals(false,paymentChanges(info,2026,1,true))

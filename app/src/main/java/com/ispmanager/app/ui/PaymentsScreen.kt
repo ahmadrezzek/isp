@@ -1,5 +1,6 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.netTotal
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -65,19 +66,18 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
     val today = LocalDate.now()
 
     val active = subs.filter { !it.disabled }
-    fun fee(s: Subscriber) = s.info.net ?: 0.0
     fun paidIn(s: Subscriber, d: LocalDate) = s.info.isPaid(d.year, d.monthValue) == true
 
-    val expected = active.sumOf { fee(it) }
-    val collected = active.filter { paidIn(it, today) }.sumOf { fee(it) }
+    val expected = active.netTotal()
+    val collected = active.filter { paidIn(it, today) }.netTotal()
     val paidCount = active.count { paidIn(it, today) }
-    val unpaid = active.filter { payStatus(it.info).kind == PayKind.UNPAID }
-    val soon = active.count { payStatus(it.info).kind == PayKind.SOON }
+    val unpaid = active.filter { payStatus(it.info,today).kind == PayKind.UNPAID }
+    val soon = active.count { payStatus(it.info,today).kind == PayKind.SOON }
     val noFee = active.count { it.info.fee == null }
     val progress = if (expected > 0) (collected / expected).toFloat().coerceIn(0f, 1f) else 0f
 
     val months = (5 downTo 0).map { today.minusMonths(it.toLong()) }
-    val totals = months.map { d -> active.filter { paidIn(it, d) }.sumOf { fee(it) } }
+    val totals = months.map { d -> active.filter { paidIn(it, d) }.netTotal() }
     val top = totals.maxOrNull()?.takeIf { it > 0 } ?: 1.0
 
     val router by vm.activeId.collectAsStateWithLifecycle()
@@ -109,7 +109,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
         val monthNames = owed.joinToString("، ".takeIf { loc.language == "ar" } ?: ", ") { (y, m) ->
             java.time.Month.of(m).getDisplayName(TextStyle.FULL, loc) + if (y != now.year) " $y" else ""
         }
-        val total = s.info.net?.let { it * owed.size }
+        val total = s.info.net?.let { java.math.BigDecimal.valueOf(it).multiply(owed.size.toBigDecimal()).toDouble() }
         val template = vm.reminder.value
         val text = if (template.isBlank()) {
             val sum = total?.let { " (" + tr("total %s", money(it)) + ")" }.orEmpty()
@@ -120,7 +120,10 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                 .replace("{months}", monthNames).replace("{count}", owed.size.toString())
                 .replace("{day}", s.info.day?.toString().orEmpty())
         }
-        val uri = Uri.parse("https://wa.me/$number?text=" + Uri.encode(text))
+        val estimate=if(template.isBlank() && total!=null && owed.size>1)
+            phrase("المبلغ تقديري حسب الاشتراك الحالي بعد الخصم.","Estimated using the current monthly fee after discounts.")
+            else ""
+        val uri = Uri.parse("https://wa.me/$number?text=" + Uri.encode(if(estimate.isEmpty())text else "$text\n$estimate"))
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, uri))
             selected=selected-target(s)

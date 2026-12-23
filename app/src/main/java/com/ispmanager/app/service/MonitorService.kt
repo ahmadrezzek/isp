@@ -1,5 +1,8 @@
 package com.ispmanager.app.service
 
+import com.ispmanager.app.data.paymentTotal
+import com.ispmanager.app.data.billingMoney
+import com.ispmanager.app.data.hotspotTotals
 import com.ispmanager.app.data.TrafficText
 
 import android.app.Notification
@@ -206,7 +209,7 @@ class MonitorService : Service() {
      */
     private suspend fun maybeSalesReports(api: RouterApi) {
         val prefs = AppPrefs(this)
-        if (!prefs.salesReports) return
+        if (!prefs.salesReports || !getSystemService(NotificationManager::class.java).areNotificationsEnabled()) return
         val router=api.connection()
         val scopeName=accountFile("report_times_"+router.id)
         val times=getSharedPreferences(scopeName,0)
@@ -224,26 +227,25 @@ class MonitorService : Service() {
         val store = com.ispmanager.app.data.SalesStore.forRouter(this,router.id)
         try { store.recordCards(api.listCards()) } catch(e:com.ispmanager.app.data.RouterUnreachable){return} catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { /* no hotspot on this router */ }
         if(scopeName!=accountFile("report_times_"+router.id) || ConnectionStore(this).loadActiveId()!=router.id)return
-        val unit = com.ispmanager.app.data.CardTemplate(this).unit()
+        val entries=try { store.checkedEntries() } catch (_:org.json.JSONException) { return }
         if (dayDue) {
-            sendReport(router.name+" · "+tr("Sales of %s", dayTarget.toString()), salesLine(store.all().filter { it.date == dayTarget.toString() }, unit), 7001,scopeName)
+            if(!sendReport(router.name+" · "+tr("Sales of %s", dayTarget.toString()), salesLine(entries.filter { it.date == dayTarget.toString() }), 7001,scopeName))return
             times.edit().putString("day",dayTarget.toString()).apply()
         }
         if (monthDue) {
-            sendReport(router.name+" · "+tr("Sales of month %s", monthTarget.toString()), salesLine(store.all().filter { it.date.startsWith(monthTarget.toString()) }, unit), 7002,scopeName)
+            if(!sendReport(router.name+" · "+tr("Sales of month %s", monthTarget.toString()), salesLine(entries.filter { it.date.startsWith(monthTarget.toString()) }), 7002,scopeName))return
             times.edit().putString("month",monthTarget.toString()).apply()
         }
     }
 
-    private fun salesLine(list: List<com.ispmanager.app.data.SaleEntry>, unit: String): String {
+    private fun salesLine(list: List<com.ispmanager.app.data.SaleEntry>): String {
         val hs = list.filter { it.kind == com.ispmanager.app.data.SaleEntry.HOTSPOT }
         val bb = list.filter { it.kind != com.ispmanager.app.data.SaleEntry.HOTSPOT }
-        fun f(d: Double) = com.ispmanager.app.data.CommentCodec.fmtFee(d)
-        return tr("Hotspot: %s cards, %s", hs.size, f(hs.sumOf { it.amount }) + if (unit.isBlank()) "" else " $unit") + "\n" +
-            tr("Broadband: %s payments, $%s", bb.size, f(bb.sumOf { it.amount }))
+        return tr("Hotspot: %s cards, %s", hs.size, hotspotTotals(hs)) + "\n" +
+            tr("Broadband: %s payments, $%s", bb.size, billingMoney(bb.paymentTotal()).removePrefix("$"))
     }
 
-    private fun sendReport(title: String, text: String, id: Int,tag:String) {
+    private fun sendReport(title: String, text: String, id: Int,tag:String):Boolean {
         val n = NotificationCompat.Builder(this, AlertTone.id(this))
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle(title)
@@ -252,7 +254,9 @@ class MonitorService : Service() {
             .setAutoCancel(true)
             .setContentIntent(contentIntent())
             .build()
-        try { getSystemService(NotificationManager::class.java).notify(tag,id, n) } catch (ex: SecurityException) { /* notifications denied */ }
+        val manager=getSystemService(NotificationManager::class.java)
+        if(!manager.areNotificationsEnabled())return false
+        return try { manager.notify(tag,id,n);true } catch (_:SecurityException){false}
     }
 
     /** Once a day, when the user turned it on: save a backup on the router and keep the last 7. */
