@@ -32,7 +32,11 @@ fun shareText(context: Context, fileName: String, mime: String, text: String, ti
 
 /** Opens the share sheet with a PDF of printable cards. */
 fun shareCardsPdf(context: Context, faces: List<com.ispmanager.app.data.CardFace>, spec: com.ispmanager.app.data.SheetSpec) {
-    shareCacheFile(context, "cards.pdf", "application/pdf", "Share cards") { com.ispmanager.app.data.CardSheet.writePdf(it, faces, spec) }
+    require(faces.isNotEmpty())
+    shareCacheFile(context, "cards-"+java.util.UUID.randomUUID()+".pdf", "application/pdf", "Share cards") { file ->
+        try { com.ispmanager.app.data.CardSheet.writePdf(file, faces, spec) }
+        catch(e:Exception){file.delete();throw e}
+    }
 }
 
 /** Opens the share sheet with the receipt picture (WhatsApp, Bluetooth, etc.). */

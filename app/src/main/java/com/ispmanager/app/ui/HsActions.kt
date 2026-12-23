@@ -77,11 +77,16 @@ internal fun HsActions(vm:AppViewModel,api:RouterApi,selected:List<HsEntry>,sess
                     try {
                         for(r in selected){
                             if(outside && !PhoneVpn.isUp(context)) throw IllegalStateException(tr("Waiting for the secure tunnel"))
-                            val c=api.manageHs(r,sessions,action,input)
+                            check(vm.activeConn()?.forMode(vm.outside.value)==api.connection() &&
+                                vm.routeState.value in setOf("Local network","Connected via VPN"))
+                            val c=api.manageHs(r,sessions,action,input){vm.recordCardBeforeMutation(api,it)}
                             if(c!=null) faces+=CardFace(vm.networkName.value,c.name,c.password,c.validity,c.price,c.profile,vm.networkPhone.value)
                             count++
                         }
-                        if(faces.isNotEmpty()) shareCardsPdf(context,faces,CardTemplate(context).spec(vm.activeId.value.toString()))
+                        if(faces.isNotEmpty()) {
+                            check(vm.activeConn()?.forMode(vm.outside.value)==api.connection())
+                            shareCardsPdf(context,faces,CardTemplate(context).spec(api.connection().id))
+                        }
                         done()
                     } catch(e:kotlinx.coroutines.CancellationException){throw e}
                     catch(e:Exception){error="$count / "+selected.size+" · "+(e.message?:tr("Request failed"))}

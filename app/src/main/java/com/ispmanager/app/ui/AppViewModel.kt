@@ -1310,12 +1310,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun loadCards() = exec { a -> refreshCards(a) }
 
-    fun deleteCards(list: List<com.ispmanager.app.data.HotspotCard>) = exec(tr("Removed")) { a ->
-        recordCardSales(list)
-        routerBatch(list,{apiCache?.second===a},{a.deleteHotspotUser(it.id)})
+    fun deleteCards(router:String?,list: List<com.ispmanager.app.data.HotspotCard>) = exec { a ->
+        check(router!=null && router==a.connection().id && list.isNotEmpty() && list.map{it.id}.distinct().size==list.size)
+        var removed=0
+        try {
+            routerBatch(list,{apiCache?.second===a},{ card ->
+                a.deleteExpiredCard(card){ live ->
+                    check(apiCache?.second===a)
+                    recordCardSales(listOf(live))
+                }
+            }){removed=it}
+        } finally {
+            if(apiCache?.second===a && removed>0)
+                logAct(tr("%s hotspot cards removed", removed), "hotspot.cards_remove")
+        }
         if(apiCache?.second!==a)return@exec
-        logAct(tr("%s hotspot cards removed", list.size), "hotspot.cards_remove")
         refreshCards(a)
+        message.value=tr("%s hotspot cards removed",removed)
+    }
+
+    internal fun recordCardBeforeMutation(a:RouterApi,card:com.ispmanager.app.data.HotspotCard) {
+        check(activeConn()?.forMode(outside.value)==a.connection() &&
+            routeState.value in setOf("Local network","Connected via VPN"))
+        recordCardSales(listOf(card))
     }
 
     /** Cards worked out on the phone and shown in the A4 preview. Nothing is on the router until [sendCardDraft]. */
@@ -1323,7 +1340,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Works out the user names and passwords on the phone. Returns an error text, or null when the draft is ready. */
     fun draftCards(spec: CardSpec): String? {
-        val batch = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
+        if(spec.count !in 1..500 || spec.nameLen !in 3..12 || spec.nameMode !in 0..2 ||
+            spec.passMode !in 0..2 || spec.passMode2 !in 0..2 || (spec.passMode==1 && spec.passLen !in 3..12) ||
+            spec.validityValue !in 1..36500 || com.ispmanager.app.data.CardCodec.validitySeconds(spec.validity())==null ||
+            spec.prefix.length>6 || spec.prefix.any { it.code !in 33..126 } ||
+            spec.profile.isBlank() || (spec.limitHours!=null && spec.limitHours<=0) ||
+            (spec.limitMb!=null && spec.limitMb<=0))
+            return if(language.value==Lang.AR) "راجع عدد البطاقات والرموز والصلاحية والحدود." else "Check card count, codes, validity and limits."
+        if(spec.price.isNotBlank() && com.ispmanager.app.data.CardCodec.priceNumber(spec.price)==null)
+            return if(language.value==Lang.AR) "اكتب سعراً رقمياً صالحاً مع العملة." else "Enter a valid numeric price with its currency."
+        val batch = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))+
+            "-"+java.util.UUID.randomUUID().toString().take(8)
         val rnd = java.security.SecureRandom()
         fun pick(len: Int, chars: String) = buildString { repeat(len) { append(chars[rnd.nextInt(chars.length)]) } }
         val seen = HashSet<String>()
@@ -1353,6 +1380,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             var made=0
             fun current()=apiCache?.second===a && cardDraft.value===d && sendingDraft===d
             try {
+                val profile=a.listHotspotProfiles().singleOrNull { it.name==spec.profile }
+                if(!current())return@exec
+                check(profile?.hasOurScript==true) { tr("Check profile and login script") }
+                val monitor=a.monitorInstalled()
+                if(!current())return@exec
+                check(monitor) { tr("Install the expiry monitor first (Status tab). Without it the cards do not end.") }
                 val taken=a.hotspotUserNames().toSet()
                 if(!current())return@exec
                 if(d.codes.any { it.first in taken })

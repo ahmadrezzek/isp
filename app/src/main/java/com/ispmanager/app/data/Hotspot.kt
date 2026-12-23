@@ -61,17 +61,18 @@ data class HotspotCard(
     val comment: String,
     val validity: String,
     val batch: String,
-    /** Price of this card in USD, chosen when the card was made. Empty when none. */
+    /** Original printed price, including its currency if provided. */
     val price: String,
     /** First login as the router wrote it (clock text), or empty while the card is unused. */
     val firstAt: String,
     val expired: Boolean,
-    val uptime: String
+    val uptime: String,
+    val credentialsKnown: Boolean = true
 ) {
     val state: CardState
         get() = when {
             expired -> CardState.EXPIRED
-            firstAt.isNotBlank() -> CardState.USED
+            firstAt.isNotBlank() || "first" in CardCodec.tokens(comment) -> CardState.USED
             else -> CardState.NEW
         }
 
@@ -79,8 +80,15 @@ data class HotspotCard(
 
     /** When the card stops working: first login plus the validity chosen when the card was made. */
     val expiresAt: java.time.LocalDateTime?
-        get() = firstTime?.plusSeconds(rosSeconds(validity))
+        get() = firstTime?.let { start -> CardCodec.validitySeconds(validity)?.let { start.plusSeconds(it) } }
 }
+
+/** A deletion must refer to the same still-expired disabled card, not just a RouterOS id. */
+internal fun expiredCardMatches(expected:HotspotCard,live:HotspotCard):Boolean =
+    expected.id.isNotBlank() && expected.expired && expected.disabled && live.expired && live.disabled &&
+        expected.id==live.id && expected.name==live.name && expected.profile==live.profile &&
+        expected.comment==live.comment && expected.batch==live.batch && expected.validity==live.validity &&
+        expected.price==live.price && expected.firstAt==live.firstAt
 
 object CardCodec {
     const val SUFFIX = "@card.isp"
@@ -92,13 +100,21 @@ object CardCodec {
         return validity.removeSuffix("d") + "@nobind.com"
     }
 
+    // Keep the accepted duration bounded and reject partially parsed legacy values.
+    internal fun validitySeconds(value:String):Long? {
+        if(!Regex("[1-9][0-9]*[hd]").matches(value)) return null
+        val n=value.dropLast(1).toLongOrNull() ?: return null
+        val multiplier=if(value.endsWith("d"))86400L else 3600L
+        return n.takeIf { it<=36500L*86400L/multiplier }?.times(multiplier)
+    }
+
     fun changePeriod(old:String,input:String,extend:Boolean):String {
         val v=input.trim().lowercase().let { if(it.lastOrNull()?.isDigit()==true) it+"d" else it }
-        encode(v)
-        require(v.dropLast(1).toInt() in 1..36500)
+        val seconds=requireNotNull(validitySeconds(v)) { "Invalid card validity" }
         if(!extend) return v
-        val hours=(rosSeconds(old)+rosSeconds(v))/3600
-        return if(old.endsWith("d") && v.endsWith("d")) (hours/24).toString()+"d" else hours.toString()+"h"
+        val total=requireNotNull(validitySeconds(old)) + seconds
+        require(total<=36500L*86400L) { "Card validity exceeds the supported limit" }
+        return if(old.endsWith("d") && v.endsWith("d")) (total/86400).toString()+"d" else (total/3600).toString()+"h"
     }
 
     fun metadata(batch: String, price: String) = "<aram=" + batch + "_" + encodePrice(price) + ">"

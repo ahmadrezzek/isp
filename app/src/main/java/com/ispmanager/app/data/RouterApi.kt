@@ -1446,7 +1446,8 @@ class RouterApi(
 
     // ---- cards ---------------------------------------------------------------------------
 
-    suspend fun manageHs(row:HsEntry,session:Boolean,action:String,value:String):HotspotCard? {
+    suspend fun manageHs(row:HsEntry,session:Boolean,action:String,value:String,
+        beforeMutation:(HotspotCard)->Unit = {}):HotspotCard? {
         require(row.id.matches(Regex("[*][a-fA-F0-9]+")))
         val users="/ip/hotspot/user"
         val active="/ip/hotspot/active"
@@ -1473,10 +1474,10 @@ class RouterApi(
         suspend fun reset(){call("POST","$users/reset-counters",JSONObject().put("numbers",id))}
         when(action){
             "Share / print" -> {
-                require(CardCodec.isCard(email) && o.has("password") && card.password!="*****")
+                require(CardCodec.isCard(email) && card.credentialsKnown) { tr("Request failed") }
                 return card
             }
-            "Delete" -> { kick();call("DELETE",path);return null }
+            "Delete" -> { if(CardCodec.isCard(email)) beforeMutation(card); kick();call("DELETE",path);return null }
             "Reset usage" -> { reset();return null }
             "Enable" -> { require(!card.expired){tr("Extend or renew the expired card")}; changes.put("disabled","no") }
             "Disable" -> changes.put("disabled","yes")
@@ -1493,11 +1494,13 @@ class RouterApi(
                 require(CardCodec.isCard(email)){tr("Not a managed card")}
                 val renew=action=="Renew as new"
                 val validity=if(renew) card.validity else CardCodec.changePeriod(card.validity,value,action=="Extend validity")
+                require(CardCodec.validitySeconds(validity)!=null) { "Invalid card validity" }
                 val meta=if(email.endsWith(CardCodec.SUFFIX)) CardCodec.metadata(card.batch,card.price)
                     else Regex("<aram=[^>]*>").find(card.comment)?.value.orEmpty()
                 changes.put("email",CardCodec.encode(validity))
                 if(renew) {
                     require(card.comment.isBlank() || card.comment.startsWith("<aram=") || "first" in CardCodec.tokens(card.comment)) { "Review existing comment first" }
+                    beforeMutation(card)
                     kick()
                     reset()
                     changes.put("comment",meta).put("disabled","no")
@@ -1506,8 +1509,10 @@ class RouterApi(
                     val saved=if(email.endsWith(CardCodec.SUFFIX)) (meta+" "+comment).trim() else comment
                     if(saved!=card.comment) changes.put("comment",saved)
                     if(card.expired) {
-                        val end=card.firstTime?.plusSeconds(rosSeconds(validity))
-                        require(end!=null && end.isAfter(java.time.LocalDateTime.now())) {tr("Extension must cover the elapsed period")}
+                        val end=card.firstTime?.plusSeconds(requireNotNull(CardCodec.validitySeconds(validity)))
+                        val clock=setupRead("/system/clock")
+                        val now=parseRosDateTime(clock.optString("date")+" "+clock.optString("time"))
+                        require(end!=null && now!=null && end.isAfter(now)) {tr("Extension must cover the elapsed period")}
                         changes.put("disabled","no")
                     }
                 }
@@ -1531,7 +1536,7 @@ class RouterApi(
             .associate {
                 val t = CardCodec.tokens(it.optString("comment"))
                 it.optString("name") to (it.optString("profile") to when {
-                    "expired" in t -> CardState.EXPIRED
+                    t["expired"]=="1" -> CardState.EXPIRED
                     "first" in t || "at" in t -> CardState.USED
                     else -> CardState.NEW
                 })
@@ -1545,7 +1550,8 @@ class RouterApi(
             id = o.optString(".id"), name = o.optString("name"), password = o.optString("password"),
             profile = o.optString("profile"), disabled = o.optString("disabled") == "true", comment = comment,
             validity = d.first, batch = d.second, price = d.third, firstAt = t["at"].orEmpty(),
-            expired = "expired" in t, uptime = o.optString("uptime")
+            expired = t["expired"]=="1", uptime = o.optString("uptime"),
+            credentialsKnown = o.has("password") && !o.isNull("password") && o.optString("password")!="*****"
         )
     }
 
@@ -1561,8 +1567,15 @@ class RouterApi(
     suspend fun hotspotUserNames(): Set<String> =
         objects(call("GET", "/ip/hotspot/user?.proplist=name")).map { it.optString("name") }.toSet()
 
-    suspend fun deleteHotspotUser(id: String) {
-        call("DELETE", "/ip/hotspot/user/$id")
+    suspend fun deleteExpiredCard(expected:HotspotCard,beforeDelete:(HotspotCard)->Unit) {
+        require(expected.id.matches(Regex("[*][a-fA-F0-9]+")))
+        val path="/ip/hotspot/user/"+expected.id
+        val row=JSONObject(call("GET",path))
+        require(CardCodec.isCard(row.optString("email")) && !row.optBoolean("default"))
+        val live=toCard(row)
+        check(expiredCardMatches(expected,live)) { "Card changed. Refresh and review before deleting." }
+        beforeDelete(live)
+        call("DELETE",path)
     }
 
     suspend fun listBindings(): List<Binding> = objects(call("GET", "/ip/hotspot/ip-binding")).map {

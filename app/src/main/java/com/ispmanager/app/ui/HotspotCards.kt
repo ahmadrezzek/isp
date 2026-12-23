@@ -51,12 +51,13 @@ fun CardsTab(vm: AppViewModel) {
     val cards by vm.cards.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     // 0 = the list, 1 = design, 2 = details, 5 = A4 preview and send, 3 = PDF. In the guided flow ("wizard") the steps follow each other.
-    var mode by remember { mutableStateOf(0) }
-    var sentNames by remember { mutableStateOf<List<String>?>(null) }
-    var wizard by remember { mutableStateOf(false) }
-    var filter by remember { mutableStateOf<CardState?>(null) }
-    var confirmExpired by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { vm.loadCards() }
+    val router by vm.activeId.collectAsStateWithLifecycle()
+    var mode by remember(router) { mutableStateOf(0) }
+    var sentNames by remember(router) { mutableStateOf<List<String>?>(null) }
+    var wizard by remember(router) { mutableStateOf(false) }
+    var filter by remember(router) { mutableStateOf<CardState?>(null) }
+    var confirmExpired by remember(router) { mutableStateOf<List<HotspotCard>?>(null) }
+    LaunchedEffect(router) { vm.loadCards() }
 
     if (mode != 0) {
         Column(Modifier.fillMaxSize()) {
@@ -83,7 +84,7 @@ fun CardsTab(vm: AppViewModel) {
 
     val shown = cards.filter { filter == null || it.state == filter }
         .sortedWith(compareByDescending<HotspotCard> { it.batch }.thenBy { it.name })
-    val expired = cards.filter { it.state == CardState.EXPIRED }
+    val expired = cards.filter { it.state == CardState.EXPIRED && it.disabled }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
@@ -102,7 +103,7 @@ fun CardsTab(vm: AppViewModel) {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(onClick = { vm.loadCards() }, enabled = !loading, modifier = Modifier.weight(1f)) { Text("Refresh") }
-                    OutlinedButton(onClick = { confirmExpired = true }, enabled = !loading && expired.isNotEmpty(), modifier = Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { confirmExpired = expired.toList() }, enabled = !loading && expired.isNotEmpty(), modifier = Modifier.weight(1f)) {
                         Text(tr("Delete expired") + " (" + expired.size + ")")
                     }
                 }
@@ -112,13 +113,13 @@ fun CardsTab(vm: AppViewModel) {
         items(shown, key = { "card-" + it.id }) { c -> CardRow(c) }
     }
 
-    if (confirmExpired) {
+    confirmExpired?.let { confirmed ->
         ConfirmDialog(
-            title = tr("Delete %s expired cards?", expired.size),
+            title = tr("Delete %s expired cards?", confirmed.size),
             text = tr("They are removed from the router. This cannot be undone."),
             confirm = "Delete", danger = true,
-            onConfirm = { vm.deleteCards(expired); confirmExpired = false },
-            onDismiss = { confirmExpired = false }
+            onConfirm = { vm.deleteCards(router,confirmed); confirmExpired = null },
+            onDismiss = { confirmExpired = null }
         )
     }
 }
@@ -179,7 +180,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
     val passN = passLen.toIntOrNull()
     val validN = valid.toIntOrNull()
     val ready = chosen != null && chosen.hasOurScript && monitor == true &&
-        countN in 1..500 && nameN in 3..12 && (passMode != 1 || passN in 3..12) && validN != null && validN > 0
+        countN in 1..500 && nameN in 3..12 && (passMode != 1 || passN in 3..12) && validN in 1..36500
     val problem = when {
         profiles.isEmpty() -> tr("There are no hotspot packages. Add one in the Status tab.")
         chosen != null && !chosen.hasOurScript -> tr("Install the card script on this package first (Status tab). Without it the first login is not recorded.")
@@ -238,7 +239,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
                 FilterPill(tr("Hours"), unit == "h") { unit = "h" }
                 FilterPill(tr("Days"), unit == "d") { unit = "d" }
             }
-            if (validN != null && validN > 0) KeyValue("Email", com.ispmanager.app.data.CardCodec.encode("$validN$unit"))
+            if (validN in 1..36500) KeyValue("Email", com.ispmanager.app.data.CardCodec.encode("$validN$unit"))
         }
         SectionCard("Optional limits") {
             Text("Leave empty for no limit. The time limit counts only the time spent connected.", color = Ui.Muted, fontSize = 12.sp)
@@ -252,7 +253,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
                         countN == null || countN !in 1..500 -> tr("Number of cards") + ": 1 - 500"
                         nameN == null || nameN !in 3..12 -> tr("Length of the code") + ": 3 - 12"
                         passMode == 1 && passN !in 3..12 -> tr("Length of the password") + ": 3 - 12"
-                        else -> tr("Validity") + ": > 0"
+                        else -> tr("Validity") + ": 1 - 36500"
                     }
                     return@Button
                 }
@@ -331,7 +332,8 @@ private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, initialNames: 
         val lookup = cards.associateBy { it.name }
         initialNames.mapNotNull { lookup[it] }.filter { !onlyNew || it.state == CardState.NEW }
     } else cards.filter { (batch == null || it.batch == batch) && (!onlyNew || it.state == CardState.NEW) }.sortedBy { it.name }
-    val faces = chosen.map { com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, it.name, it.password, it.validity, it.price, it.profile, phone) }
+    val printable=chosen.filter { it.credentialsKnown && (!onlyNew || !it.disabled) }
+    val faces = printable.map { com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, it.name, it.password, it.validity, it.price, it.profile, phone) }
     val per = if (valid) com.ispmanager.app.data.CardSheet.perPage(spec) else 0
     LaunchedEffect(spec, per) { if (per > 0) store.saveSpec(spec) }
     val pages = com.ispmanager.app.data.CardSheet.pages(faces.size, spec)
@@ -347,7 +349,8 @@ private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, initialNames: 
                 FilterPill(tr("New only"), onlyNew) { onlyNew = true }
                 FilterPill(tr("All states"), !onlyNew) { onlyNew = false }
             }
-            Text(tr("%s cards selected", chosen.size), color = Ui.Muted, fontSize = 13.sp)
+            Text(tr("%s cards selected", printable.size), color = Ui.Muted, fontSize = 13.sp)
+            if(printable.size!=chosen.size) Text(phrase("استُبعدت بطاقات معطّلة أو لا تتوفر كلمات مرورها.","Disabled cards or cards with unavailable credentials were excluded."),color=Ui.Warn,fontSize=12.sp)
         }
         SectionCard("Card design") {
             val sample = faces.firstOrNull() ?: com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, "482915", "482915", "1d", "", "", phone)
