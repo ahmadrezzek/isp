@@ -115,7 +115,7 @@ object RouterSetup {
                 if(known!=null && api.seenFingerprint?.equals(known,ignoreCase=true)==false)
                     throw SetupFailure(tr("Router certificate mismatch."))
                 when(e.code) {
-                    500 -> throw SetupFailure("REST /system/resource [500] · "+tr("Request failed"))
+                    500 -> throw SetupFailure(if(e is ReadFallbackFailure) e.message.orEmpty() else "REST /system/resource [500] · "+tr("Request failed"))
                     401 -> throw SetupFailure(tr("Wrong username or password (401)."))
                     403 -> if(https && input.method==SetupMethod.Auto && register!=null && input.allowPlainHttp) return null else throw SetupFailure(tr("This login has no permission for the setup. Use the admin login of the router."))
                 }
@@ -360,7 +360,8 @@ object RouterSetup {
                     seen = api.seenFingerprint
                 } catch (e: RouterException) {
                     lastError = e.message.orEmpty()
-                    delay(1500)
+                    if(e.code in listOf(401,403) || e is ReadFallbackFailure) break
+                    if(tries<input.policy.retries) delay(1500)
                 }
             }
             if (seen == null) throw SetupFailure(tr("The app's user could not connect on port %s: %s", restPort, lastError))

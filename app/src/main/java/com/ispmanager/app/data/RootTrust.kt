@@ -61,9 +61,10 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
     private suspend fun probe(api:RouterApi) {
         checkedFetch(I18n.current==Lang.AR,modeDisabled={
             try {
-                fetchDisabled(api.call("GET","/system/device-mode"))
+                fetchDisabled(api.setupRead("/system/device-mode").toString())
             } catch(e:kotlinx.coroutines.CancellationException){throw e}
               catch(_:RouterException){false}
+              catch(_:SetupFailure){false}
               catch(_:org.json.JSONException){false}
         }) {
             api.call("POST","/tool/fetch",JSONObject().put("url","https://aramtek.tech/health")

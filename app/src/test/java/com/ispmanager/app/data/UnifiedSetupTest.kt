@@ -5,6 +5,83 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class UnifiedSetupTest {
+    @Test fun readFallbackRetainsBothCodesWithoutResponseText() {
+        kotlinx.coroutines.runBlocking {
+            val error=runCatching {
+                setupRead("/system/resource"){ method,_ ->
+                    throw RouterException("private detail",if(method=="GET")500 else 404)
+                }
+            }.exceptionOrNull()
+            assertEquals("REST GET /system/resource [500] · POST /system/resource/print [404]",error?.message)
+            for(code in listOf(401,403)) {
+                val denied=RouterException("denied",code)
+                val result=runCatching {
+                    setupRead("/system/resource"){method,_->
+                        if(method=="GET")throw RouterException("first",500)
+                        throw denied
+                    }
+                }.exceptionOrNull()
+                assertEquals(denied,result)
+            }
+            val mode=setupRead("/system/device-mode"){method,path ->
+                if(method=="GET") throw RouterException("unknown",500)
+                assertEquals("/system/device-mode/print",path)
+                """[{"fetch":"no"}]"""
+            }
+            assertEquals(true,fetchDisabled(mode.toString()))
+            for(text in listOf("insufficient rights","not enough policies","not allowed to run fetch"))
+                assertEquals(FetchIssue.RIGHTS,fetchIssue(500,text))
+        }
+    }
+
+    @Test fun runtimeResourceReadsUseTheSameFallbackAndWritesAreNotReplayed() {
+        val http=okhttp3.mockwebserver.MockWebServer()
+        http.start(java.net.InetAddress.getByName("127.0.0.1"),0)
+        try {
+            val api=RouterApi(RouterConn("t","test","127.0.0.1",http.port,"u","p",false,null))
+            fun respond(code:Int,text:String)=http.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(code).setBody(text))
+            kotlinx.coroutines.runBlocking {
+                repeat(2) { index ->
+                    respond(500,"{}")
+                    respond(200,"""[{"version":"7.20.8","board-name":"CCR2004"}]""")
+                    if(index==0) {
+                        respond(200,"""[{"serial-number":"ABC123"}]""")
+                        assertEquals("ABC123",api.identity().serial)
+                    } else assertEquals(true,api.systemSummary().contains("7.20.8"))
+                    assertEquals("GET /rest/system/resource HTTP/1.1",http.takeRequest().requestLine)
+                    assertEquals("POST /rest/system/resource/print HTTP/1.1",http.takeRequest().requestLine)
+                    if(index==0) assertEquals("/rest/system/routerboard",http.takeRequest().path)
+                }
+                http.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(503).setHeader("Retry-After","0"))
+                respond(200,"{}")
+                val result=runCatching { api.call("POST","/test-command") }.exceptionOrNull()
+                assertEquals(503,(result as RouterException).code)
+                assertEquals(6,http.requestCount)
+            }
+        } finally { http.shutdown() }
+    }
+
+    @Test fun tunnelProbeStopsWhenNetworkOrRouterChanges() {
+        kotlinx.coroutines.runBlocking {
+            var current=true
+            var attempts=0
+            assertEquals(false,verifyTunnelRoute({current},{true},{current=false}) {
+                attempts++
+                false
+            })
+            assertEquals(1,attempts)
+            assertEquals(false,verifyTunnelRoute({true},{false},{}) { error("tunnel is down") })
+            current=true
+            assertEquals(false,verifyTunnelRoute({current},{true},{}) { current=false; true })
+            attempts=0
+            assertEquals(true,verifyTunnelRoute({true},{true},{}) { ++attempts==3 })
+            assertEquals(3,attempts)
+            val cancelled=kotlinx.coroutines.CancellationException("stop")
+            assertEquals(cancelled,runCatching{
+                verifyTunnelRoute({true},{true},{}){throw cancelled}
+            }.exceptionOrNull())
+        }
+    }
     @Test fun trafficWindowHandlesBrokenRowsAndShortMonths(){
         fun sample(date:String)=org.json.JSONObject().put("date",date).put("down",15)
         val rows=org.json.JSONArray().put("bad").put(sample("bad-date")).put(sample("2026-12-01"))

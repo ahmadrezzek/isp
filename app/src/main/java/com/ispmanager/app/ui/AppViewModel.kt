@@ -213,9 +213,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val routeMode=MutableStateFlow(routePrefs.getInt("mode",0))
     val routeState=MutableStateFlow("Connecting…")
     val retryRoute=MutableStateFlow(0)
+    internal fun invalidateRoute(state:String) {
+        apiCache=null
+        routerLatencyMs.value=null
+        routeState.value=state
+    }
+
     fun changeRoute(mode:Int) {
         routePrefs.edit().putInt("mode",mode).apply()
-        routeState.value="Connecting…"
+        invalidateRoute("Connecting…")
         routeMode.value=mode
         retryRoute.value++
     }
@@ -927,7 +933,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun loadSnapshot(a: RouterApi) {
         val secrets = a.listSecrets()
+        if(apiCache?.second !== a) return
         val active = a.listActive().associateBy { it.optString("name") }
+        if(apiCache?.second !== a) return
         val profs = a.listProfiles()
         if (apiCache?.second !== a) return
         profiles.value = profs

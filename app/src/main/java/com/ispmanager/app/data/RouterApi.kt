@@ -88,6 +88,9 @@ class RouterApi(
         }
     }.build()
 
+    // Avoid replaying router commands after an ambiguous connection failure.
+    private val commands = client.newBuilder().retryOnConnectionFailure(false).build()
+
     private val json = "application/json".toMediaType()
 
     internal suspend fun call(method: String, path: String, body: JSONObject? = null): String =
@@ -97,13 +100,22 @@ class RouterApi(
                 method == "GET" || method == "DELETE" -> null
                 else -> "{}".toRequestBody(json)
             }
+            val outbound = requestBody?.let { original ->
+                object : okhttp3.RequestBody() {
+                    override fun contentType() = original.contentType()
+                    override fun contentLength() = original.contentLength()
+                    override fun writeTo(sink:okio.BufferedSink) = original.writeTo(sink)
+                    override fun isOneShot() = true
+                }
+            }
             val request = Request.Builder()
                 .url(base + path)
                 .header("Authorization", Credentials.basic(conn.username, conn.password))
-                .method(method, requestBody)
+                .method(method, outbound)
                 .build()
             try {
-                client.newCall(request).execute().use { response ->
+                val transport = if(method=="GET") client else commands
+                transport.newCall(request).execute().use { response ->
                     val text = response.body?.string().orEmpty()
                     if (!response.isSuccessful) throw RouterException(errorText(response.code, text), response.code,setupEndpoint(path))
                     text
@@ -137,7 +149,7 @@ class RouterApi(
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     suspend fun systemSummary(): String {
-        val o = JSONObject(call("GET", "/system/resource"))
+        val o = readResource()
         val board = o.optString("board-name", "RouterOS")
         val version = o.optString("version")
         val cpu = o.optString("cpu-load")
@@ -399,7 +411,7 @@ class RouterApi(
     // ---- System --------------------------------------------------------------
 
     suspend fun resources(): ResourceInfo {
-        val o = JSONObject(call("GET", "/system/resource"))
+        val o = readResource()
         val total = o.optString("total-memory").toLongOrNull() ?: 0L
         val free = o.optString("free-memory").toLongOrNull() ?: 0L
         val memPct = if (total > 0) (100 - free * 100 / total).toInt() else 0
@@ -722,9 +734,12 @@ class RouterApi(
     }
 
     suspend fun identity(): RouterIdentity {
-        val res = setupResource ?: JSONObject(call("GET", "/system/resource"))
+        val res = setupResource ?: readResource()
         setupResource=null
-        val board = try { JSONObject(call("GET", "/system/routerboard")) } catch (e: RouterException) { null }
+        val board = try { setupRead("/system/routerboard") }
+            catch (e: SetupFailure) { throw RouterException(tr("Request failed"),endpoint="REST /system/routerboard") }
+            catch (e: RouterUnreachable) { throw e }
+            catch (e: RouterException) { if(e.code==401) throw e else null }
         val serial = board?.optString("serial-number")?.trim()?.takeIf { it.isNotBlank() }
         return RouterIdentity(serial, res.optString("board-name", "RouterOS"), res.optString("version"))
     }
@@ -865,13 +880,15 @@ class RouterApi(
     /** A time about a minute from now on the router's clock, so a corrected scheduler runs soon, not after a full interval. */
     private suspend fun soonOnRouterClock(): String? =
         try {
-            val parts = JSONObject(call("GET", "/system/clock")).optString("time").split(':').map { it.trim().toInt() }
+            val parts = setupRead("/system/clock").optString("time").split(':').map { it.trim().toInt() }
             if (parts.size != 3) null
             else {
                 val s = (parts[0] * 3600 + parts[1] * 60 + parts[2] + 60) % 86400
                 String.format(java.util.Locale.US, "%02d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60)
             }
         } catch (e: RouterUnreachable) {
+            throw e
+        } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             null

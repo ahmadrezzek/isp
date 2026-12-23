@@ -75,7 +75,7 @@ fun RouteMonitor(vm:AppViewModel) {
     var permissionAsked by remember(c.id,mode,retry){ mutableStateOf(false) }
     LaunchedEffect(c,mode,retry,owner) {
         val cm=ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val session=try { withContext(Dispatchers.IO){Session(ctx)} } catch(e:CancellationException){throw e} catch(_:Exception){vm.routeState.value="Disconnected";return@LaunchedEffect}
+        val session=try { withContext(Dispatchers.IO){Session(ctx)} } catch(e:CancellationException){throw e} catch(_:Exception){vm.invalidateRoute("Disconnected");return@LaunchedEffect}
         val pin=c.certFingerprint.orEmpty()
         suspend fun probe(target:RouterConn, reportUnreachable:Boolean=false, binding:RouterConn=c):Boolean {
             return try {
@@ -95,6 +95,8 @@ fun RouteMonitor(vm:AppViewModel) {
         }.associate { n -> n.toString() to cm.getLinkProperties(n)?.linkAddresses.orEmpty().map{it.toString()} })
         fun current()=vm.activeConn()==c && vm.routeMode.value==mode && vm.retryRoute.value==retry
         suspend fun choose(physical:String):String {
+            fun valid()=current() && physical==fingerprint()
+            if(!valid())return "Disconnected"
             // An old LAN-only record may lack both fields. Allow identity discovery only.
             fun canProbe()=if(c.tunnelHost.isNullOrBlank() && session.knownBoard(pin)==null)
                 session.hasActiveLicence() else session.permitsRouter(c)
@@ -114,13 +116,13 @@ fun RouteMonitor(vm:AppViewModel) {
                         caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
             }
             if(localRouteReady(mode,c.host.isNotBlank() && c.host!=c.tunnelHost,hasLan) {
-                    probe(c,reportUnreachable=true)
+                    valid() && probe(c,reportUnreachable=true)
                 }) {
                 if(!current() || physical!=fingerprint())return "Disconnected"
                 withContext(Dispatchers.IO){runCatching { if(PhoneVpn.isUp(ctx)) PhoneVpn.down(ctx) }}
                 return "Local network"
             }
-            if(mode==1) return "Disconnected"
+            if(mode==1 || !valid()) return "Disconnected"
             val ip=c.tunnelHost?.takeIf{it.isNotBlank()} ?: withContext(Dispatchers.IO){PhoneVpn.routerTunnelIp(session,session.knownBoard(pin))}
                 ?: return "No linked router"
             val binding=c.copy(tunnelHost=ip)
@@ -134,13 +136,13 @@ fun RouteMonitor(vm:AppViewModel) {
                 return "VPN permission required"
             }
             withContext(Dispatchers.IO){if(!PhoneVpn.isUp(ctx)) PhoneVpn.up(ctx,session)}
-            for(i in 0..2) {
-                if(i>0) delay(900)
-                if(probe(c.copy(host=ip),binding=binding)) {
-                    if(!current() || physical!=fingerprint())return "Disconnected"
-                    if(ip!=c.tunnelHost) vm.setTunnelHost(c.id,ip)
-                    return "Connected via VPN"
-                }
+            val ready=verifyTunnelRoute(
+                current={valid()},
+                tunnelUp={withContext(Dispatchers.IO){PhoneVpn.isUp(ctx)}}
+            ) { probe(c.copy(host=ip),binding=binding) }
+            if(ready) {
+                if(ip!=c.tunnelHost) vm.setTunnelHost(c.id,ip)
+                return "Connected via VPN"
             }
             return "Disconnected"
         }
@@ -162,19 +164,21 @@ fun RouteMonitor(vm:AppViewModel) {
                 val now=android.os.SystemClock.elapsedRealtime()
                 if(physical!=last || now>=next) {
                     val old=vm.routeState.value
-                    if(next==0L || physical!=last) vm.routeState.value="Connecting…"
+                    if(next==0L || physical!=last) vm.invalidateRoute("Connecting…")
                     val result=try { choose(physical) } catch(e:CancellationException){throw e} catch(_:Exception){"Disconnected"}
                     ensureActive()
                     if(!current()) return@repeatOnLifecycle
                     if(physical!=fingerprint()){
-                        vm.routeState.value="Connecting…"
+                        vm.invalidateRoute("Connecting…")
                         next=0L
                         delay(350L)
                         continue
                     }
                     val changed=result!=old || vm.routeState.value=="Connecting…"
-                    vm.routeState.value=result
-                    if(changed && result in listOf("Local network","Connected via VPN")) vm.beginSession(result=="Connected via VPN")
+                    if(result=="Local network" || result=="Connected via VPN") {
+                        vm.routeState.value=result
+                        if(changed) vm.beginSession(result=="Connected via VPN")
+                    } else vm.invalidateRoute(result)
                     last=physical
                     next=android.os.SystemClock.elapsedRealtime()+if(result=="Disconnected") 10000L else 30000L
                 }

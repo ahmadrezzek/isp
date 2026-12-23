@@ -47,3 +47,20 @@ internal fun routeFingerprint(networks:Map<String,List<String>>):String =
 
 internal fun routePollDelay(watching:Boolean,vpn:Boolean,remaining:Long):Long =
     remaining.coerceIn(350L,when { !watching -> 3000L; vpn -> 10000L; else -> 30000L })
+
+// A delayed Android VPN startup is not a reason to recreate the tunnel.
+// Stop promptly on a router selection or physical network change.
+internal suspend fun verifyTunnelRoute(
+    current:()->Boolean,
+    tunnelUp:suspend ()->Boolean,
+    pause:suspend ()->Unit={delay(900)},
+    probe:suspend ()->Boolean
+):Boolean {
+    repeat(3) { index ->
+        if(!current()) return false
+        if(index>0) pause()
+        if(!current() || !tunnelUp() || !current()) return false
+        if(probe()) return current()
+    }
+    return false
+}

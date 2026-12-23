@@ -10,7 +10,7 @@ internal fun fetchIssue(code:Int,detail:String):FetchIssue {
     return when {
         code==401 -> FetchIssue.LOGIN
         has("device-mode","device mode") -> FetchIssue.MODE
-        code==403 || has("not enough permission","insufficient permission","not enough rights","not permitted","permission denied","not allowed by policy") -> FetchIssue.RIGHTS
+        code==403 || has("not enough permission","insufficient permission","not enough rights","not permitted","permission denied","not allowed by policy","does not have enough permissions","not enough policies","insufficient rights","not allowed to run fetch") -> FetchIssue.RIGHTS
         has("dns","resolve host","resolving hostname","could not resolve","name resolution") -> FetchIssue.DNS
         has("certificate","ssl handshake","tls handshake") -> FetchIssue.TLS
         has("timeout","timed out") -> FetchIssue.TIMEOUT
