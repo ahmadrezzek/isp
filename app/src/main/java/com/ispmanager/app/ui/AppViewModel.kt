@@ -189,6 +189,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** WAN interface in use, and its last samples as (download, upload) bits per second. */
     val wanName = MutableStateFlow<String?>(null)
     val wanHistory = MutableStateFlow<List<Pair<Long, Long>>>(emptyList())
+    val wanLive = MutableStateFlow<Pair<Long,Long>?>(null)
     val topUsers = MutableStateFlow<List<TopUser>>(emptyList())
     val dashError = MutableStateFlow<String?>(null)
 
@@ -999,7 +1000,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         lastRefresh.value=System.currentTimeMillis()
         activeConn()?.let { c ->
             StatusWidget.publish(application,c.id,subscribers.value.count{it.online},subscribers.value.size,
-                subscribers.value.count{!it.disabled && !it.online},downNow,wanHistory.value.lastOrNull()?.takeIf{android.os.SystemClock.elapsedRealtime()-wanSampleAt in 0L..10000L})
+                subscribers.value.count{!it.disabled && !it.online},downNow,wanLive.value?.takeIf{android.os.SystemClock.elapsedRealtime()-wanSampleAt in 0L..10000L})
         }
     }
 
@@ -1797,7 +1798,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }.awaitAll()
         }
-        if(apiCache?.second===a) monitor.value = readings.toMap()
+        if(apiCache?.second===a) monitor.value = readings.toMap().filterKeys {
+            it!="custom" || targets["custom"]==monitorCustom.value.second
+        }
     }
 
     // ---- profiles ----------------------------------------------------------
@@ -1849,6 +1852,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         appPrefs.wanPort = name
         wanName.value = null
         wanHistory.value = emptyList()
+        wanLive.value=null
+        wanSampleAt=0L
     }
 
     /** First load of the dashboard; after that call [tickDashboard] every couple of seconds. */
@@ -1861,6 +1866,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun loadDashboard() {
         dashError.value = null
         wanHistory.value = emptyList()
+        wanLive.value=null
+        wanSampleAt=0L
         wanName.value = null
         dashTick = 0
         tickDashboard()
@@ -1870,7 +1877,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val WAN_SAMPLES = 450
 
     suspend fun tickDashboard() {
-        val a = api() ?: return
+        val a = api() ?: run { wanLive.value=null;return }
         try {
             if (wanName.value == null) {
                 val chosen=appPrefs.wanPort
@@ -1883,9 +1890,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val t = a.trafficNow(listOf(wan))[wan]
                 // On the WAN port, rx is what comes in from the provider (download).
                 if(apiCache?.second!==a || wanName.value!=wan) return
+                wanLive.value=t
                 if(t!=null)wanSampleAt=android.os.SystemClock.elapsedRealtime()
+                else wanSampleAt=0L
                 if (t != null) wanHistory.value = (wanHistory.value + (t.first to t.second)).takeLast(WAN_SAMPLES)
-            }
+            } else { wanLive.value=null;wanSampleAt=0L }
             if (dashTick % 5 == 0) {
                 val start=android.os.SystemClock.elapsedRealtime()
                 val sample=a.resources()
@@ -1900,6 +1909,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if (apiCache?.second !== a) return
             routerLatencyMs.value=null
+            wanLive.value=null
+            wanSampleAt=0L
             dashError.value = when ((e as? com.ispmanager.app.data.RouterException)?.code) {
                 401 -> tr("Wrong username or password (401).")
                 403 -> tr("This user has no permission for that action (403).")
@@ -2130,6 +2141,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         resource.value = null
         wanName.value = null
         wanHistory.value = emptyList()
+        wanLive.value=null
+        wanSampleAt=0L
         topUsers.value = emptyList()
     }
 

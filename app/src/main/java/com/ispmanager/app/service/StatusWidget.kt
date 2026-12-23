@@ -42,8 +42,8 @@ class StatusWidget:AppWidgetProvider(){
             val edit=prefs.edit()
             val old=prefs.getString("values$key","").orEmpty().split(",")
             val recent=monitor && speed==null && now-prefs.getLong("speed$key",0L) in 0L..30000L
-            if(monitor && speed!=null)edit.putLong("speed$key",0L)
-            if(!monitor)edit.putLong("speed$key",if(speed==null)0L else now)
+            if(speed!=null)edit.putLong("speed$key",now)
+            else if(!recent)edit.putLong("speed$key",0L)
             val rx=if(recent)old.getOrNull(4)?.toLongOrNull() else speed?.first
             val tx=if(recent)old.getOrNull(5)?.toLongOrNull() else speed?.second
             edit.putString("values$key",listOf(online,total,offline,down,rx,tx).joinToString(","))
@@ -83,7 +83,8 @@ class StatusWidget:AppWidgetProvider(){
                 val field=pages[index].getOrNull(i)
                 v.setViewVisibility(r,if(field==null)View.GONE else View.VISIBLE)
                 if(field!=null){
-                    val n=values.getOrNull(field)?.toLongOrNull()
+                    val freshSpeed=System.currentTimeMillis()-p.getLong("speed$key",0L) in 0L..30000L
+                    val n=values.getOrNull(field)?.toLongOrNull()?.takeIf{field<4 || freshSpeed}
                     val value=if(n==null)"—" else if(field<4)n.toString() else String.format(Locale.US,"%.2f Mbps",n/1e6)
                     v.setTextViewText(r,labels(ar)[field]+"  "+value)
                 }

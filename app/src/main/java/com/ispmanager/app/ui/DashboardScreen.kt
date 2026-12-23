@@ -85,6 +85,7 @@ fun DashboardScreen(
     val res by vm.resource.collectAsStateWithLifecycle()
     val wan by vm.wanName.collectAsStateWithLifecycle()
     val wanHistory by vm.wanHistory.collectAsStateWithLifecycle()
+    val wanLive by vm.wanLive.collectAsStateWithLifecycle()
     val top by vm.topUsers.collectAsStateWithLifecycle()
     val error by vm.dashError.collectAsStateWithLifecycle()
     val language by vm.language.collectAsStateWithLifecycle()
@@ -259,15 +260,15 @@ fun DashboardScreen(
                     Column(Modifier.weight(1f)) {
                         Text("WAN traffic", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Text(
-                            if (wan != null) tr("Port %s · last 15 minutes", wan) else tr("Looking for the WAN port..."),
+                            if (wan != null) phrase("المنفذ $wan · آخر العينات","Port $wan · recent samples") else tr("Looking for the WAN port..."),
                             color = Ui.Muted,
                             fontSize = 12.sp
                         )
                     }
-                    val last = wanHistory.lastOrNull()
+                    val last = wanLive
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(TrafficText.speed(last?.first ?: 0L, false), color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text(TrafficText.speed(last?.second ?: 0L, true), color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(last?.let{TrafficText.speed(it.first,false)} ?: "—", color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(last?.let{TrafficText.speed(it.second,true)} ?: "—", color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
                 Sparkline(

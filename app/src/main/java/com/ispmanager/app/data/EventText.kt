@@ -37,7 +37,7 @@ fun eventDetail(e: AlertEvent): String = when (e.kind) {
 }
 
 /** Events that deserve a phone notification (the rest only go to the log). */
-val NOTIFY_KINDS = setOf("sector_down", "sector_up", "dish_down", "port_down", "port_rate", "router_down", "mass_drop", "dup_session", "rogue_dhcp", "card_used", "card_expired")
+val NOTIFY_KINDS = setOf("sector_down", "sector_up", "dish_down", "port_down", "port_rate", "router_down", "router_up", "mass_drop", "dup_session", "rogue_dhcp", "card_used", "card_expired")
 
 /** True for events that are bad news (red), false for recoveries (green). */
 fun eventIsBad(kind: String) = kind in setOf("sector_down", "dish_down", "port_down", "router_down", "port_rate", "mass_drop", "dup_session", "rogue_dhcp")

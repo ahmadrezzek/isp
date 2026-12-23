@@ -274,17 +274,18 @@ class RouterApi(
         val dishes = mutableListOf<DishWatch>()
         for (o in objects(call("GET", "/tool/netwatch"))) {
             val comment = o.optString("comment")
+            val status=if(o.optString("disabled") in setOf("true","yes"))"disabled" else o.optString("status")
             if (SectorCodec.isSector(comment)) {
                 SectorCodec.parse(
                     o.optString(".id"), o.optString("host"), comment,
-                    o.optString("interval"), o.optString("status"), o.optString("since")
+                    o.optString("interval"), status, o.optString("since")
                 )?.let { sectors += it }
             } else if (comment.startsWith("Dish |")) {
                 dishes += DishWatch(
                     id = o.optString(".id"),
                     host = o.optString("host"),
                     user = comment.substringAfter("|").trim(),
-                    status = o.optString("status"),
+                    status = status,
                     since = o.optString("since")
                 )
             }
@@ -345,8 +346,10 @@ class RouterApi(
         val body = JSONObject().put("interface", names.joinToString(",")).put("once", "")
         val out = mutableMapOf<String, Pair<Long, Long>>()
         for (o in objects(call("POST", "/interface/monitor-traffic", body))) {
-            out[o.optString("name")] = (o.optString("rx-bits-per-second").toLongOrNull() ?: 0L) to
-                (o.optString("tx-bits-per-second").toLongOrNull() ?: 0L)
+            val name=o.optString("name")
+            val rx=o.optString("rx-bits-per-second").toLongOrNull()?.takeIf{it>=0} ?: continue
+            val tx=o.optString("tx-bits-per-second").toLongOrNull()?.takeIf{it>=0} ?: continue
+            if(name in names)out[name]=rx to tx
         }
         return out
     }
@@ -1639,8 +1642,8 @@ class RouterApi(
     }
 
     /** Unknown DHCP servers reported by the alerts that are on right now, with their ports. */
-    suspend fun rogueDhcp(): List<RogueDhcp> {
-        val guards = try { listDhcpGuards() } catch (e: RouterException) { return emptyList() }
+    suspend fun rogueDhcp(strict:Boolean=false): List<RogueDhcp> {
+        val guards = try { listDhcpGuards() } catch (e: RouterException) { if(strict)throw e;return emptyList() }
         val found = guards.filter { !it.disabled }.flatMap { g -> g.unknown.map { g.iface to it } }
         if (found.isEmpty()) return emptyList()
         val ports = bridgePorts()
