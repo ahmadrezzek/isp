@@ -61,6 +61,7 @@ sealed interface GateState {
     data object SignedOut : GateState
     data class Pending(val waText: String) : GateState
     data class Blocked(val message: String) : GateState
+    data object AwaitingLicence : GateState
     data object SetupOnly : GateState
     data object Expired : GateState
     data object Granted : GateState
@@ -112,12 +113,17 @@ fun AccountGate(content: @Composable () -> Unit) {
                     if(state==GateState.Checking) state=session.waitingMessage?.let { GateState.Pending(it) } ?: GateState.SignedOut
                     break
                 }
-                val result=withContext(Dispatchers.IO){checkAccess(session)}
+                val waiting=state==GateState.AwaitingLicence
+                val result=withContext(Dispatchers.IO){checkAccess(session,waiting)}
                 ensureActive()
                 if(exiting)break
                 if(result==GateState.Expired || result==GateState.SignedOut){logout();break}
                 com.ispmanager.app.data.I18n.current=com.ispmanager.app.data.AppPrefs(context).language
                 state=result
+                if(result==GateState.AwaitingLicence) {
+                    delay(15000L)
+                    continue
+                }
                 if(result!=GateState.Granted) break
                 val licences=session.windows()
                 val now=System.currentTimeMillis()
@@ -159,6 +165,13 @@ fun AccountGate(content: @Composable () -> Unit) {
             },
             onBack = { state = GateState.SignedOut },
         )
+        GateState.AwaitingLicence -> BlockedScreen(
+            title = phrase("تم تفعيل حسابك","Your account is activated"),
+            message = phrase("بانتظار إضافة الترخيص من الإدارة. سنتحقق تلقائياً، ولا تحتاج لتسجيل الدخول مجدداً.",
+                "Waiting for the owner to add a licence. We will check automatically without another sign-in."),
+            onRetry = { state=GateState.Checking; round++ },
+            onSignOut = logout
+        )
         is GateState.Blocked -> BlockedScreen(
             message = s.message,
             onRetry = { state = GateState.Checking; round++ },
@@ -196,7 +209,7 @@ fun AccountGate(content: @Composable () -> Unit) {
 }
 
 /** Runs on Dispatchers.IO. Online: fresh licence list. Offline: cached list within its grace period. */
-private fun checkAccess(session: Session): GateState {
+private fun checkAccess(session: Session, waiting:Boolean): GateState {
     val token = session.token ?: return GateState.SignedOut
     return try {
         val pem = session.publicKeyPem ?: ServerApi.publicKey().also { session.publicKeyPem = it }
@@ -205,11 +218,16 @@ private fun checkAccess(session: Session): GateState {
         session.bind(response.optLong("account_id"))
         val list=response.getJSONArray("licences")
         session.licenceTokens = list.toString()
-        if(list.length()==0 && response.optBoolean("setup_allowed")) GateState.SetupOnly else grant(list, pem)
+        when {
+            list.length()!=0 -> grant(list,pem)
+            response.optBoolean("setup_allowed") -> GateState.SetupOnly
+            response.optBoolean("awaiting_licence") -> GateState.AwaitingLicence
+            else -> grant(list,pem)
+        }
     } catch (e: ServerException) {
         when (e.code) {
             401 -> GateState.SignedOut
-            0 -> offline(session)
+            0 -> if(waiting) GateState.AwaitingLicence else offline(session)
             else -> GateState.Blocked(tr(e.message ?: "Could not reach the server"))
         }
     }
@@ -357,7 +375,7 @@ private fun PendingScreen(waText:String, session:Session, onApproved:()->Unit, o
                         approvalExchange.withLock {
                             val current=Session(context.applicationContext)
                             if(current.waitingTicket==ticket) {
-                                val reply=ServerApi.activation(ticket,current.clientId)
+                                val reply=ServerApi.activation(ticket,current.clientId,retryId=current.activationRetryId())
                                 if(!reply.optBoolean("pending") && current.waitingTicket==ticket)
                                     current.completeLogin(reply.getString("token"))
                             }
@@ -419,12 +437,13 @@ private fun PendingScreen(waText:String, session:Session, onApproved:()->Unit, o
 }
 
 @Composable
-private fun BlockedScreen(message: String, onRetry: () -> Unit, onSignOut: () -> Unit) {
+private fun BlockedScreen(message: String, onRetry: () -> Unit, onSignOut: () -> Unit,
+    title: String = tr("Your licence is not active")) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(tr("Your licence is not active"), style = MaterialTheme.typography.titleMedium)
+        Text(title, style = MaterialTheme.typography.titleMedium)
         Text(message)
         Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) { Text(tr("Check again")) }
         OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) { Text(tr("Sign out")) }

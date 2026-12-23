@@ -92,3 +92,83 @@ describe('self sign-up', () => {
     assert.ok(actions.includes('account.signup'));
   });
 });
+
+describe('activation continuity', () => {
+  before(async()=>{
+    if(ownerCookie) return;
+    const login=await call('POST','/owner/api/login',{email:'owner@example.com',
+      password:'owner-password-123',code:totpAt(ownerSecret,Date.now())});
+    assert.equal(login.status,200);
+    ownerCookie=login.headers.get('set-cookie').split(';')[0];
+  });
+  async function register(n) {
+    const fields={...SIGNUP,email:'approval'+n+'@example.org',phone:'9639335551'+n,
+      client_id:'phone-a',wait_for_activation:true};
+    const {body}=await call('POST','/auth/signup',fields);
+    assert.ok(body.activation_ticket);
+    return {fields,id:body.id,a:{activation_ticket:body.activation_ticket,client_id:'phone-a',retry_id:'a'.repeat(32)}};
+  }
+  const exchange=data=>call('POST','/auth/activation',data);
+  async function approve(id) {
+    const result=await call('POST','/owner/api/accounts/'+id+'/activate',{}, {Cookie:ownerCookie});
+    assert.equal(result.status,200);
+  }
+  const licences=token=>call('GET','/licence/tokens',undefined,{Authorization:'Bearer '+token});
+  test('two waiting phones, dropped response, receipt acknowledged, licence added separately',async()=>{
+    const {fields,id,a}=await register(11);
+    const other=await call('POST','/auth/login',{...fields,client_id:'phone-b'});
+    assert.equal(other.status,202);
+    const b={client_id:'phone-b',activation_ticket:other.body.activation_ticket,retry_id:'b'.repeat(32)};
+    for(const phone of [a,b]) assert.deepEqual((await exchange(phone)).body,{pending:true});
+    await approve(id);
+    const first=await exchange(a);
+    assert.ok(first.body.token);
+    assert.equal((await exchange({...a,retry_id:b.retry_id})).status,401);
+    assert.equal((await exchange({...a,client_id:b.client_id})).status,401);
+    assert.deepEqual((await exchange({...a,status_only:true})).body,{pending:false});
+    assert.deepEqual((await exchange(a)).body,first.body);
+    const before=await licences(first.body.token);
+    assert.equal(before.body.awaiting_licence,true);
+    assert.equal(before.body.setup_allowed,false);
+    assert.equal((await exchange(a)).status,401);
+    const second=await exchange(b);
+    assert.ok(second.body.token);
+    assert.notEqual(second.body.token,first.body.token);
+    assert.equal(db.prepare('SELECT count(*) n FROM devices WHERE account_id=?').get(id).n,2);
+    const grant=await call('POST','/owner/api/accounts/'+id+'/licences',{days:14},{Cookie:ownerCookie});
+    assert.ok(grant.status===200 || grant.status===201);
+    for(const phone of [first,second]){
+      const r=await licences(phone.body.token);
+      assert.equal(r.body.awaiting_licence,false);
+      assert.equal(r.body.setup_allowed,true);
+    }
+  });
+  test('cancelling one wait preserves the other and respects the actual device limit',async()=>{
+    const {fields,id,a}=await register(12);
+    const another=async()=>({client_id:'phone-b',activation_ticket:(await call('POST','/auth/login',{...fields,client_id:'phone-b'})).body.activation_ticket});
+    const old=await another();
+    assert.equal((await exchange({...old,cancel:true})).status,200);
+    assert.equal((await exchange(old)).status,401);
+    assert.equal((await exchange(a)).body.pending,true);
+    const b=await another();
+    db.prepare('UPDATE accounts SET device_limit=1 WHERE id=?').run(id);
+    await approve(id);
+    assert.equal((await exchange(a)).status,200);
+    assert.equal((await exchange(b)).status,403);
+    assert.equal((await exchange({...a,cancel:true})).status,200);
+    assert.equal((await exchange(b)).status,200);
+    assert.equal((await exchange(a)).status,401);
+  });
+  test('retry window is bounded and device revocation cannot be undone by retry',async()=>{
+    for(const n of [13,14]){
+      const {id,a}=await register(n);
+      await approve(id);
+      assert.equal((await exchange(a)).status,200);
+      const row=db.prepare('SELECT expires FROM activation_wait WHERE account_id=?').get(id);
+      assert.ok(row.expires<=Date.now()+600000);
+      if(n===13) db.prepare('UPDATE activation_wait SET expires=0 WHERE account_id=?').run(id);
+      else db.prepare('DELETE FROM devices WHERE account_id=?').run(id);
+      assert.equal((await exchange(a)).status,401);
+    }
+  });
+});

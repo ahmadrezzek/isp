@@ -91,3 +91,32 @@ test('refuse an unexpected cascading dependency without deleting history',t=>{
   try { assert.equal(db.prepare('SELECT lic FROM history').get().lic,5); }
   finally { db.close(); }
 });
+
+test('migrates a pending activation without losing the ticket, including after a restart',t=>{
+  const path=fixture(t);
+  const legacy=new DatabaseSync(path);
+  legacy.exec(`
+    DROP TRIGGER revoke_activation_wait;
+    DROP TRIGGER activation_device_changed;
+    DROP TRIGGER activation_device_deleted;
+    DROP TABLE activation_wait;
+    CREATE TABLE activation_wait(account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+      digest TEXT NOT NULL UNIQUE, client_id TEXT NOT NULL, expires INTEGER NOT NULL);
+    CREATE TRIGGER revoke_activation_wait AFTER UPDATE OF password_hash, disabled, email ON accounts
+      BEGIN DELETE FROM activation_wait WHERE account_id=OLD.id; END;
+    INSERT INTO activation_wait VALUES(1,'hash-a','A',9999999999999);
+  `);
+  legacy.close();
+  const upgraded=openDb(path);
+  upgraded.prepare('INSERT INTO activation_wait(account_id,digest,client_id,expires) VALUES(1,?,?,?)')
+    .run('hash-b','B',9999999999999);
+  upgraded.close();
+  const reopened=openDb(path);
+  try {
+    assert.deepEqual(reopened.prepare('SELECT digest FROM activation_wait ORDER BY client_id').all().map(x=>x.digest),
+      ['hash-a','hash-b']);
+    assert.deepEqual(reopened.prepare('PRAGMA foreign_key_check').all(),[]);
+    reopened.exec('UPDATE accounts SET disabled=1 WHERE id=1');
+    assert.equal(reopened.prepare('SELECT COUNT(*) n FROM activation_wait').get().n,0);
+  } finally { reopened.close(); }
+});

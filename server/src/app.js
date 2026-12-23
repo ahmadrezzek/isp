@@ -37,7 +37,7 @@ import { createServer } from 'node:http';
 import { enrollmentGuards } from './enrollment-guards.js';
 import { render as renderEnrollment } from './script-editor.js';
 import { createVersions } from './script-versions.js';
-import { sign, timingSafeEqual } from 'node:crypto';
+import { createHmac, sign, timingSafeEqual } from 'node:crypto';
 import { loadSigningKeys, signLicence } from './licence.js';
 import { hashPassword, verifyPassword, sha256, token, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, tunnelIpFor } from './util.js';
 import { createOwnerRoutes } from './owner.js';
@@ -105,6 +105,8 @@ function authenticate(req, db) {
     db.prepare('DELETE FROM devices WHERE account_id=?').run(account.id);
     return null;
   }
+  // The first authenticated call acknowledges receipt of the activation response.
+  db.prepare('DELETE FROM activation_wait WHERE issued_hash=?').run(h);
   // Upgrade an authenticated installation in place, without touching other sessions.
   const key=req.headers['x-aram-phone'];
   if(/^at1_[a-f0-9]{48}$/.test(key) && !device.client_id.startsWith('at1_')) {
@@ -184,7 +186,7 @@ export function createApp(db, cfg, wgAdapter) {
   }
 
   // No await between validating a ticket and issuing the device session.
-  function finishLogin(res, account, clientId, deviceName, legacyId, denied, ip, passwordLogin) {
+  function finishLogin(res, account, clientId, deviceName, legacyId, denied, ip, passwordLogin, recoveryToken = null) {
     if(slots.expiredAccount(db,account.id)) return denied(403,'licence expired','expired');
     // Check device cap.
     const deviceCount = db.prepare('SELECT COUNT(*) AS n FROM devices WHERE account_id = ?').get(account.id).n;
@@ -196,7 +198,7 @@ export function createApp(db, cfg, wgAdapter) {
     }
     if (!existing && deviceCount >= limit) return denied(403,`device limit reached (${limit})`,"devices");
     if (passwordLogin) loginLimiter.clear(ip);
-    const raw = token();
+    const raw = recoveryToken ?? token();
     const h = sha256(raw);
     const now = nowIso();
     if (existing) {
@@ -204,7 +206,12 @@ export function createApp(db, cfg, wgAdapter) {
     } else {
       db.prepare('INSERT INTO devices (account_id, client_id, name, token_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)').run(account.id, clientId, deviceName, h, now, now);
     }
-    db.prepare('DELETE FROM activation_wait WHERE account_id=?').run(account.id);
+    if (recoveryToken) {
+      db.prepare(`UPDATE activation_wait SET issued_hash=?, expires=min(expires,?)
+        WHERE account_id=? AND client_id=?`).run(h,Date.now()+600000,account.id,clientId);
+    } else {
+      db.prepare('DELETE FROM activation_wait WHERE account_id=? AND client_id=?').run(account.id,clientId);
+    }
     audit(account.id, account.email, 'login', deviceName);
     return ok(res, { token: raw });
   }
@@ -337,17 +344,31 @@ export function createApp(db, cfg, wgAdapter) {
         const clientId = cleanName(body.client_id ?? '', 60);
         const ticket = body.activation_ticket;
         if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) return err(res,401,'invalid activation');
-        const account = db.prepare(`SELECT a.* FROM activation_wait w JOIN accounts a ON a.id=w.account_id
+        const account = db.prepare(`SELECT a.*,w.issued_hash FROM activation_wait w JOIN accounts a ON a.id=w.account_id
           WHERE w.digest=? AND w.client_id=? AND w.expires>?`).get(sha256(ticket),clientId,Date.now());
         if (!account || account.disabled) return err(res,401,'invalid activation');
         if (body.cancel === true) {
-          db.prepare('DELETE FROM activation_wait WHERE account_id=?').run(account.id);
+          if (account.issued_hash) db.prepare('DELETE FROM devices WHERE token_hash=?').run(account.issued_hash);
+          db.prepare('DELETE FROM activation_wait WHERE digest=?').run(sha256(ticket));
           return ok(res,{cancelled:true});
         }
         if (!account.activated_at) return ok(res,{pending:true});
         if (body.status_only === true) return ok(res,{pending:false});
+        // Opt-in retry. Never store the session token or the phone's retry secret.
+        const retry = body.retry_id;
+        if (retry !== undefined && (typeof retry !== 'string' || !/^[a-f0-9]{32}$/.test(retry)))
+          return err(res,400,'invalid retry id');
+        const recoveryToken = retry ? createHmac('sha256',Buffer.from(cfg.masterKey,'hex'))
+          .update(JSON.stringify(['activation-v1',account.id,clientId,ticket,retry])).digest('base64url') : null;
+        if (account.issued_hash) {
+          if (!recoveryToken || sha256(recoveryToken)!==account.issued_hash ||
+              !db.prepare('SELECT 1 FROM devices WHERE account_id=? AND client_id=? AND token_hash=?')
+                 .get(account.id,clientId,account.issued_hash)) return err(res,401,'invalid activation');
+          if (slots.expiredAccount(db,account.id)) return err(res,403,'licence expired');
+          return ok(res,{token:recoveryToken});
+        }
         return finishLogin(res, account, clientId, cleanName(body.device_name ?? 'phone',60),
-          null, (code,message)=>err(res,code,message), ip, false);
+          null, (code,message)=>err(res,code,message), ip, false, recoveryToken);
       }
 
       // ---- login -------------------------------------------------------------------
@@ -489,7 +510,9 @@ export function createApp(db, cfg, wgAdapter) {
           }, keys.privateKey);
           licences.push({ licence_id: lic.id, serial: lic.serial, token, offline_until: offlineUntil });
         }
-        return ok(res, { account_id:req.account.id, licences, setup_allowed:!!db.prepare("SELECT 1 FROM licences WHERE account_id=? AND status='pending' AND pending_days>0").get(req.account.id) });
+        return ok(res, { account_id:req.account.id, licences,
+          awaiting_licence: !db.prepare('SELECT 1 FROM licences WHERE account_id=?').get(req.account.id),
+          setup_allowed:!!db.prepare("SELECT 1 FROM licences WHERE account_id=? AND status='pending' AND pending_days>0").get(req.account.id) });
       }
 
       if(parts.length===1 && parts[0]==='connection-sync' && ['GET','POST'].includes(method)){

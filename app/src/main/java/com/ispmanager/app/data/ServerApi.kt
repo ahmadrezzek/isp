@@ -107,10 +107,10 @@ object ServerApi {
             .put("full_name",fullName).put("network_name",networkName).put("password",password)
             .put("client_id",phoneKey ?: clientId).put("wait_for_activation",true))
 
-    fun activation(ticket:String,clientId:String,statusOnly:Boolean=false,cancel:Boolean=false):JSONObject =
+    fun activation(ticket:String,clientId:String,statusOnly:Boolean=false,cancel:Boolean=false,retryId:String?=null):JSONObject =
         call("POST","/auth/activation",JSONObject().put("activation_ticket",ticket)
             .put("client_id",phoneKey ?: clientId).put("device_name",android.os.Build.MODEL ?: "phone")
-            .put("status_only",statusOnly).put("cancel",cancel))
+            .put("retry_id",retryId).put("status_only",statusOnly).put("cancel",cancel))
 
     /** One signed licence token per active licence of the account. */
     fun licenceResponse(token:String):JSONObject = call("GET","/licence/tokens",token=token)

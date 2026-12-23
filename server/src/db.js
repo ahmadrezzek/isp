@@ -240,13 +240,30 @@ function migrate(db) {
   if (!mcols.includes('cpu')) db.exec('ALTER TABLE metrics ADD COLUMN cpu INTEGER');
   if (!mcols.includes('mem_free_kb')) db.exec('ALTER TABLE metrics ADD COLUMN mem_free_kb INTEGER');
   if (!mcols.includes('mem_total_kb')) db.exec('ALTER TABLE metrics ADD COLUMN mem_total_kb INTEGER');
+  // openDb wraps this upgrade in BEGIN IMMEDIATE. Keep existing unexpired requests.
+  const oldWait = db.prepare('PRAGMA table_info(activation_wait)').all();
+  const upgradeWait = oldWait.length && !oldWait.some(c=>c.name==='issued_hash');
+  if (upgradeWait) db.exec(`
+    DROP TRIGGER IF EXISTS revoke_activation_wait;
+    ALTER TABLE activation_wait RENAME TO activation_wait_old;
+  `);
   db.exec(`
     CREATE TABLE IF NOT EXISTS activation_wait (
-      account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
-      digest TEXT NOT NULL UNIQUE, client_id TEXT NOT NULL, expires INTEGER NOT NULL
+      account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      digest TEXT NOT NULL UNIQUE, client_id TEXT NOT NULL, expires INTEGER NOT NULL,
+      issued_hash TEXT UNIQUE, PRIMARY KEY(account_id,client_id)
     );
     CREATE TRIGGER IF NOT EXISTS revoke_activation_wait AFTER UPDATE OF password_hash, disabled, email ON accounts
     BEGIN DELETE FROM activation_wait WHERE account_id=OLD.id; END;
+    CREATE TRIGGER IF NOT EXISTS activation_device_deleted AFTER DELETE ON devices
+    BEGIN DELETE FROM activation_wait WHERE issued_hash=OLD.token_hash; END;
+    CREATE TRIGGER IF NOT EXISTS activation_device_changed AFTER UPDATE OF token_hash ON devices
+    BEGIN DELETE FROM activation_wait WHERE issued_hash=OLD.token_hash; END;
+  `);
+  if (upgradeWait) db.exec(`
+    INSERT INTO activation_wait(account_id,digest,client_id,expires)
+      SELECT account_id,digest,client_id,expires FROM activation_wait_old;
+    DROP TABLE activation_wait_old;
   `);
   db.exec('CREATE INDEX IF NOT EXISTS metrics_router_latest ON metrics(router_id, id)');
   if(!db.prepare('PRAGMA table_info(licences)').all().some(c=>c.name==='pending_days'))

@@ -85,18 +85,24 @@ class Session(private val context: Context) {
     val waitingMessage get() = prefs.getString("wait-message",null)
 
     fun waitForApproval(ticket:String,message:String,key:String?) {
-        prefs.edit().putString("wait-ticket",ticket).putString("wait-message",message)
+        prefs.edit().remove("wait-retry").putString("wait-ticket",ticket).putString("wait-message",message)
             .putString("wait-key",key).remove("token").remove("licences").remove("sync-v1").apply()
     }
 
+    // Called under approvalExchange. Persist before sending the first exchange attempt.
+    fun activationRetryId():String = prefs.getString("wait-retry",null)
+        ?: UUID.randomUUID().toString().replace("-","").also {
+            check(prefs.edit().putString("wait-retry",it).commit())
+        }
+
     fun forgetWait() {
-        prefs.edit().remove("wait-ticket").remove("wait-message").remove("wait-key").apply()
+        prefs.edit().remove("wait-retry").remove("wait-ticket").remove("wait-message").remove("wait-key").apply()
     }
 
     fun completeLogin(raw:String,key:String? = prefs.getString("wait-key",null)) {
         require(raw.isNotBlank())
-        prefs.edit().putString("token",raw).putString("sync-v1",key).remove("licences")
-            .remove("wait-ticket").remove("wait-message").remove("wait-key").apply()
+        check(prefs.edit().putString("token",raw).putString("sync-v1",key).remove("licences")
+            .remove("wait-retry").remove("wait-ticket").remove("wait-message").remove("wait-key").commit())
     }
 
     fun clearSession() {
