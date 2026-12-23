@@ -7,6 +7,7 @@ import com.wireguard.config.Config
 import com.wireguard.config.InetNetwork
 import com.wireguard.config.Interface
 import com.wireguard.config.Peer
+import com.wireguard.crypto.Key
 import com.wireguard.crypto.KeyPair
 import org.json.JSONObject
 
@@ -34,23 +35,30 @@ object PhoneVpn {
         try { backend(context).getState(PhoneTunnel) == Tunnel.State.UP } catch (e: Exception) { false }
 
     /** Registers this phone with the server on first use, then brings the tunnel up. */
+    @Synchronized
     fun up(context: Context, session: Session) {
         val token = session.token ?: throw ServerException("Sign in again")
         var priv = session.vpnPrivateKey
         var info = session.vpnInfo?.let { JSONObject(it) }
         if (priv == null || info == null) {
-            val kp = KeyPair()
-            priv = kp.privateKey.toBase64()
-            val pub = kp.publicKey.toBase64()
-            info = ServerApi.registerVpn(token, pub)
+            // Persist the key before contacting the hub. A lost reply must retry the same public key,
+            // not allocate a new peer and leak a tunnel address.
+            val kp = if (priv == null) KeyPair() else KeyPair(Key.fromBase64(priv))
+            if (priv == null) {
+                if(session.token!=token)throw ServerException("Sign in again")
+                priv = kp.privateKey.toBase64()
+                session.vpnInfo = null
+                session.vpnPrivateKey = priv
+            }
+            info = ServerApi.registerVpn(token, kp.publicKey.toBase64())
             if(session.token!=token)throw ServerException("Sign in again")
-            session.vpnPrivateKey = priv
             session.vpnInfo = info.toString()
         }
         if(session.token!=token)throw ServerException("Sign in again")
         backend(context).setState(PhoneTunnel, Tunnel.State.UP, buildConfig(priv!!, info!!))
     }
 
+    @Synchronized
     fun down(context: Context) {
         backend(context).setState(PhoneTunnel, Tunnel.State.DOWN, null)
     }

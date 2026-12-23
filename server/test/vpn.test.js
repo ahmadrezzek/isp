@@ -199,6 +199,37 @@ describe('registering a phone', () => {
     assert.ok(actions(c.id).includes('vpn.register'));
   });
 
+  test('concurrent registration of the same phone serializes the hub write', async () => {
+    const c = await client({ router: false });
+    const hub = new NoneAdapter();
+    const originalAdd = hub.addPeer.bind(hub);
+    let calls = 0;
+    let release;
+    let started;
+    const gate = new Promise(resolve => { release = resolve; });
+    const entered = new Promise(resolve => { started = resolve; });
+    hub.addPeer = async (peer) => {
+      calls++;
+      started();
+      await gate;
+      return originalAdd(peer);
+    };
+    const v = createVpnAccess(db, cfg, hub, { error() {} });
+    const account = { id: c.id, email: c.email };
+    const first = v.register(account, key(15));
+    await entered;
+    const second = v.register(account, key(15));
+    await new Promise(resolve => setImmediate(resolve));
+    const overlappingCalls = calls;
+    release();
+    const results = await Promise.all([first, second]);
+    assert.equal(overlappingCalls, 1);
+    assert.equal(calls, 1);
+    assert.deepEqual(results.map(r => r.status), [200, 200]);
+    assert.equal(results[0].tunnelIp, results[1].tunnelIp);
+    assert.equal(peers(c.id).length, 1);
+  });
+
   test('a key registered by another account is refused', async () => {
     const a = await client(); const b = await client();
     assert.equal((await a.register(key(13))).status, 200);

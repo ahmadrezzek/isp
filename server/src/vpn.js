@@ -138,7 +138,13 @@ export function createVpnAccess(db, cfg, wg, log = console) {
   const purge = (accountId) => queued(accountId, () => purgeNow(accountId));
 
   /** Registers a phone's public key, or returns the address it already has. */
-  async function register(account, publicKey) {
+  function register(account, publicKey) {
+    return queued(account.id, () => registerNow(account, publicKey));
+  }
+
+  // Registration and reconciliation must share the same per-account queue.
+  // Do not enqueue sync again from inside this queue (that would deadlock).
+  async function registerNow(account, publicKey) {
     if (cfg.wgAdapter === 'ubuntu') {
       if (!validKey(publicKey) || publicKey===cfg.wgServerPublicKey) return {status:400,error:'invalid key'};
       if (db.prepare('SELECT 1 FROM routers WHERE public_key=? UNION SELECT 1 FROM wg_blocked WHERE pub=?').get(publicKey,publicKey))
@@ -162,12 +168,12 @@ export function createVpnAccess(db, cfg, wg, log = console) {
       db.prepare('UPDATE vpn_peers SET on_hub = 1 WHERE public_key = ?').run(publicKey);
       audit(account.id, 'vpn.register', tunnelIp);
       // Routers may already exist: write this phone's rules now. A failure here is retried by the next sweep.
-      await sync(account.id).catch((e) => log.error?.(`vpn: ${e.message}`));
+      await syncNow(account.id).catch((e) => log.error?.(`vpn: ${e.message}`));
       return { status: 200, tunnelIp };
     }
 
     // Known phone: bring the hub back in step (it may have been revoked), but never fail an existing phone over it.
-    const r = await sync(account.id).catch((e) => ({ failures: 1, error: e.message }));
+    const r = await syncNow(account.id).catch((e) => ({ failures: 1, error: e.message }));
     if (!existing.on_hub && r.failures) return { status: 502, error: 'could not register the phone with the hub, try again' };
     return { status: 200, tunnelIp: existing.tunnel_ip };
   }

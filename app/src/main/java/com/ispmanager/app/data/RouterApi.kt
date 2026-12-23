@@ -65,7 +65,8 @@ class RouterApi(
     private val conn: RouterConn,
     /** Seconds to wait for an answer. The setup wizard waits longer: signing a certificate can take a while. */
     readSeconds: Long = 20,
-    connectSeconds: Long = 8
+    connectSeconds: Long = 8,
+    private val routeCurrent: () -> Boolean = { true }
 ) {
     private val trust = PinningTrustManager(conn.certFingerprint)
     private val base = "${if (conn.useHttps) "https" else "http"}://${conn.host}:${conn.port}/rest"
@@ -77,6 +78,8 @@ class RouterApi(
 
     private val client: OkHttpClient = OkHttpClient.Builder().apply {
         followRedirects(false)
+        // Router writes may have succeeded before the connection dropped. Never replay them automatically.
+        retryOnConnectionFailure(false)
         connectTimeout(connectSeconds, TimeUnit.SECONDS)
         readTimeout(readSeconds, TimeUnit.SECONDS)
         writeTimeout(20, TimeUnit.SECONDS)
@@ -92,6 +95,8 @@ class RouterApi(
 
     internal suspend fun call(method: String, path: String, body: JSONObject? = null): String =
         withContext(Dispatchers.IO) {
+            // A route change invalidates this API instance; no subsequent writes may use it.
+            if (!routeCurrent()) throw kotlinx.coroutines.CancellationException("Router route changed")
             val requestBody = when {
                 body != null -> body.toString().toRequestBody(json)
                 method == "GET" || method == "DELETE" -> null

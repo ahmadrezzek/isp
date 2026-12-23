@@ -145,6 +145,15 @@ class UnifiedSetupTest {
         assertEquals(false,run.contains("private-token"))
         assertEquals(false,enrollmentFailure("create",failure,false).contains("Fetch denied"))
     }
+    @Test fun staleRouterApiRefusesWritesBeforeNetworkAccess(){
+        kotlinx.coroutines.runBlocking {
+            val conn=RouterConn("old","old","127.0.0.1",1,"user","pass",false,null)
+            val api=RouterApi(conn,routeCurrent={false})
+            val failure=runCatching { api.call("PUT","/ppp/secret",org.json.JSONObject()) }.exceptionOrNull()
+            assertEquals(true,failure is kotlinx.coroutines.CancellationException)
+        }
+    }
+
     @Test fun lateRouterReadCannotReplaceNewRouterState(){
         kotlinx.coroutines.runBlocking {
             var current=true

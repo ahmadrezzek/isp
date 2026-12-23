@@ -113,7 +113,7 @@ class Session(private val context: Context) {
     /** The phone's WireGuard private key. Generated on this phone and never sent anywhere. */
     var vpnPrivateKey: String?
         get() = prefs.getString(context.accountFile("vpn_private"), null)
-        set(v) { prefs.edit().putString(context.accountFile("vpn_private"), v).apply() }
+        set(v) { check(prefs.edit().putString(context.accountFile("vpn_private"), v).commit()) }
 
     /** Hub settings and tunnel address returned by the server, as JSON. */
     var vpnInfo: String?

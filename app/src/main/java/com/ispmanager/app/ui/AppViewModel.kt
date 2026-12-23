@@ -197,7 +197,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val lastRefresh=MutableStateFlow<Long?>(null)
     private val loadLock=kotlinx.coroutines.sync.Mutex()
     private var refreshing:RouterApi?=null
-    private var apiCache: Pair<RouterConn, RouterApi>? = null
+    @Volatile private var apiCache: Pair<RouterConn, RouterApi>? = null
     private var portTick = 0
     private var dashTick = 0
 
@@ -889,7 +889,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if(routeState.value !in setOf("Local network","Connected via VPN")) return null
         val c = activeConn()?.forMode(outside.value) ?: return null
         apiCache?.let { if (it.first == c) return it.second }
-        return RouterApi(c).also { apiCache = c to it }
+        lateinit var instance: RouterApi
+        instance=RouterApi(c,routeCurrent={
+            apiCache?.second===instance &&
+                routeState.value in setOf("Local network","Connected via VPN") &&
+                activeConn()?.forMode(outside.value)==c
+        })
+        apiCache=c to instance
+        return instance
     }
 
     private fun exec(ok: String? = null, onDone: (() -> Unit)? = null, block: suspend (RouterApi) -> Unit) {
