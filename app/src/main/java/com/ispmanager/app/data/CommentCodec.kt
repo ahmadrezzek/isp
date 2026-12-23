@@ -47,8 +47,8 @@ object CommentCodec {
                 val value = kv.groupValues[2].trim()
                 when (kv.groupValues[1].lowercase()) {
                     "day" -> day = value.toIntOrNull()
-                    "fee" -> fee = value.toDoubleOrNull()
-                    "disc" -> discount = value.toDoubleOrNull()
+                    "fee" -> fee = billingAmountOrNull(value)
+                    "disc" -> discount = billingAmountOrNull(value)
                     "sec" -> sector = value.toIntOrNull()
                     "ap" -> ap = value
                     "mac" -> mac = normalizeMac(value)

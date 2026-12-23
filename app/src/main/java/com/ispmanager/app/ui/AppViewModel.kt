@@ -81,13 +81,13 @@ data class SubForm(
             name = name.trim(),
             phone = phone.trim(),
             day = day.trim().toIntOrNull()?.coerceIn(1, 28),
-            fee = fee.trim().toDoubleOrNull(),
+            fee = com.ispmanager.app.data.billingAmountOrNull(fee),
             sector = sector.trim().toIntOrNull(),
             dishIp = dishIp.trim(),
             months = existing?.months ?: emptyMap(),
             until = existing?.until,
             dishMac = CommentCodec.normalizeMac(dishMac),
-            discount = discount.trim().toDoubleOrNull()?.takeIf { it > 0 }
+            discount = com.ispmanager.app.data.billingAmountOrNull(discount)?.takeIf { it > 0 }
         )
         if (existing == null) info = info.withMonth(today.year, today.monthValue, paid)
         return info
@@ -97,7 +97,8 @@ data class SubForm(
 /** What a subscriber looked like before an action, so the action can be undone. */
 data class SubSnap(val id: String, val username: String, val disabled: Boolean, val profile: String, val comment: String, val online: Boolean)
 
-data class PaymentBefore(val key:String,val entry:com.ispmanager.app.data.SaleEntry?)
+private class BillingUnconfirmed(message:String):IllegalStateException(message)
+data class PaymentBefore(val key:String,val entry:com.ispmanager.app.data.SaleEntry?,val expectedComment:String)
 data class UndoAction(val label: String, val snaps: List<SubSnap>,val payments:Map<String,PaymentBefore> = emptyMap())
 
 /** One subscriber in the "top users right now" card. Speeds are bits per second. */
@@ -196,6 +197,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val routerLatencyMs=MutableStateFlow<Long?>(null)
     val lastRefresh=MutableStateFlow<Long?>(null)
     private val loadLock=kotlinx.coroutines.sync.Mutex()
+    private val operationLock=kotlinx.coroutines.sync.Mutex()
     private var refreshing:RouterApi?=null
     @Volatile private var apiCache: Pair<RouterConn, RouterApi>? = null
     private var portTick = 0
@@ -408,10 +410,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     val payment=u.payments[s.id]
                     if(payment!=null){
+                        val live=a.billingSecret(s.id,s.username)
+                        check(live.optString("comment")==payment.expectedComment) {
+                            phrase("تغير سجل المشترك بعد الدفعة؛ حدّث البيانات قبل التراجع.","Subscriber record changed after payment; refresh before undoing.")
+                        }
                         a.patchSecret(s.id,mapOf("comment" to s.comment))
                         val restored=ledger.restorePayment(payment.key,payment.entry)
                         if(ledger===salesStore)sales.value=restored
                     } else {
+                        val live=a.billingSecret(s.id,s.username)
+                        check(CommentCodec.parse(live.optString("comment")).months==CommentCodec.parse(s.comment).months) {
+                            phrase("تغيرت الدفعات بعد العملية؛ لن يتم استبدالها.","Payments changed after this action; they will not be overwritten.")
+                        }
                         a.patchSecret(s.id, mapOf("disabled" to s.disabled.toString(), "profile" to s.profile, "comment" to s.comment))
                         if (s.online) a.kick(s.username)
                     }
@@ -427,12 +437,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- grace period, overdue list --------------------------------------------
 
+    private suspend fun requireSubscriberSnapshot(a:RouterApi,s:Subscriber) {
+        val row=a.billingSecret(s.id,s.username)
+        check(row.optString("comment")==s.rawComment && row.optString("profile")==s.profile &&
+            row.optBoolean("disabled")==s.disabled) {
+            phrase("تغير سجل المشترك؛ حدّث البيانات قبل التعديل.","Subscriber record changed; refresh before editing.")
+        }
+    }
+
     fun extend(s: Subscriber, days: Int?) = exec(
         if (days == null) tr("Extension removed") else tr("Extended by %s days", days)
     ) { a ->
+        requireSubscriberSnapshot(a,s)
+        val info = CommentCodec.parse(s.rawComment).copy(until = days?.let { LocalDate.now().plusDays(it.toLong()) })
+        a.patchSecret(s.id, mapOf("comment" to com.ispmanager.app.data.checkedSubscriberComment(info)))
+        if(apiCache?.second!==a)return@exec
         offerUndo(tr("Extension for %s", s.label), listOf(s))
-        val info = s.info.copy(until = days?.let { LocalDate.now().plusDays(it.toLong()) })
-        a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(info)))
         logAct(if (days == null) tr("%s: extension removed", s.label) else tr("%s: extended by %s days", s.label, days), "sub.extend")
         load(a)
     }
@@ -442,7 +462,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val today = LocalDate.now()
         val grace = cutoffDays.value
         return subscribers.value.filter { !it.disabled && payStatus(it.info).kind == PayKind.UNPAID }.mapNotNull { s ->
-            val late = s.info.day?.let { today.dayOfMonth - it } ?: return@mapNotNull null
+            val late = com.ispmanager.app.data.cutoffLateDays(s.info,today) ?: return@mapNotNull null
             if (late >= grace) s to late else null
         }.sortedByDescending { it.second }
     }
@@ -909,10 +929,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             runningOperations++
             loading.value = true
             try {
-                block(a)
-                if(apiCache?.second!==a)return@launch
-                ok?.let { message.value = it }
-                onDone?.invoke()
+                operationLock.lock()
+                try {
+                    if(apiCache?.second!==a)return@launch
+                    block(a)
+                    if(apiCache?.second!==a)return@launch
+                    ok?.let { message.value = it }
+                    onDone?.invoke()
+                } finally { operationLock.unlock() }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
                 if(apiCache?.second===a) message.value = when(e){
                     is com.ispmanager.app.data.RouterUnreachable -> if(language.value==Lang.AR) "تعذر الوصول إلى الراوتر. افحص الاتصال." else "Router unreachable. Check the connection."
@@ -1011,10 +1035,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateSubscriber(s: Subscriber, f: SubForm, onDone: () -> Unit) = exec(tr("Saved"), onDone) { a ->
+        requireSubscriberSnapshot(a,s)
         val fields = mutableMapOf(
             "name" to f.username.trim(),
             "profile" to f.profile,
-            "comment" to CommentCodec.encode(f.toInfo(s.info)),
+            "comment" to com.ispmanager.app.data.checkedSubscriberComment(f.toInfo(CommentCodec.parse(s.rawComment))),
             "disabled" to (!f.enabled).toString()
         )
         if (f.password.isNotBlank()) fields["password"] = f.password
@@ -1030,12 +1055,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun linkDish(s: Subscriber, st: com.ispmanager.app.data.Station, sectorNum: Int) = exec(tr("Dish linked to %s", s.label)) { a ->
         logAct(tr("%s: dish %s linked to sector %s", s.label, st.mac, sectorNum), "sub.dish_link")
         // The MAC is the key. The address is saved too when the radio shows one, so the router can watch the dish.
-        val info = s.info.copy(
+        requireSubscriberSnapshot(a,s)
+        val info = CommentCodec.parse(s.rawComment).copy(
             dishMac = CommentCodec.normalizeMac(st.mac),
             dishIp = if (st.ip.isNotBlank()) st.ip else s.info.dishIp,
             sector = sectorNum
         )
-        a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(info)))
+        a.patchSecret(s.id, mapOf("comment" to com.ispmanager.app.data.checkedSubscriberComment(info)))
         if (info.dishIp.isNotBlank()) syncDish(a, s.username, s.username, info.dishIp)
         load(a)
     }
@@ -1210,20 +1236,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Broadband: the sale is the day the month is marked paid. Marking it unpaid again takes it back out. */
     private fun paymentKey(s:Subscriber,year:Int,month:Int)="bb:"+s.username+":"+year+"-"+month
 
-    private fun paymentSnapshot(list:List<Subscriber>,year:Int,month:Int):Map<String,PaymentBefore>{
-        val entries=salesStore.all().associateBy{it.id}
-        return list.associate { sub ->
-            val key=paymentKey(sub,year,month)
-            sub.id to PaymentBefore(key,entries[key])
+    private suspend fun applyPayment(a:RouterApi,ledger:com.ispmanager.app.data.SalesStore,s:Subscriber,
+        year:Int,month:Int,paid:Boolean, prices:Map<String,Double>):Pair<Subscriber,PaymentBefore>? {
+        val row=a.billingSecret(s.id,s.username)
+        val raw=row.optString("comment")
+        val profile=row.optString("profile")
+        val info=CommentCodec.parse(raw).let { i -> prices[profile]?.let { i.copy(fee=it) } ?: i }
+        // An unchanged paid state is not a new sale, including after a repeated tap.
+        if(info.isPaid(year,month)==paid)return null
+        val current=s.copy(rawComment=raw,info=info,profile=profile,disabled=row.optBoolean("disabled"))
+        val updated=com.ispmanager.app.data.paymentComment(raw,year,month,paid)
+        val key=paymentKey(current,year,month)
+        val before=PaymentBefore(key,ledger.paymentEntry(key),updated)
+        val amount=info.net ?: 0.0
+        check(com.ispmanager.app.data.validBillingAmount(amount)) {
+            phrase("قيمة الاشتراك غير صالحة.","Invalid monthly fee.")
         }
+        try {
+            a.patchSecret(s.id,mapOf("comment" to updated))
+        } catch(e:com.ispmanager.app.data.RouterUnreachable) {
+            // A lost response is not permission to repeat the write. Verify with a read only.
+            val confirmed=try { a.billingSecret(s.id,s.username).optString("comment")==updated }
+                catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                catch(_:Exception){false}
+            if(!confirmed)throw BillingUnconfirmed(phrase(
+                "لم يتأكد حفظ الدفعة. راجع حالة المشترك قبل إجراء دفعة أخرى.",
+                "Payment result is unconfirmed. Check the subscriber before another payment."))
+        }
+        val entries=try {
+            if(paid)ledger.addNew(listOf(com.ispmanager.app.data.SaleEntry(key,
+                LocalDate.now().toString(),com.ispmanager.app.data.SaleEntry.BROADBAND,amount,s.username)))
+            else ledger.remove(key)
+        } catch(e:Exception) {
+            throw BillingUnconfirmed(phrase("تم حفظ حالة المشترك لكن تعذر حفظ دفتر التحصيل.",
+                "Subscriber status was saved but the sales ledger could not be saved."))
+        }
+        if(ledger===salesStore)sales.value=entries
+        return current to before
     }
 
-    private fun recordPayment(ledger:com.ispmanager.app.data.SalesStore,s: Subscriber, year: Int, month: Int, paid: Boolean) {
-        val id = paymentKey(s,year,month)
-        val updated = if (paid) ledger.addNew(listOf(com.ispmanager.app.data.SaleEntry(id, LocalDate.now().toString(), com.ispmanager.app.data.SaleEntry.BROADBAND, s.info.net ?: 0.0, s.username)))
-        else ledger.remove(id)
-        if(ledger===salesStore)sales.value=updated
-    }
+    private suspend fun billingPrices(a:RouterApi)=a.listProfiles().mapNotNull { p -> p.price?.let { p.name to it } }.toMap()
 
     private suspend fun refreshCards(a:RouterApi) {
         val list=a.listCards()
@@ -1456,18 +1508,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun reloadSectorReports() { sectorReports.value = sectorStore.all() }
 
     fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean) = exec(tr("Payment updated")) { a ->
-        val before=paymentSnapshot(listOf(s),year,month)
         val ledger=salesStore
-        a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
-        recordPayment(ledger,s, year, month, paid)
+        val result=applyPayment(a,ledger,s,year,month,paid,billingPrices(a))
         if(apiCache?.second!==a)return@exec
-        undo.value=UndoAction(tr("Payment of %s",s.label),snap(listOf(s)),before)
+        if(result==null){load(a);return@exec}
+        val (current,before)=result
+        undo.value=UndoAction(tr("Payment of %s",s.label),snap(listOf(current)),mapOf(current.id to before))
         logAct(if (paid) tr("%s: month %s marked paid", s.label, month) else tr("%s: month %s marked unpaid", s.label, month), "sub.paid")
         load(a)
     }
 
     fun setDisabled(s: Subscriber, disabled: Boolean) =
         exec(if (disabled) tr("Subscriber disabled") else tr("Subscriber enabled")) { a ->
+            requireSubscriberSnapshot(a,s)
             a.patchSecret(s.id, mapOf("disabled" to disabled.toString()))
             if(apiCache?.second!==a)return@exec
             offerUndo(tr("Account of %s", s.label), listOf(s))
@@ -1477,6 +1530,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     fun changeProfile(s: Subscriber, profile: String) = exec(tr("Speed changed to %s", profile)) { a ->
+        requireSubscriberSnapshot(a,s)
         a.patchSecret(s.id, mapOf("profile" to profile))
         if(apiCache?.second!==a)return@exec
         offerUndo(tr("Speed of %s", s.label), listOf(s))
@@ -1491,6 +1545,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteSubscriber(s: Subscriber, onDone: () -> Unit) = exec(tr("Subscriber deleted"), onDone) { a ->
+        requireSubscriberSnapshot(a,s)
         logAct(tr("%s: deleted", s.label), "sub.delete")
         if (s.online) a.kick(s.username)
         a.deleteSecret(s.id)
@@ -1507,7 +1562,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 existing == null -> a.addDish(ip, user)
                 existing.host != ip || existing.user != user -> a.updateDish(existing.id, ip, user)
             }
-        } catch (e: Exception) {
+        } catch (e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) {
             message.value = tr("Saved, but dish monitoring failed: %s", e.message ?: "")
         }
     }
@@ -1530,7 +1585,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- bulk actions ------------------------------------------------------
 
-    private fun bulk(list: List<Subscriber>, label: String, onDone: () -> Unit, payments:Map<String,PaymentBefore> = emptyMap(), step: suspend (RouterApi, Subscriber) -> Unit) =
+    private fun bulk(list: List<Subscriber>, label: String, onDone: () -> Unit, step: suspend (RouterApi, Subscriber) -> Unit) =
         exec(null, onDone) { a ->
             var done = 0
             var failed = 0
@@ -1539,10 +1594,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             logAct(tr("%s: %s subscribers", label, list.size), "sub.bulk")
             for (s in list) {
                 if(apiCache?.second!==a)return@exec
-                try { step(a, s); completed.add(s); done++ } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { failed++ }
+                try { requireSubscriberSnapshot(a,s); step(a, s); completed.add(s); done++ } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { failed++ }
             }
             if(apiCache?.second!==a)return@exec
-            if(completed.isNotEmpty())undo.value=UndoAction(label,snap(completed),payments)
+            if(completed.isNotEmpty())undo.value=UndoAction(label,snap(completed))
             message.value = tr("%s: %s done", label, done) + if (failed > 0) tr(", %s failed", failed) else ""
             load(a)
         }
@@ -1553,6 +1608,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (disabled && s.online) a.kick(s.username)
         }
 
+    // The confirmation screen is only a snapshot. Check the router again before cutting service.
+    fun cutoffDisable(list:List<Subscriber>,onDone:()->Unit) =
+        bulk(list,tr("Disabled"),onDone){a,s->
+            val row=a.billingSecret(s.id,s.username)
+            val live=CommentCodec.parse(row.optString("comment"))
+            val late=com.ispmanager.app.data.cutoffLateDays(live,LocalDate.now())
+            check(!row.optBoolean("disabled") && row.optString("comment")==s.rawComment &&
+                late!=null && late>=cutoffDays.value) {
+                phrase("تغيرت حالة المشترك؛ لم يتم الفصل.","Subscriber status changed; not disconnected.")
+            }
+            a.patchSecret(s.id,mapOf("disabled" to "true"))
+            if(s.online)a.kick(s.username)
+        }
+
     fun bulkProfile(list: List<Subscriber>, profile: String, onDone: () -> Unit) =
         bulk(list, tr("Speed set to %s", profile), onDone) { a, s ->
             a.patchSecret(s.id, mapOf("profile" to profile))
@@ -1560,15 +1629,45 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     fun bulkPaid(list: List<Subscriber>, year: Int, month: Int, paid: Boolean, onDone: () -> Unit) =
-        bulk(list, if (paid) tr("Marked paid") else tr("Marked unpaid"), onDone,paymentSnapshot(list,year,month)) { a, s ->
+        exec(null,onDone) { a ->
             val ledger=salesStore
-            a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.withMonth(year, month, paid))))
-            recordPayment(ledger,s, year, month, paid)
+            val prices=billingPrices(a)
+            val completed=mutableListOf<Subscriber>()
+            val before=mutableMapOf<String,PaymentBefore>()
+            var unchanged=0
+            var failed=0
+            var uncertain=0
+            val targets=list.distinctBy{it.id}
+            undo.value=null
+            for(s in targets){
+                if(apiCache?.second!==a)return@exec
+                try {
+                    val result=applyPayment(a,ledger,s,year,month,paid,prices)
+                    if(result==null)unchanged++
+                    else {
+                        val (current,previous)=result
+                        completed.add(current)
+                        before[current.id]=previous
+                        // Keep undo for confirmed writes even if a later subscriber fails.
+                        if(apiCache?.second===a)undo.value=UndoAction(
+                            if(paid)tr("Marked paid") else tr("Marked unpaid"),snap(completed),before.toMap())
+                    }
+                } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                  catch(e:BillingUnconfirmed){uncertain++;break}
+                  catch(e:Exception){failed++}
+            }
+            if(apiCache?.second!==a)return@exec
+            val remaining=targets.size-completed.size-unchanged-failed-uncertain
+            val summary=phrase(
+                "تم تعديل ${completed.size} · دون تغيير $unchanged · فشلت $failed · غير مؤكدة $uncertain · لم تُنفذ $remaining",
+                "${completed.size} updated · $unchanged unchanged · $failed failed · $uncertain unconfirmed · $remaining not attempted")
+            try { load(a) } catch(e:kotlinx.coroutines.CancellationException){throw e} catch(_:Exception){}
+            if(apiCache?.second===a)message.value=summary
         }
 
     fun bulkSector(list: List<Subscriber>, sector: Int, onDone: () -> Unit) =
         bulk(list, tr("Moved to Sector %s", sector), onDone) { a, s ->
-            a.patchSecret(s.id, mapOf("comment" to CommentCodec.encode(s.info.copy(sector = sector))))
+            a.patchSecret(s.id, mapOf("comment" to com.ispmanager.app.data.checkedSubscriberComment(CommentCodec.parse(s.rawComment).copy(sector = sector))))
         }
 
     // ---- CSV import / export -----------------------------------------------

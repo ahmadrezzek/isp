@@ -179,6 +179,40 @@ class UnifiedSetupTest {
             assertEquals(listOf(1,2,4),writes)
         }
     }
+    @Test fun consecutivePaymentsPreserveOtherMonthsYearsAndCustomFields(){
+        val original="Client | 123 | fee:12.5 | custom:keep | 2024: paid12 | 2025: paid1 | 2026: unpaid11"
+        val first=paymentComment(original,2026,11,true)
+        val second=paymentComment(first,2026,12,true)
+        val p=CommentCodec.parse(second)
+        assertEquals(true,p.isPaid(2024,12))
+        assertEquals(true,p.isPaid(2025,1))
+        assertEquals(true,p.isPaid(2026,11))
+        assertEquals(true,p.isPaid(2026,12))
+        assertEquals(12.5,p.fee)
+        assertEquals(true,second.contains("custom:keep"))
+        assertEquals(second,paymentComment(second,2026,12,true))
+        assertEquals(false,CommentCodec.parse(paymentComment(second,2026,12,false)).isPaid(2026,12))
+    }
+
+    @Test fun commentCapacityAndDuplicateYearsFailWithoutDroppingHistory(){
+        val tooLong="a".repeat(249)
+        assertEquals(true,runCatching{paymentComment(tooLong,2026,12,true)}.isFailure)
+        assertEquals(true,runCatching{paymentComment("2026: paid1 | 2026: unpaid2",2026,3,true)}.isFailure)
+        val info=PayInfo(months=mapOf(2024 to mapOf(1 to true),2025 to mapOf(1 to true),2026 to mapOf(1 to true)))
+        assertEquals(true,runCatching{checkedSubscriberComment(info)}.isFailure)
+    }
+
+    @Test fun billingRejectsInvalidAmountsAndDoesNotCutCurrentOrExtendedAccounts(){
+        for(value in listOf("NaN","Infinity","-1","oops"))assertEquals(false,validBillingInput(value))
+        for(value in listOf("","0","12.50"))assertEquals(true,validBillingInput(value))
+        assertEquals(null,CommentCodec.parse("A | - | fee:NaN").fee)
+        val today=java.time.LocalDate.of(2027,2,28)
+        assertEquals(null,cutoffLateDays(PayInfo(day=31),today))
+        assertEquals(8,cutoffLateDays(PayInfo(day=20),today))
+        assertEquals(null,cutoffLateDays(PayInfo(day=20,until=today),today))
+        assertEquals(null,cutoffLateDays(PayInfo(day=20).withMonth(2027,2,true),today))
+    }
+
     @Test fun paymentUndoRestoresExactDateAndAmountWithoutChangingOtherSales(){
         val original=SaleEntry("bb:client:2026-11","2026-11-01",SaleEntry.BROADBAND,13.5,"client")
         val other=SaleEntry("hs:card:1","2026-11-01",SaleEntry.HOTSPOT,2.0,"card")

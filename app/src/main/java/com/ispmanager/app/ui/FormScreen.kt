@@ -160,6 +160,9 @@ fun FormScreen(
                         username.isBlank() -> tr("Enter a username.")
                         isNew && password.isBlank() -> tr("Enter a password.")
                         profile.isBlank() -> tr("Choose a speed profile.")
+                        profiles.firstOrNull{it.name==profile}?.price==null && !com.ispmanager.app.data.validBillingInput(fee) ->
+                            tr("Invalid monthly fee.")
+                        !com.ispmanager.app.data.validBillingInput(discount) -> tr("Invalid discount.")
                         else -> null
                     }
                     if (error == null) {

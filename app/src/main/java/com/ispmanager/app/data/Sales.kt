@@ -32,28 +32,30 @@ class SalesStore private constructor(context: Context, router:String?) {
 
     private val prefs = context.getSharedPreferences(context.accountFile(ledgerName(router,original)), Context.MODE_PRIVATE)
 
-    fun all(): List<SaleEntry> {
+    fun all(): List<SaleEntry> = try { readStrict() } catch(_:Exception) { emptyList() }
+
+    private fun readStrict():List<SaleEntry> {
         val text = prefs.getString("entries", null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(text)
-            (0 until arr.length()).map {
-                val o = arr.getJSONObject(it)
-                SaleEntry(o.getString("i"), o.getString("d"), o.getString("k"), o.getDouble("a"), o.optString("r"))
-            }
-        } catch (e: Exception) {
-            emptyList()
+        val arr = JSONArray(text)
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            SaleEntry(o.getString("i"), o.getString("d"), o.getString("k"), o.getDouble("a"), o.optString("r"))
         }
+    }
+
+    internal fun paymentEntry(id:String):SaleEntry? = synchronized(lock) {
+        readStrict().firstOrNull{it.id==id}
     }
 
     private fun save(list: List<SaleEntry>) {
         val arr = JSONArray()
         list.forEach { arr.put(JSONObject().put("i", it.id).put("d", it.date).put("k", it.kind).put("a", it.amount).put("r", it.ref)) }
-        prefs.edit().putString("entries", arr.toString()).apply()
+        check(prefs.edit().putString("entries", arr.toString()).commit()){"Sales ledger was not saved"}
     }
 
     /** Adds entries that are not there yet. An existing id keeps its first date and amount. */
     fun addNew(entries: List<SaleEntry>): List<SaleEntry> = synchronized(lock) {
-        val current = all()
+        val current = readStrict()
         val known = current.map { it.id }.toSet()
         val fresh = entries.filter { it.id !in known }.distinctBy { it.id }
         if (fresh.isNotEmpty()) save(current + fresh)
@@ -71,13 +73,13 @@ class SalesStore private constructor(context: Context, router:String?) {
     }
 
     fun restorePayment(id:String, previous:SaleEntry?):List<SaleEntry> = synchronized(lock) {
-        val restored=restoreSale(all(),id,previous)
+        val restored=restoreSale(readStrict(),id,previous)
         save(restored)
         restored
     }
 
     fun remove(id: String): List<SaleEntry> = synchronized(lock) {
-        val left = all().filter { it.id != id }
+        val left = readStrict().filter { it.id != id }
         save(left)
         left
     }

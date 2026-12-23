@@ -167,7 +167,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                     onConfirm = {
                         val live=vm.cutoffList().map{it.first}
                         if(sameCutoff(router,vm.activeId.value,shown,live.map{it.billingTarget()}))
-                            vm.bulkDisable(live,true){}
+                            vm.cutoffDisable(live){}
                         else changed()
                     },
                     onDismiss = { confirmCut = false }

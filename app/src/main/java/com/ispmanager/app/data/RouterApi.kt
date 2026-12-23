@@ -153,6 +153,16 @@ class RouterApi(
 
     suspend fun listSecrets(): List<JSONObject> = objects(call("GET", "/ppp/secret"))
 
+    internal suspend fun billingSecret(id:String,username:String):JSONObject {
+        // RouterOS row identifiers can be reused. Verify the username before any billing write.
+        require(Regex("^\\*[A-Fa-f0-9]+$").matches(id)){"Invalid subscriber row"}
+        val row=singletonReply(call("GET","/ppp/secret/$id"))
+        check(row.optString(".id")==id && row.optString("name")==username) {
+            tr("Subscriber record changed; refresh and try again.")
+        }
+        return row
+    }
+
     /** Light version of the secret list for the background monitor (name, comment and disabled flag). */
     suspend fun secretComments(): List<Triple<String, String, Boolean>> =
         objects(call("GET", "/ppp/secret?.proplist=name,comment,disabled"))
@@ -1632,7 +1642,7 @@ class RouterApi(
 
     private fun priceOf(comment: String): Double? =
         comment.split("|").map { it.trim() }.firstOrNull { it.lowercase().startsWith("price:") }
-            ?.substringAfter(":")?.trim()?.toDoubleOrNull()
+            ?.substringAfter(":")?.let { billingAmountOrNull(it) }
 
     private fun profileBody(p: Profile): JSONObject {
         val b = JSONObject().put("name", p.name).put("rate-limit", p.rateLimit)
