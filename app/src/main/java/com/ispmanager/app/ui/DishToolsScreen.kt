@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -48,7 +50,7 @@ fun DishToolsScreen(vm: AppViewModel, onBack: () -> Unit, onOpenSector: (String)
     // The login lives only in memory and is forgotten when this screen closes.
     DisposableEffect(Unit) { onDispose { vm.clearDishSession() } }
 
-    val chosen = subs.filter { it.username in sel }.sortedBy { it.label.lowercase() }
+    val chosen=remember(subs,sel){subs.filter { it.username in sel }.sortedBy { it.label.lowercase() }}
     // Fixed when the user continues, so later results do not make radios disappear from the list.
     var okKeys by remember { mutableStateOf<List<String>>(emptyList()) }
     var apKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -56,10 +58,11 @@ fun DishToolsScreen(vm: AppViewModel, onBack: () -> Unit, onOpenSector: (String)
 
     Column(Modifier.fillMaxSize()) {
         Bar("Receiver tools", onBack = onBack, subtitle = tr("%s receivers", chosen.size))
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        LazyColumn(Modifier.weight(1f),
+            contentPadding=androidx.compose.foundation.layout.PaddingValues(16.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp)){
+          item(key="receiver-step-$step"){
+           Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
             when (step) {
                 0 -> {
                     SectionCard("Radio login") {
@@ -99,10 +102,13 @@ fun DishToolsScreen(vm: AppViewModel, onBack: () -> Unit, onOpenSector: (String)
                         enabled = !busy && ok > 0, modifier = Modifier.fillMaxWidth(),
                         onClick = { vm.inspectDishes(chosen.filter { runs[it.username]?.state == 2 }.map { it.username }.take(3)) }
                     ) { Text("Inspect the configuration (first 3, read only)") }
-                    chosen.forEach { RunRow(it.label, it.info.dishIp, runs[it.username]) }
+                    // Rows below are composed lazily even for very large receiver lists.
                 }
                 else -> SettingsStep(vm, verified, apKeys, sectors, runs, busy, onOpenSector)
             }
+           }
+          }
+          if(step==1)items(chosen,key={"receiver-check-"+it.id}){RunRow(it.label,it.info.dishIp,runs[it.username])}
         }
     }
 }

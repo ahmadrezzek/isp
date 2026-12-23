@@ -3,6 +3,13 @@ package com.ispmanager.app.data
 /** Arabic texts. The key is the English text used in the code; %s placeholders keep their order. */
 object ArabicStrings {
     val map: Map<String, String> = mapOf(
+        "No matches" to "لا توجد نتائج",
+        "Invalid card validity" to "مدة صلاحية البطاقة غير صالحة",
+        "Card validity exceeds the supported limit" to "تجاوزت صلاحية البطاقة الحد المدعوم",
+        "Card changed. Refresh and review before deleting." to "تغيّرت البطاقة. حدّث القائمة وراجعها قبل الحذف.",
+        "Unexpected radio mode" to "وضع جهاز الراديو غير متوقع",
+        "Wireless confirmation expired" to "انتهت مهلة تأكيد إعدادات الربط",
+        "A previous wireless change is pending. Check the radio before retrying." to "هناك تعديل ربط سابق قيد الانتظار. تحقق من الجهاز قبل إعادة المحاولة.",
         "Device limit reached. Sign out on another phone or contact support." to "بلغت الحد المسموح للأجهزة. سجّل الخروج من هاتف آخر أو تواصل مع الدعم.",
         "Trust ISRG Root X1 on this router?" to "هل تثق بشهادة ISRG Root X1 على هذا الراوتر؟",
         "The router could not verify aramtek.tech. Install this public root for all router services that use its trust store? Existing certificates will be kept." to "تعذر على الراوتر التحقق من aramtek.tech. هل توافق على تثبيت الشهادة الجذرية العامة لجميع خدمات الراوتر التي تستخدم مخزن الثقة؟ ستبقى الشهادات الحالية محفوظة.",

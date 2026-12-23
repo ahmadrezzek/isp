@@ -35,7 +35,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.animation.togetherWith
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -166,6 +165,19 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
     val sectors by vm.sectors.collectAsStateWithLifecycle()
     val dishes by vm.dishes.collectAsStateWithLifecycle()
     val noRouter = vm.connections.collectAsStateWithLifecycle().value.isEmpty()
+    val router by vm.activeId.collectAsStateWithLifecycle()
+    var previousRouter by remember { mutableStateOf(router) }
+    val routerChanged=previousRouter!=router
+    val detail=screen is Screen.Detail || screen is Screen.Form || screen is Screen.SectorDetail ||
+        screen is Screen.SectorForm || screen==Screen.DishTools
+    val target=if(routerChanged && detail)Screen.List else screen
+    LaunchedEffect(router){
+        if(previousRouter!=router){
+            snackbar.currentSnackbarData?.dismiss()
+            if(detail)go(Screen.List)
+            previousRouter=router
+        }
+    }
 
     // The snackbar runs in its own scope: clearing the message must not cancel the one being shown.
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -232,19 +244,11 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
             }
         }
     ) { padding ->
-        val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-        androidx.compose.animation.AnimatedContent(
-            targetState = screen,
-            modifier = Modifier.padding(padding),
-            transitionSpec = {
-                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)).togetherWith(
-                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120))
-                )
-            },
-            label = "screen"
-        ) { target ->
-          // Each screen keeps its scroll position and typed text while you visit another one.
-          holder.SaveableStateProvider(target.toString()) {
+        val holder = key(router){androidx.compose.runtime.saveable.rememberSaveableStateHolder()}
+        Box(Modifier.padding(padding).fillMaxSize()) {
+          // Only the six main tabs retain scroll state. Detail forms must not accumulate
+          // saved state for every subscriber or survive a switch to another router.
+          val page:@Composable ()->Unit = {
             when (val s = target) {
                 Screen.Home -> DashboardScreen(
                     vm,
@@ -332,6 +336,12 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 is Screen.RouterScript -> RouterScriptScreen(s.id, onBack = { go(Screen.Routers) })
             }
           }
+          val tab=target==Screen.Home || target==Screen.List || target==Screen.Hotspot ||
+              target==Screen.Addons || target==Screen.Alerts || target==Screen.Settings
+          key(target,if(tab || detail)router else null){
+              if(tab)holder.SaveableStateProvider(target.toString(),content=page)
+              else page()
+          }
         }
     }
 }
@@ -348,8 +358,8 @@ private fun androidx.compose.foundation.layout.RowScope.TabItem(
         selected = selected,
         onClick = onClick,
         icon = {
-            if (badge > 0) BadgedBox(badge = { Badge { androidx.compose.material3.Text(badge.toString()) } }) { Icon(icon, contentDescription = null) }
-            else Icon(icon, contentDescription = null)
+            if (badge > 0) BadgedBox(badge = { Badge { androidx.compose.material3.Text(badge.toString()) } }) { Icon(icon, contentDescription = tr(label)) }
+            else Icon(icon, contentDescription = tr(label))
         },
         label = { Text(label, fontSize = 10.sp, maxLines = 1) },
         colors = NavigationBarItemDefaults.colors(

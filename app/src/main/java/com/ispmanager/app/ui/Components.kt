@@ -157,11 +157,11 @@ fun Bar(
     ) {
         if (onBack != null) {
             IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Ui.Text)
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back"), tint = Ui.Text)
             }
         }
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, color = Ui.Text)
+            Text(title, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow=TextOverflow.Ellipsis,color = Ui.Text)
             if (subtitle != null) Text(subtitle, fontSize = 12.sp, color = Ui.Muted)
         }
         actions()
@@ -184,7 +184,9 @@ fun Avatar(name: String, ring: Color, size: Dp = 42.dp) {
 /** Row of pill tabs used inside a section (for example Sectors | Ports | Alerts). More than four tabs scroll sideways. */
 @Composable
 fun SegmentTabs(labels: List<String>, selected: Int, badges: Map<Int, Int> = emptyMap(), onSelect: (Int) -> Unit) {
-    val scrolls = labels.size > 4
+    val configuration=androidx.compose.ui.platform.LocalConfiguration.current
+    val fontScale=androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val scrolls=labels.size>4 || labels.size*96*fontScale>configuration.screenWidthDp-40
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
             .background(Ui.Track, RoundedCornerShape(16.dp))
@@ -304,8 +306,8 @@ fun SectionCard(title: String? = null, content: @Composable ColumnScope.() -> Un
 @Composable
 fun KeyValue(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, color = Ui.Muted, fontSize = 14.sp)
-        Text(value.ifBlank { "-" }, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        Text(label, modifier=Modifier.weight(1f),color = Ui.Muted, fontSize = 14.sp)
+        Text(value.ifBlank { "-" }, modifier=Modifier.weight(1f),textAlign=TextAlign.End,fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
     }
 }
 
@@ -358,13 +360,21 @@ fun <T> ChoiceDialog(
     onPick: (T) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var query by remember { mutableStateOf("") }
+    val labels=remember(options,LocalLang.current){options.map(optionLabel)}
+    val filtered=remember(labels,query){
+        labels.indices.filter{normalizeDigits(labels[it]).contains(normalizeDigits(query.trim()),ignoreCase=true)}
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            LazyColumn(Modifier.width(400.dp).heightIn(max = 420.dp)) {
-                items(options.size) { index ->
-                    val option = options[index]
+          Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            if(options.size>20 || query.isNotEmpty())OutlinedTextField(query,{query=it},singleLine=true,
+                modifier=Modifier.fillMaxWidth(),label={Text("Search")})
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                items(filtered.size) { index ->
+                    val option = options[filtered[index]]
                     if (index > 0) HorizontalDivider()
                     Text(
                         optionLabel(option),
@@ -374,8 +384,9 @@ fun <T> ChoiceDialog(
                             .padding(vertical = 14.dp)
                     )
                 }
-                if (options.isEmpty()) item { Text("Nothing to choose from yet.", color = Ui.Muted) }
+                if (filtered.isEmpty()) item { Text(if(options.isEmpty())"Nothing to choose from yet." else "No matches", color = Ui.Muted) }
             }
+          }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )

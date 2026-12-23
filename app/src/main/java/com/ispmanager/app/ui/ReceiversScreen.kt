@@ -46,15 +46,18 @@ fun ReceiversScreen(vm: AppViewModel, onContinue: () -> Unit) {
     var q by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf<Int?>(null) }
 
-    val withIp = subs.filter { it.info.dishIp.isNotBlank() }
-    val noIp = subs.count { it.info.dishIp.isBlank() && it.info.dishMac.isNotBlank() }
-    val shown = withIp
-        .filter { filter == null || it.info.sector == filter }
-        .filter {
-            q.isBlank() || it.label.contains(q, true) || it.username.contains(q, true) ||
-                it.info.dishIp.contains(q) || it.info.dishMac.contains(q, true)
-        }
-        .sortedBy { it.label.lowercase() }
+    val withIp=remember(subs){subs.filter{it.info.dishIp.isNotBlank()}}
+    val noIp=remember(subs){subs.count{it.info.dishIp.isBlank() && it.info.dishMac.isNotBlank()}}
+    val counts=remember(withIp){withIp.groupingBy{it.info.sector}.eachCount()}
+    val watchByUser=remember(dishes){dishes.groupBy{it.user}}
+    val sectorByNum=remember(sectors){sectors.groupBy{it.num}}
+    val shown=remember(withIp,filter,q){
+        val query=normalizeDigits(q.trim())
+        withIp.filter { filter == null || it.info.sector == filter }
+            .filter { query.isBlank() || listOf(it.label,it.username,it.info.dishIp,it.info.dishMac)
+                .any{v->normalizeDigits(v).contains(query,true)} }
+            .sortedBy { it.label.lowercase() }
+    }
 
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(
@@ -67,8 +70,8 @@ fun ReceiversScreen(vm: AppViewModel, onContinue: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item { FilterPill(tr("All sectors"), filter == null) { filter = null } }
-            items(sectors.sortedBy { it.num }, key = { it.num }) { s ->
-                FilterPill(tr("Sector %s", s.num) + " · " + withIp.count { it.info.sector == s.num }, filter == s.num) {
+            items(sectors.sortedBy { it.num }, key = { it.id }) { s ->
+                FilterPill(tr("Sector %s", s.num) + " · " + (counts[s.num] ?: 0), filter == s.num) {
                     filter = if (filter == s.num) null else s.num
                 }
             }
@@ -82,8 +85,8 @@ fun ReceiversScreen(vm: AppViewModel, onContinue: () -> Unit) {
         }
         LazyColumn(Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 8.dp)) {
             items(shown, key = { it.username }) { s ->
-                val watch = dishes.firstOrNull { it.user == s.username }
-                val sec = sectors.firstOrNull { it.num == s.info.sector }
+                val watch=watchByUser[s.username]?.singleOrNull()
+                val sec=sectorByNum[s.info.sector]?.singleOrNull()
                 val st = stationFor(sec?.let { reports[it.host] }, s)
                 Row(
                     Modifier.fillMaxWidth()

@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
@@ -134,13 +137,20 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
 
     Column(Modifier.fillMaxSize()) {
         if (!embedded) Bar("Billing")
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            val cutoff = vm.cutoffList()
-            val shown=cutoff.map { it.first.billingTarget() }
-            var confirmCut by remember(router,shown){mutableStateOf(false)}
+        val cutoff = vm.cutoffList()
+        val shown=cutoff.map { it.first.billingTarget() }
+        var confirmCut by remember(router,shown){mutableStateOf(false)}
+        val sectorsList by vm.sectors.collectAsStateWithLifecycle()
+        val visible=remember(unpaid,query){
+            unpaid.filter { s ->
+                com.ispmanager.app.data.matchesReminder(query,s.label,s.username,s.info.phone,whatsappNumber(s.info.phone))
+            }.sortedBy { it.info.day ?: 99 }
+        }
+        val recipients=visible.filter{target(it) in selected && target(it) in eligible}
+        LazyColumn(Modifier.fillMaxSize(),contentPadding=androidx.compose.foundation.layout.PaddingValues(horizontal=16.dp,vertical=8.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp)){
+          item(key="billing-summary"){
+           Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
             if (cutoff.isNotEmpty()) {
                 SectionCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -190,7 +200,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                 Box(Modifier.fillMaxWidth().height(8.dp).background(Ui.Track, RoundedCornerShape(4.dp))) {
                     Box(Modifier.fillMaxWidth(progress).height(8.dp).background(Ui.Primary, RoundedCornerShape(4.dp)))
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Stat("Paid", paidCount.toString(), Ui.Good)
                     Stat("Unpaid", unpaid.size.toString(), Ui.Bad)
                     Stat("Due soon", soon.toString(), Ui.Warn)
@@ -244,7 +254,6 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                 )
             }
 
-            val sectorsList by vm.sectors.collectAsStateWithLifecycle()
             OutlinedButton(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
@@ -276,10 +285,6 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                 modifier=Modifier.fillMaxWidth(),singleLine=true,
                 label={Text(phrase("بحث بالاسم أو المستخدم أو الهاتف","Name, username or phone"))},
                 trailingIcon={if(query.isNotEmpty()) androidx.compose.material3.TextButton(onClick={query=""}){Text("×")}})
-            val visible=unpaid.filter { s ->
-                com.ispmanager.app.data.matchesReminder(query,s.label,s.username,s.info.phone,whatsappNumber(s.info.phone))
-            }.sortedBy { it.info.day ?: 99 }
-            val recipients=visible.filter{target(it) in selected && target(it) in eligible}
             if(recipients.isNotEmpty()) Row {
                 OutlinedButton(onClick={remind(recipients.first())}){
                     Text(phrase("فتح التالي في واتساب","Next in WhatsApp")+" ("+recipients.size+")")
@@ -287,7 +292,9 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                 androidx.compose.material3.TextButton(onClick={selected=emptySet()}){Text(phrase("إلغاء","Clear"))}
             }
             if(visible.isEmpty() && unpaid.isNotEmpty()) Text(phrase("لا توجد نتائج","No matches"))
-            visible.forEach { s ->
+           }
+          }
+            items(visible,key={"unpaid-"+it.id}) { s ->
                 Surface(
                     color = Ui.Card,
                     shape = RoundedCornerShape(14.dp),
