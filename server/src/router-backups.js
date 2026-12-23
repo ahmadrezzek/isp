@@ -38,7 +38,7 @@
  *
  * Files are stored gzipped and encrypted with MASTER_KEY, mode 600, one directory per router.
  */
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile, link } from 'node:fs/promises';
 import { randomBytes, createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { join } from 'node:path';
@@ -143,7 +143,11 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
     try {
       if(kind==='backup'&&router.serial) db.prepare('INSERT INTO backup_origin VALUES(?,?)').run(id,router.serial);
       await mkdir(dirOf(router.id), { recursive: true });
-      await writeFile(join(dirOf(router.id), `${id}.enc`), packed, { mode: 0o600 });
+      const pending=join(dirOf(router.id),`.${id}-${randomBytes(8).toString('hex')}.tmp`);
+      try {
+        await writeFile(pending,packed,{mode:0o600,flag:'wx',flush:true});
+        await link(pending,join(dirOf(router.id),`${id}.enc`));
+      }finally{await rm(pending,{force:true}).catch(()=>{});}
     } catch (e) {
       db.prepare('DELETE FROM router_backups WHERE id = ?').run(id);
       throw e;
@@ -224,7 +228,17 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
   /** What the server does with a complete file, however it arrived: keep it or not, and answer. */
   async function acceptFile(router, body, kind, trigger, note, res) {
     if (body.length === 0) throw new BackupError('the upload was empty');
-    const last = lastOf(router.id, kind);
+    let last = lastOf(router.id, kind);
+    let lastPlain=null;
+    if(last){
+      try {lastPlain=await readPlain(last);}
+      catch {
+        // A damaged previous copy must not prevent a fresh valid upload or be
+        // counted as an unchanged copy. Retain its metadata for investigation.
+        console.error('Previous router backup could not be verified',router.id,last.id);
+        last=null;
+      }
+    }
 
     if (kind === 'backup') {
       markChecked(router);
@@ -249,7 +263,7 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
     else return send(res, 200, { stored: false, id: last.id, why: 'subscribers_only' });
 
     let summary = null;
-    if (last) summary = lightSummary(diffRsc((await readPlain(last)).toString('utf8'), text));
+    if (lastPlain) summary = lightSummary(diffRsc(lastPlain.toString('utf8'), text));
     const row = await store(router, { kind, reason, note: noteFor(router, last, note), summary, fullHash: fp.full, configHash: fp.config, plain: body });
     return send(res, 201, { stored: true, id: row.id, reason });
   }
