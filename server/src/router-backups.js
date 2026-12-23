@@ -111,7 +111,16 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
 
   async function readPlain(row) {
     const packed = await readFile(fileOf(row), 'utf8');
-    return gunzipSync(Buffer.from(decrypt(cfg.masterKey, packed), 'base64'));
+    if(packed.length!==row.stored_size || !Number.isSafeInteger(row.size) || row.size<1)
+      throw new BackupError('backup integrity check failed',409);
+    try {
+      const plain=gunzipSync(Buffer.from(decrypt(cfg.masterKey, packed), 'base64'),{maxOutputLength:row.size});
+      if(plain.length!==row.size)throw Error();
+      const hash=row.kind==='backup' ? createHash('sha256').update(plain).digest('hex')
+        : fingerprints(parseRsc(plain.toString('utf8'))).full;
+      if(hash!==row.full_hash)throw Error();
+      return plain;
+    }catch{throw new BackupError('backup integrity check failed',409);}
   }
 
   const lastOf = (routerId, kind) => db.prepare('SELECT * FROM router_backups WHERE router_id = ? AND kind = ? ORDER BY id DESC LIMIT 1').get(routerId, kind);

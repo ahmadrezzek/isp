@@ -62,16 +62,60 @@ export function cleanName(v, max = 60) {
   return String(v ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max);
 }
 
+// ---- bounded JSON object reader ------------------------------------------------------
+export class JsonBodyError extends Error {
+  constructor(status,message) { super(message); this.status=status; }
+}
+export function readJsonObject(req,maxBytes=65536) {
+  return new Promise((resolve,reject)=>{
+    const chunks=[];
+    let total=0, oversized=false;
+    req.on('data',chunk=>{
+      if(oversized)return;
+      total+=chunk.length;
+      if(total>maxBytes){
+        oversized=true;
+        chunks.length=0;
+        reject(new JsonBodyError(413,'body too large'));
+      }else chunks.push(chunk);
+    });
+    req.on('end',()=>{
+      if(oversized)return;
+      try {
+        const value=JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        if(value===null || typeof value!=='object' || Array.isArray(value))throw Error();
+        resolve(value);
+      }catch{reject(new JsonBodyError(400,'invalid JSON object'));}
+    });
+    req.on('aborted',()=>reject(new JsonBodyError(400,'request aborted')));
+    req.on('error',reject);
+  });
+}
+
 // ---- a small limiter, in memory ------------------------------------------------------
 export class Limiter {
-  constructor(max, windowMs) { this.max = max; this.windowMs = windowMs; this.hits = new Map(); }
+  constructor(max, windowMs, maxKeys=10000) {
+    this.max=max; this.windowMs=windowMs; this.maxKeys=maxKeys;
+    this.hits=new Map(); this.nextSweep=0;
+  }
   #fresh(key, now) {
-    const l = (this.hits.get(key) ?? []).filter((t) => now - t < this.windowMs);
-    this.hits.set(key, l);
+    if(now>=this.nextSweep){
+      for(const [k,times] of this.hits) if(now-times[times.length-1]>=this.windowMs)this.hits.delete(k);
+      this.nextSweep=now+this.windowMs;
+    }
+    const l=(this.hits.get(key)??[]).filter(t=>now-t<this.windowMs);
+    if(l.length)this.hits.set(key,l); else this.hits.delete(key);
     return l;
   }
-  blocked(key, now = Date.now()) { return this.#fresh(key, now).length >= this.max; }
-  hit(key, now = Date.now()) { this.#fresh(key, now).push(now); }
+  blocked(key, now=Date.now()) {
+    const l=this.#fresh(key,now);
+    return l.length>=this.max || (!l.length && this.hits.size>=this.maxKeys);
+  }
+  hit(key, now=Date.now()) {
+    const l=this.#fresh(key,now);
+    if(l.length>=this.max || (!l.length && this.hits.size>=this.maxKeys))return;
+    l.push(now); this.hits.set(key,l);
+  }
   clear(key) { this.hits.delete(key); }
 }
 

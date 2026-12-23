@@ -69,7 +69,7 @@ export function restoreBackup(masterKeyHex, encPath, outPath) {
     writeFileSync(pending, plain, { mode: 0o600, flag: 'wx', flush: true });
     const check = new DatabaseSync(pending, { readOnly: true });
     try {
-      if (check.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok' ||
+      if (check.prepare('PRAGMA integrity_check').all().some(row=>row.integrity_check!=='ok') ||
           check.prepare('PRAGMA foreign_key_check').get() ||
           !check.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accounts'").get()) {
         throw new Error('Invalid ISP database');

@@ -39,7 +39,7 @@ import { render as renderEnrollment } from './script-editor.js';
 import { createVersions } from './script-versions.js';
 import { createHmac, sign, timingSafeEqual } from 'node:crypto';
 import { loadSigningKeys, signLicence } from './licence.js';
-import { hashPassword, verifyPassword, sha256, token, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, tunnelIpFor } from './util.js';
+import { hashPassword, verifyPassword, sha256, token, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, tunnelIpFor, DUMMY_HASH, JsonBodyError, readJsonObject } from './util.js';
 import { createOwnerRoutes } from './owner.js';
 import { createWebRoutes } from './web.js';
 import { createVpnAccess } from './vpn.js';
@@ -57,21 +57,14 @@ import { buildEnrollScript, schedulerSpecs } from './routeros-script.js';
 
 const json = (res, status, body) => {
   const payload = JSON.stringify(body);
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload),
+    'Cache-Control': 'no-store', 'X-Content-Type-Options':'nosniff' });
   res.end(payload);
 };
 const ok = (res, body) => json(res, 200, body);
 const err = (res, status, msg) => json(res, status, { error: msg });
 
-function readBody(req, maxBytes = 65536) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let total = 0;
-    req.on('data', (c) => { total += c.length; if (total > maxBytes) reject(new Error('body too large')); else chunks.push(c); });
-    req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString())); } catch { resolve({}); } });
-    req.on('error', reject);
-  });
-}
+const readBody=readJsonObject;
 
 // Split "GET /routers/5/enroll" into { method, parts: ['routers','5','enroll'] }.
 function parse(req) {
@@ -152,6 +145,7 @@ export function createApp(db, cfg, wgAdapter) {
   const keys = loadSigningKeys(cfg.licenceKeyPath);
   // Rate limiters are per app instance, so each server (and each test server) keeps its own counts.
   const loginLimiter = new Limiter(cfg.loginPerMinute, 60_000);
+  const signupLimiter = new Limiter(cfg.loginPerMinute, 60_000);
   const versions=createVersions(db);
   const guards=enrollmentGuards(db);
   const setupCenter=createSetupCenter(db);
@@ -309,8 +303,9 @@ export function createApp(db, cfg, wgAdapter) {
       }
 
       // ---- self sign-up: the account stays pending until the owner activates it ------
-      if (method === 'POST' && parts[0] === 'auth' && parts[1] === 'signup') {
-        if (loginLimiter.blocked(ip)) return err(res, 429, 'too many attempts');
+      if (method === 'POST' && parts[0] === 'auth' && parts[1] === 'signup' && parts.length===2) {
+        if (signupLimiter.blocked(ip)) return err(res, 429, 'too many attempts');
+        signupLimiter.hit(ip);
         const body = await readBody(req);
         const email = normalizeEmail(body.email);
         const phone = normalizePhone(body.phone);
@@ -323,7 +318,6 @@ export function createApp(db, cfg, wgAdapter) {
         if (!networkName) return err(res, 400, 'network name is required');
         if (pass.length < Math.max(8, cfg.minPassword)) return err(res, 400, 'password must be at least 8 characters');
         if (db.prepare('SELECT id FROM accounts WHERE email = ? OR phone = ?').get(email, phone)) {
-          loginLimiter.hit(ip);
           return err(res, 409, 'email or phone already registered');
         }
         const id = Number(db.prepare(
@@ -372,14 +366,15 @@ export function createApp(db, cfg, wgAdapter) {
       }
 
       // ---- login -------------------------------------------------------------------
-      if (method === 'POST' && parts[0] === 'auth' && parts[1] === 'login') {
+      if (method === 'POST' && parts[0] === 'auth' && parts[1] === 'login' && parts.length===2) {
         const rejectLogin=(status,message,reason,id=null,address=null)=>{
           try { failedLogins.record(id,address,reason); }
           catch { console.error('login failure history unavailable'); }
           return err(res,status,message);
         };
         if (loginLimiter.blocked(ip)) return rejectLogin(429,'too many login attempts','limited');
-        const body = (await readBody(req))??{};
+        const body = await readBody(req);
+        if (loginLimiter.blocked(ip)) return rejectLogin(429,'too many login attempts','limited');
         const email = normalizeEmail(body.email);
         const clientId = cleanName(body.client_id ?? 'unknown', 60);
         const deviceName = cleanName(body.device_name ?? 'unknown', 60);
@@ -389,11 +384,12 @@ export function createApp(db, cfg, wgAdapter) {
         const entered=typeof body.email==='string'&&body.email.trim()!==pass.trim()?body.email.trim():null;
         const denied=(status,message,reason)=>rejectLogin(status,message,reason,account?.id,entered);
         // Always verify to avoid timing oracle.
-        const hash = account?.password_hash ?? hashPassword('dummy');
+        const hash = account?.password_hash ?? DUMMY_HASH;
         const passOk = verifyPassword(pass, hash);
         if (!account || !passOk) { loginLimiter.hit(ip); return denied(401,'invalid credentials',account?'wrong':'unknown'); }
         if (account.disabled) return denied(403,'account disabled','disabled');
         if (!account.activated_at && body.wait_for_activation === true && clientId && clientId !== 'unknown') {
+          loginLimiter.hit(ip);
           res.setHeader('Cache-Control','no-store');
           return json(res,202,issueWait(account.id,clientId));
         }
@@ -909,6 +905,9 @@ export function createApp(db, cfg, wgAdapter) {
 
       return err(res, 404, 'not found');
     } catch (e) {
+      if (res.destroyed || res.writableEnded) return;
+      if (res.headersSent) { res.destroy(); return; }
+      if(e instanceof JsonBodyError)return err(res,e.status,e.message);
       if (e.message === 'body too large') return err(res, 413, 'body too large');
       if (process.env.DEBUG_ERRORS) console.error(e);
       return err(res, 500, 'internal error');
