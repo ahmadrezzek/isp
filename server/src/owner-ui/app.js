@@ -496,7 +496,10 @@
   const selectedAccounts=()=>customers.filter(x=>!x.card.hidden&&!x.pick.disabled&&x.pick.checked);
   function selection(){
     const n=selectedAccounts().length;
-    $('#moveAccounts').disabled=!n;
+    const available=customers.filter(x=>!x.card.hidden&&!x.pick.disabled).length;
+    $('#selectMatches').textContent=available>300?'تحديد أول 300':'تحديد المتاح ('+available+')';
+    $('#selectMatches').disabled=!available;
+    $('#moveAccounts').disabled=!n||n>300;
     $('#moveAccounts').textContent=(inTrash()?'استعادة':'نقل إلى السلة')+' ('+n+')';
   }
   function filterCustomers(){
@@ -586,7 +589,7 @@
     );
 
     const card = el('div', { class: 'card' }, head);
-    const deleteBtn=el('button',{type:'button',class:'ghost bad',text:'حذف الحساب'});
+    const deleteBtn=el('button',{type:'button',class:'ghost bad',text:'نقل إلى السلة'});
     const deletion=dangerZone(a);
     deletion.hidden=true;
     deleteBtn.onclick=()=>{

@@ -665,7 +665,7 @@ export function createApp(db, cfg, wgAdapter) {
           }
           if(method!=='POST') return err(res,405,'method')
           // Direct WireGuard socket only. Public reverse proxy and forwarded headers are never trusted.
-          const remote=ip.replace(/^::ffff:/,'')
+          const remote=(req.socket.remoteAddress??'').replace(/^::ffff:/,'')
           const local=req.socket.localAddress?.replace(/^::ffff:/,'')
           if(local!==cfg.wgServerAddress || !db.prepare(`SELECT r.id FROM routers r JOIN accounts a ON a.id=r.account_id
             JOIN licences l ON l.account_id=a.id AND l.serial=r.serial

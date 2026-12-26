@@ -1628,21 +1628,21 @@ class RouterApi(
     }
 
     suspend fun listProfiles(): List<Profile> = objects(call("GET", "/ppp/profile")).map {
+        val comment=it.optString("comment")
+        val price=profilePrice(comment)
         Profile(
             id = it.optString(".id"),
             name = it.optString("name"),
             rateLimit = it.optString("rate-limit"),
             localAddress = it.optString("local-address"),
             remoteAddress = it.optString("remote-address"),
-            price = profilePrice(it.optString("comment"))?.amount,
-            currency = profilePrice(it.optString("comment"))?.unit ?: "$",
-            extraComment = it.optString("comment").split("|").map { t -> t.trim() }
-                .filter { t -> t.isNotEmpty() && !t.lowercase().startsWith("price:") }.joinToString(" | ")
+            price = price?.amount,
+            currency = price?.unit ?: "$",
+            extraComment = comment.split("|").map { t -> t.trim() }
+                .filter { t -> t.isNotEmpty() && !t.startsWith("price:",true) && !t.startsWith("aram-unit:",true) }.joinToString(" | ")
         )
     }
 
-    private fun profilePrice(comment:String)=comment.split("|").map{it.trim()}
-        .firstOrNull{it.startsWith("price:",true)}?.substringAfter(":")?.let{parsePrice(it)}
     private fun priceOf(comment: String): Double? =
         comment.split("|").map { it.trim() }.firstOrNull { it.lowercase().startsWith("price:") }
             ?.substringAfter(":")?.let { billingAmountOrNull(it) }
@@ -1651,7 +1651,7 @@ class RouterApi(
         val b = JSONObject().put("name", p.name).put("rate-limit", p.rateLimit)
         if (p.localAddress.isNotBlank()) b.put("local-address", p.localAddress)
         if (p.remoteAddress.isNotBlank()) b.put("remote-address", p.remoteAddress)
-        val parts = listOfNotNull(p.extraComment.ifBlank { null }, p.price?.let { "price:" + CommentCodec.fmtFee(it) + unitText(p.currency) })
+        val parts = listOfNotNull(p.extraComment.ifBlank { null }, p.price?.let { profilePriceText(it,p.currency) })
         b.put("comment", parts.joinToString(" | "))
         return b
     }

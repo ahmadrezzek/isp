@@ -164,6 +164,8 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
     var unit by remember { mutableStateOf("d") }
     val defaultCurrency by vm.defaultCurrency.collectAsStateWithLifecycle()
     var price by remember { mutableStateOf("") }
+    val parsedPrice=com.ispmanager.app.data.parsePrice(price,defaultCurrency)
+    val cardPrice=parsedPrice?.let{com.ispmanager.app.data.priced(it.amount,it.unit)} ?: price.trim()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val router = vm.activeId.value.toString()
     val store = remember(ctx) { com.ispmanager.app.data.CardTemplate(ctx) }
@@ -190,7 +192,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionCard("Card design") {
-            val sample = com.ispmanager.app.data.CardFace(vm.networkName.value.ifBlank { "Wi-Fi" }, "482915", "482915", validityCode(valid, unit), price.trim(), "", vm.networkPhone.value)
+            val sample = com.ispmanager.app.data.CardFace(vm.networkName.value.ifBlank { "Wi-Fi" }, "482915", "482915", validityCode(valid, unit), cardPrice, "", vm.networkPhone.value)
             val spec = base.copy(fiberName=net.trim(),fiberPhone=tel.trim())
             val thumb = remember(sample, spec) { com.ispmanager.app.data.CardSheet.previewCard(sample, spec, 600) }
             androidx.compose.foundation.Image(bitmap = thumb.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxWidth(0.7f).aspectRatio(thumb.width.toFloat() / thumb.height))
@@ -257,6 +259,10 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
                     }
                     return@Button
                 }
+                if(price.isNotBlank() && parsedPrice==null) {
+                    vm.message.value="تحقق من السعر والعملة، مثال 13000 ل.س"
+                    return@Button
+                }
                 if (fiber && (net.isBlank() || tel.isBlank() || (base.showPrice && price.isBlank()))) {
                     vm.message.value=tr("Enter network name, phone and price.")
                     return@Button
@@ -264,7 +270,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
                 val error = vm.draftCards(
                     CardSpec(
                         profile = profileName, count = countN ?: 1, prefix = prefix, nameLen = nameN ?: 6, nameMode = nameMode,
-                        passMode = passMode, passLen = passN ?: 6, passMode2 = passChars, price = com.ispmanager.app.data.parsePrice(price,defaultCurrency)?.let{com.ispmanager.app.data.priced(it.amount,it.unit)} ?: price.trim(), validityValue = validN ?: 1, validityUnit = unit,
+                        passMode = passMode, passLen = passN ?: 6, passMode2 = passChars, price = cardPrice, validityValue = validN ?: 1, validityUnit = unit,
                         limitHours = limitH.toIntOrNull(), limitMb = limitMb.toIntOrNull()
                     )
                 )

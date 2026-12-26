@@ -78,7 +78,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       (SELECT version_code FROM app_releases WHERE status='active' LIMIT 1) AS live_code
       FROM devices d LEFT JOIN push_devices p ON p.device=d.id
       LEFT JOIN app_releases r ON r.version_code=p.build
-      WHERE ${id===null?'d.account_id IN (SELECT id FROM accounts ORDER BY id DESC LIMIT 300)':'d.account_id=?'}
+      WHERE ${id===null?'1=1':'d.account_id=?'}
       ORDER BY d.last_seen DESC`).all(...(id===null?[]:[id]));
     for(const {account_id,...device} of rows){
       if(!groups.has(account_id))groups.set(account_id,[]);

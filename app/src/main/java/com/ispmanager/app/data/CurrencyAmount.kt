@@ -19,7 +19,18 @@ internal fun parsePrice(text:String,defaultUnit:String="$"):CurrencyAmount? {
     if(amount.precision()>15)return null
     return CurrencyAmount(amount.toDouble(),unit)
 }
-internal fun unitText(unit:String)=if(unit=="$")"" else " "+unit
+// Keep price numeric so previous releases can still read it.
+internal fun profilePriceText(amount:Double,unit:String):String {
+    require(validUnit(unit))
+    return "price:"+java.math.BigDecimal.valueOf(amount).stripTrailingZeros().toPlainString()+
+        (if(unit=="$")"" else " | aram-unit:"+unit)
+}
+internal fun profilePrice(comment:String):CurrencyAmount? {
+    val fields=comment.split('|').map{it.trim()}
+    val unit=fields.firstOrNull{it.startsWith("aram-unit:",true)}?.substringAfter(':')?.trim() ?: "$"
+    val text=fields.firstOrNull{it.startsWith("price:",true)}?.substringAfter(':') ?: return null
+    return parsePrice(text,unit) ?: billingAmountOrNull(text)?.let{ CurrencyAmount(it,unit) }
+}
 internal fun priced(value:Double,unit:String):String {
     val number=java.math.BigDecimal.valueOf(value).setScale(6,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
     return if(unit=="$")"$"+number else number+" "+unit

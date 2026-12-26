@@ -13,6 +13,10 @@ class CurrencyTest {
     }
     @Test fun legacyAndNewComments(){
         assertEquals("$",CommentCodec.parse("A | - | fee:15").currency)
+        val price=profilePriceText(13000.0,"ل.س")
+        assertEquals("price:13000",price.substringBefore(" | "))
+        assertEquals(CurrencyAmount(13000.0,"ل.س"),profilePrice("note | "+price))
+        assertEquals(CurrencyAmount(15.0,"$"),profilePrice("price:15"))
         val info=PayInfo(name="test",fee=13000.0,currency="ل.س")
         assertEquals(info.currency,CommentCodec.parse(checkedSubscriberComment(info)).currency)
     }
