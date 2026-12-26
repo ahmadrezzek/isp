@@ -24,7 +24,7 @@ import com.ispmanager.app.data.CommentCodec
 import com.ispmanager.app.data.SaleEntry
 import com.ispmanager.app.data.tr
 
-private class Bucket(val label: String, var hsSum: Double = 0.0, var hsN: Int = 0, var bbSum: Double = 0.0, var bbN: Int = 0)
+private class Bucket(val label: String,val currency:String, var hsSum: Double = 0.0, var hsN: Int = 0, var bbSum: Double = 0.0, var bbN: Int = 0)
 
 private fun money(v: Double) = "$" + CommentCodec.fmtFee(v)
 
@@ -34,13 +34,13 @@ fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolea
     val sales by vm.sales.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(0) }
-    val unit = remember { vm.hotspotUnit() }
+    
     // Reading the cards records the ones used since the last visit.
     LaunchedEffect(Unit) { vm.loadCards() }
 
-    val buckets = sales.filter { only == null || (it.kind == SaleEntry.HOTSPOT) == (only == SaleEntry.HOTSPOT) }.groupBy { if (tab == 0) it.date else it.date.take(7) }
+    val buckets = sales.filter { only == null || (it.kind == SaleEntry.HOTSPOT) == (only == SaleEntry.HOTSPOT) }.groupBy { (if (tab == 0) it.date else it.date.take(7)) to it.currency }
         .map { (key, list) ->
-            Bucket(key).also { b ->
+            Bucket(key.first+" · "+key.second,currency=key.second).also { b ->
                 list.forEach { e ->
                     if (e.kind == SaleEntry.HOTSPOT) { b.hsSum += e.amount; b.hsN++ } else { b.bbSum += e.amount; b.bbN++ }
                 }
@@ -63,11 +63,11 @@ fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolea
                     Text(b.label, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     if (only == null || only == SaleEntry.HOTSPOT) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(tr("Hotspot") + " (" + b.hsN + ")")
-                        Text(CommentCodec.fmtFee(b.hsSum) + if (unit.isBlank()) "" else " $unit", fontWeight = FontWeight.SemiBold)
+                        Text(CommentCodec.fmtFee(b.hsSum) + if (b.currency.isBlank()) "" else " "+b.currency, fontWeight = FontWeight.SemiBold)
                     }
                     if (only == null || only == SaleEntry.BROADBAND) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(tr("Broadband") + " (" + b.bbN + ")")
-                        Text(money(b.bbSum), fontWeight = FontWeight.SemiBold)
+                        Text(com.ispmanager.app.data.priced(b.bbSum,b.currency), fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

@@ -414,7 +414,7 @@
   document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
 
   let failures=null,requestId=0;
-  const reasonNames={wrong:'كلمة المرور غير صحيحة',unknown:'البريد غير مسجل',invalid:'صيغة البريد غير صحيحة',
+  const reasonNames={locked:"حظر مؤقت",wrong:'كلمة المرور غير صحيحة',unknown:'البريد غير مسجل',invalid:'صيغة البريد غير صحيحة',
     disabled:'الحساب معطّل',pending:'بانتظار التفعيل',expired:'انتهى الترخيص',devices:'بلغ الحساب حد الأجهزة',limited:'محاولات كثيرة'};
   function clearFailures(){
     requestId++;failures=null;
@@ -491,22 +491,73 @@
     try{await api('POST','/prices',{plans});say('تم نشر الأسعار');await loadPrices()}catch(e){say(e.message,true)}
   };
   let offers=[];
-  function filterCustomers(){
-    const q=$('#findCustomer').value.trim().toLowerCase();
-    for(const card of $('#accounts').children)card.hidden=!card.textContent.toLowerCase().includes(q);
+  let customers=[];
+  const inTrash=()=>$('#accountFilter').value==='trash';
+  const selectedAccounts=()=>customers.filter(x=>!x.card.hidden&&!x.pick.disabled&&x.pick.checked);
+  function selection(){
+    const n=selectedAccounts().length;
+    $('#moveAccounts').disabled=!n;
+    $('#moveAccounts').textContent=(inTrash()?'استعادة':'نقل إلى السلة')+' ('+n+')';
   }
-  $('#findCustomer').oninput=filterCustomers;
+  function filterCustomers(){
+    const q=$('#findCustomer').value.trim().toLowerCase(),mode=$('#accountFilter').value;
+    let count=0;
+    for(const {a,card,pick} of customers){
+      const matches={empty:!a.router_count,clean:!a.protected,pending:!a.activated_at,
+        none:!a.licences.length,expired:a.licences.some(l=>Date.parse(l.expires_at)<=Date.now())&&!a.licences.some(l=>l.active),
+        disabled:a.disabled,locked:a.locked_until>Date.now(),trash:true};
+      card.hidden=!!a.trash_until!==inTrash()||!!mode&&!matches[mode]||
+        ![a.email,a.full_name,a.phone,a.network_name,'#'+a.id,...a.licences.map(l=>l.serial)].join(' ').toLowerCase().includes(q);
+      pick.checked=false;
+      if(!card.hidden)count++;
+    }
+    $('#matchCount').textContent='النتائج '+count;
+    selection();
+  }
+  $('#findCustomer').oninput=$('#accountFilter').onchange=filterCustomers;
+  $('#selectMatches').onclick=()=>{
+    const available=customers.filter(x=>!x.card.hidden&&!x.pick.disabled).slice(0,300);
+    const check=available.some(x=>!x.pick.checked);
+    for(const x of customers)x.pick.checked=false;
+    for(const x of available)x.pick.checked=check;
+    selection();
+  };
+  $('#moveAccounts').onclick=async()=>{
+    const rows=selectedAccounts(),restore=inTrash();
+    if(!rows.length||!confirm((restore?'استعادة ':'نقل إلى السلة ثم حذف نهائي بعد 30 يوماً — ')+rows.length+' حساب\n'+rows.map(x=>x.a.email).join('\n')))return;
+    $('#moveAccounts').disabled=true;
+    try{
+      await api('POST',restore?'/restore':'/trash',{ids:rows.map(x=>x.a.id)});
+      await loadAccounts();say('تم تحديث '+rows.length+' حساب');
+    }catch(e){say(e.message,true)}finally{selection()}
+  };
+  function customerRow(a){
+    const pick=el('input',{type:'checkbox','aria-label':'تحديد '+a.email});
+    pick.disabled=!a.trash_until&&a.protected;
+    pick.onchange=selection;
+    const card=a.trash_until?el('div',{class:'card'},el('bdi',{text:a.email+' · '+a.network_name}),
+      el('p',{text:'الحذف النهائي بعد '+new Date(a.trash_until).toLocaleString('ar')})):accountCard(a);
+    const line=el('div',{class:'row'},pick,el('span',{text:'الراوترات '+a.router_count}));
+    if(!a.trash_until&&a.locked_until>Date.now()){
+      const btn=el('button',{text:'رفع الحظر'});
+      btn.onclick=async()=>{try{await api('POST','/accounts/'+a.id+'/unlock',{});await loadAccounts()}catch(e){say(e.message,true)}};
+      line.append('محظور حتى '+new Date(a.locked_until).toLocaleTimeString('ar'),btn);
+    }
+    card.prepend(line);
+    return {a,card,pick};
+  }
   async function loadAccounts() {
     refreshStatus();
     try {
-      const rows = await api('GET', '/accounts');
+      const data = await api('GET', '/accounts');
+      const rows=data.filter(a=>!a.trash_until);
       offers=(await api('GET','/prices')).plans;
       const all=rows.flatMap(a=>a.licences);
       $('#totals').replaceChildren(...['الحسابات '+rows.length,'بانتظار التفعيل '+rows.filter(a=>!a.activated_at).length,'تراخيص نشطة '+all.filter(l=>l.active).length,'ضمن المهلة '+all.filter(l=>l.grace).length].map(text=>el('span',{text})));
       const box = $('#accounts');
       box.replaceChildren();
-      if (!rows.length) box.append(el('p', { class: 'muted', text: 'لا توجد حسابات بعد.' }));
-      for (const a of rows) box.append(accountCard(a));
+      customers=data.map(customerRow);
+      for (const x of customers)box.append(x.card);
       filterCustomers();
     } catch (err) {
       say(err.message, true);
@@ -821,47 +872,22 @@
   }
 
   function dangerZone(a) {
-    const email=el('input',{type:'email',dir:'ltr',placeholder:'اكتب بريد الحساب للتأكيد',autocomplete:'off','aria-label':'بريد الحساب للتأكيد'});
-    const msg=el('p',{role:'alert',class:'bad'});
-    const btn=el('button',{type:'button',class:'ghost bad',text:'حذف الحساب من الخادم فقط'});
+    const email=el('input',{type:'email',dir:'ltr',placeholder:'اكتب البريد للتأكيد',autocomplete:'off'});
+    const btn=el('button',{type:'button',class:'ghost bad',text:'نقل إلى سلة المهملات'});
     btn.onclick=async()=>{
-      const value=email.value.trim();
-      if(!value||value.toLowerCase()!==a.email.trim().toLowerCase()){
-        msg.textContent='اكتب البريد المطابق تماماً للبريد المعروض.';email.focus();return;
-      }
-      if(!confirm('تأكيد حذف الحساب #'+a.id+' من الخادم نهائياً؟\n'+a.email+'\nيشمل جميع الراوترات والتراخيص والنسخ المرتبطة به. لا تتغير إعدادات MikroTik المحلية.'))return;
-      btn.disabled=true;email.disabled=true;msg.textContent='جارٍ إلغاء الوصول وحذف البيانات…';
+      if(email.value.trim()!==a.email)return say('تحقق من البريد',true);
+      if(!confirm('تعطيل '+a.email+' وحذف كل بياناته وراوتراته وتراخيصه نهائياً بعد 30 يوماً؟'))return;
+      btn.disabled=true;
       try{
-        const r=await api('POST','/accounts/'+a.id+'/delete',{confirm_email:value});
-        clearFailures();
-        if(fileState.id===a.id){fileState.id=null;fileState.account=null;}
-        if(!$('#tab-account').classList.contains('hidden'))renderDeleted(a,r);
-        else await loadAccounts();
-        say('حُذف حساب الخادم #'+r.deleted+' وعدد الراوترات المرتبطة به '+r.routers);
-      }catch(e){
-        msg.textContent=e.message==='internal error'?'تعذّر الحذف. تحقّق من سجل isp-server.':e.message;
-        btn.disabled=false;email.disabled=false;
-      }
+        await api('POST','/trash',{ids:[a.id],confirm_email:a.email});
+        clearFailures();fileState.id=null;fileState.account=null;
+        showTab('accounts');say('يمكن استعادة الحساب من سلة المهملات خلال 30 يوماً');
+      }catch(e){say(e.message,true);btn.disabled=false}
     };
-    return el('div',{class:'card danger'},el('h2',{class:'bad',text:'حذف الحساب نهائياً'}),
-      el('p',{text:'سيُحذف حساب الخادم وجميع الراوترات والتراخيص والأجهزة والنسخ المرتبطة به. لن تُحذف إعدادات MikroTik من الراوتر نفسه.'}),
-      el('bdi',{dir:'ltr',text:a.email}),el('div',{class:'row'},email,btn),msg);
+    return el('div',{class:'card danger'},el('h2',{text:'سلة المهملات'}),
+      el('p',{text:'يتوقف الدخول فوراً. تُحذف بيانات الحساب نهائياً بعد 30 يوماً.'}),email,btn);
   }
 
-  function renderDeleted(a, r) {
-    const back = el('button', { type: 'button', text: 'العودة إلى الحسابات' });
-    back.addEventListener('click', () => showTab('accounts'));
-    const box = el('div', { class: 'card' },
-      el('h2', { text: `حُذف الحساب #${r.deleted}` }),
-      el('p', {}, `أُزيل ${r.routers} راوتر من الشبكة المركزية مع كل بيانات الحساب.`));
-    if (r.routers) {
-      box.append(el('p',{class:'muted',text:'لم يتغير إعداد MikroTik. استخدم معالج الإزالة على الشبكة المحلية لتنظيفه.'}));
-    }
-    box.append(back);
-    $('#accountFile').replaceChildren(box);
-  }
-
-  // ---- audit ----------------------------------------------------------------------
   async function loadAudit() {
     try {
       const rows = await api('GET', '/audit');
@@ -947,7 +973,13 @@
     try {
       const rows = await api('GET', '/routers');
       const body = $('#routerRows');
-      body.replaceChildren(...rows.map((r) => el('tr', {},
+      function renderRouters(){
+        const q=$('#findRouter').value.trim().toLowerCase(), mode=$('#routerFilter').value;
+        const filtered=rows.filter(r=>[r.name,r.serial,r.email,r.network_name,r.tunnel_ip,r.id].join(' ').toLowerCase().includes(q)
+          &&(!mode||({online:r.online,offline:!r.online,never:!r.last_seen,stale:Date.parse(r.last_seen)<=Date.now()-86400000,
+            sync:!r.synced,backup:!r.backed_up})[mode]));
+        $('#routerCount').textContent='النتائج '+filtered.length;
+      body.replaceChildren(...filtered.map((r) => el('tr', {},
         el('td', {}, el('span', { class: r.online ? 'ok' : 'bad', text: r.online ? 'متصل' : 'غير متصل' })),
         el('td', {}, el('code', { text: r.serial ?? '—' })),
         el('td', {}, el('div', { text: r.network_name }), el('div', { class: 'muted', text: r.email })),
@@ -957,6 +989,9 @@
         el('td', { text: healthCell(r) }),
         el('td', {}, el('div', { class: 'row' }, backupsButton(r), deleteRouterButton(r), remoteRemoval(r))),
       )));
+      }
+      $('#findRouter').oninput=$('#routerFilter').onchange=renderRouters;
+      renderRouters();
     } catch (err) { say(err.message, true); }
   }
 

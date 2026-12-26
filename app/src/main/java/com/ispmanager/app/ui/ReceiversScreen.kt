@@ -37,7 +37,7 @@ import com.ispmanager.app.data.tr
 
 /** Receiver dishes: search, pick by sector or all, then continue to the bulk tools. */
 @Composable
-fun ReceiversScreen(vm: AppViewModel, onContinue: () -> Unit) {
+fun ReceiversScreen(vm: AppViewModel, onContinue: () -> Unit,passwordsOnly:Boolean=false) {
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val sectors by vm.sectors.collectAsStateWithLifecycle()
     val dishes by vm.dishes.collectAsStateWithLifecycle()
@@ -51,15 +51,15 @@ fun ReceiversScreen(vm: AppViewModel, onContinue: () -> Unit) {
     val shown = withIp
         .filter { filter == null || it.info.sector == filter }
         .filter {
-            q.isBlank() || it.label.contains(q, true) || it.username.contains(q, true) ||
+            if(passwordsOnly && q.contains("/")) inInventoryRange(it.info.dishIp,q) else q.isBlank() || it.label.contains(q, true) || it.username.contains(q, true) ||
                 it.info.dishIp.contains(q) || it.info.dishMac.contains(q, true)
         }
         .sortedBy { it.label.lowercase() }
 
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(
-            q, { q = it }, singleLine = true,
-            label = { Text("Search receivers") },
+            q, { q = it; if(passwordsOnly)vm.setDishSelection(emptySet()) }, singleLine = true,
+            label = { Text(if(passwordsOnly)"فلترة المسجلين · 192.168.48.1/24" else "Search receivers") },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
         )
         LazyRow(
@@ -124,7 +124,7 @@ fun ReceiversScreen(vm: AppViewModel, onContinue: () -> Unit) {
             }
         }
         if (sel.isNotEmpty()) {
-            Button(onClick = onContinue, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            Button(onClick = {if(passwordsOnly)vm.setDishSelection(sel.intersect(shown.map{it.username}.toSet()));onContinue()},enabled=!passwordsOnly||shown.any{it.username in sel}, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                 Text(tr("Continue with %s receivers", sel.size))
             }
         }
@@ -143,4 +143,25 @@ fun FilterPill(label: String, on: Boolean, onClick: () -> Unit) {
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
         )
     }
+}
+
+// Membership only. No address enumeration or network requests.
+internal fun inInventoryRange(ip:String,range:String):Boolean {
+    fun number(value:String):Long? {
+        val parts=value.split('.')
+        if(parts.size!=4)return null
+        var result=0L
+        for(part in parts){
+            if(part.length !in 1..3 || part.any{it !in '0'..'9'})return null
+            val n=part.toInt()
+            if(n>255)return null
+            result=result*256+n
+        }
+        return result
+    }
+    val prefix=range.trim().substringAfter('/',"").toIntOrNull() ?: return false
+    if(prefix !in 0..32)return false
+    val network=number(range.trim().substringBefore('/')) ?: return false
+    val address=number(ip) ?: return false
+    return (address shr (32-prefix))==(network shr (32-prefix))
 }

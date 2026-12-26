@@ -12,7 +12,7 @@ import java.util.TreeMap
  */
 object CommentCodec {
     private val yearRe = Regex("^(\\d{4})\\s*:\\s*(.*)$")
-    private val kvRe = Regex("^(day|fee|disc|sec|ap|mac|until)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
+    private val kvRe = Regex("^(day|fee|currency|disc|sec|ap|mac|until)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
     private val monthRe = Regex("^(paid|unpaid)(\\d{1,2})$", RegexOption.IGNORE_CASE)
 
     private const val MAX_LENGTH = 250
@@ -24,6 +24,7 @@ object CommentCodec {
         var name = ""
         var phone = ""
         var day: Int? = null
+        var currency="$"
         var fee: Double? = null
         var discount: Double? = null
         var sector: Int? = null
@@ -47,6 +48,7 @@ object CommentCodec {
                 val value = kv.groupValues[2].trim()
                 when (kv.groupValues[1].lowercase()) {
                     "day" -> day = value.toIntOrNull()
+                    "currency" -> if(validUnit(value))currency=value
                     "fee" -> fee = billingAmountOrNull(value)
                     "disc" -> discount = billingAmountOrNull(value)
                     "sec" -> sector = value.toIntOrNull()
@@ -62,7 +64,7 @@ object CommentCodec {
             }
             plainIndex++
         }
-        return PayInfo(name, phone, day, fee, sector, ap, months.toMap(), until, mac, discount)
+        return PayInfo(name, phone, day, fee, sector, ap, months.toMap(), until, mac, discount,currency)
     }
 
     private fun parseMonths(s: String): Map<Int, Boolean> {
@@ -94,6 +96,7 @@ object CommentCodec {
             parts += clean(i.name)
             parts += clean(i.phone)
             i.day?.let { parts += "day:$it" }
+            if(i.fee!=null && i.currency!="$")parts += "currency:"+i.currency
             i.fee?.let { parts += "fee:${fmtFee(it)}" }
             i.discount?.takeIf { it > 0 }?.let { parts += "disc:${fmtFee(it)}" }
             i.sector?.let { parts += "sec:$it" }

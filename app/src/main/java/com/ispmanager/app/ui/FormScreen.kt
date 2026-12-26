@@ -71,7 +71,8 @@ fun FormScreen(
     var dish by remember { mutableStateOf(existing?.info?.dishIp.orEmpty()) }
     var dishMac by remember { mutableStateOf(existing?.info?.dishMac.orEmpty()) }
     var day by remember { mutableStateOf(existing?.info?.day?.toString().orEmpty()) }
-    var fee by remember { mutableStateOf(existing?.info?.fee?.let { CommentCodec.fmtFee(it) }.orEmpty()) }
+    val defaultCurrency by vm.defaultCurrency.collectAsStateWithLifecycle()
+    var fee by remember { mutableStateOf(existing?.info?.fee?.let { com.ispmanager.app.data.priced(it,existing.info.currency) }.orEmpty()) }
     var discount by remember { mutableStateOf(existing?.info?.discount?.let { CommentCodec.fmtFee(it) }.orEmpty()) }
     var paid by remember { mutableStateOf(true) }
     var enabled by remember { mutableStateOf(existing?.disabled?.not() ?: true) }
@@ -129,11 +130,11 @@ fun FormScreen(
                 Field(day, { day = it }, "Payment day of the month (1 to 28)", KeyboardType.Number)
                 val pPrice = profiles.firstOrNull { it.name == profile }?.price
                 if (pPrice != null) {
-                    Text(tr("Monthly fee: $%s (from the package %s)", CommentCodec.fmtFee(pPrice), profile), color = Ui.Muted, fontSize = 13.sp)
+                    Text("سعر الباقة "+com.ispmanager.app.data.priced(pPrice,profiles.first{it.name==profile}.currency), color = Ui.Muted, fontSize = 13.sp)
                 } else {
-                    Field(fee, { fee = it }, "Monthly fee (USD)", KeyboardType.Decimal, "Set a price on the package in Speeds to apply it to everyone.")
+                    Field(fee, { fee = it }, "الاشتراك الشهري ($defaultCurrency)", KeyboardType.Text, "Set a price on the package in Speeds to apply it to everyone.")
                 }
-                Field(discount, { discount = it }, "Discount (USD per month, fixed amount)", KeyboardType.Decimal, "Taken off the monthly fee for this subscriber. Leave empty for none.")
+                Field(discount, { discount = it }, "الخصم الشهري بعملة الاشتراك", KeyboardType.Decimal, "Taken off the monthly fee for this subscriber. Leave empty for none.")
                 if (isNew) {
                     Text("Current month")
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -160,7 +161,7 @@ fun FormScreen(
                         username.isBlank() -> tr("Enter a username.")
                         isNew && password.isBlank() -> tr("Enter a password.")
                         profile.isBlank() -> tr("Choose a speed profile.")
-                        profiles.firstOrNull{it.name==profile}?.price==null && !com.ispmanager.app.data.validBillingInput(fee) ->
+                        profiles.firstOrNull{it.name==profile}?.price==null && fee.isNotBlank() && com.ispmanager.app.data.parsePrice(fee,defaultCurrency)==null ->
                             tr("Invalid monthly fee.")
                         !com.ispmanager.app.data.validBillingInput(discount) -> tr("Invalid discount.")
                         else -> null
@@ -168,7 +169,7 @@ fun FormScreen(
                     if (error == null) {
                         val form = SubForm(
                             name, phone, username, password, profile,
-                            sector, dish, day, if (profiles.firstOrNull { it.name == profile }?.price != null) "" else fee, paid, enabled, dishMac, discount
+                            sector, dish, day, if (profiles.firstOrNull { it.name == profile }?.price != null) "" else com.ispmanager.app.data.parsePrice(fee,defaultCurrency)?.let{com.ispmanager.app.data.priced(it.amount,it.unit)}.orEmpty(), paid, enabled, dishMac, discount
                         )
                         if (existing == null) vm.addSubscriber(form, onSaved)
                         else vm.updateSubscriber(existing, form, onSaved)

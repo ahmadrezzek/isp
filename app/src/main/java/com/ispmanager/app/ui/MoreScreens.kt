@@ -12,6 +12,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -104,10 +105,18 @@ fun NetworkScreen(
     onOpenDishTools: () -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
+        var passwords by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        TextButton(onClick={passwords=!passwords;vm.setDishSelection(emptySet())}){
+            Text(if(passwords)"العودة إلى الشبكة" else "كلمات مرور UBNT · الأجهزة المسجلة")
+        }
+        if(passwords){
+            ReceiversScreen(vm,onContinue={vm.passwordsOnly=true;onOpenDishTools()},passwordsOnly=true)
+            return@Column
+        }
         SegmentTabs(listOf(tr("Sectors"), tr("Receivers"), tr("Discover"), tr("Ports")), tab, emptyMap(), onTab)
         when (tab) {
             0 -> SectorsScreen(vm, onOpen = onOpenSector, onAdd = onAddSector, embedded = true)
-            1 -> ReceiversScreen(vm, onContinue = onOpenDishTools)
+            1 -> ReceiversScreen(vm, onContinue = {vm.passwordsOnly=false;onOpenDishTools()})
             2 -> DiscoveryScreen(vm, onOpenSub = onOpenSub)
             else -> PortsScreen(vm, embedded = true)
         }

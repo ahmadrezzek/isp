@@ -125,8 +125,11 @@ fun DashboardScreen(
     val today = LocalDate.now()
     val unpaid = active.filter { payStatus(it.info).kind == PayKind.UNPAID }
     val dueSoon = active.count { payStatus(it.info).kind == PayKind.SOON }
-    val expected = active.sumOf { it.info.net ?: 0.0 }
-    val collected = active.filter { it.info.isPaid(today.year, today.monthValue) == true }.sumOf { it.info.net ?: 0.0 }
+    val amounts=active.groupBy{it.info.currency}.map{(unit,rows)->
+        val paid=rows.filter{it.info.isPaid(today.year,today.monthValue)==true}.sumOf{it.info.net?:0.0}
+        com.ispmanager.app.data.priced(paid,unit)+" / "+com.ispmanager.app.data.priced(rows.sumOf{it.info.net?:0.0},unit)
+    }.joinToString(" · ").ifBlank{"0"}
+
 
     val downSectors = sectors.filter { it.isDown }
     val downNums = downSectors.map { it.num }.toSet()
@@ -231,8 +234,9 @@ fun DashboardScreen(
             run {
                 val todays = salesList.filter { it.date == today.toString() }
                 val (hs, bb) = todays.partition { it.kind == com.ispmanager.app.data.SaleEntry.HOTSPOT }
-                val unit = remember(routerKey) { vm.hotspotUnit() }
-                fun f(d: Double) = com.ispmanager.app.data.CommentCodec.fmtFee(d)
+                fun totals(entries:List<com.ispmanager.app.data.SaleEntry>)=entries.groupBy{it.currency}
+                    .map{(unit,rows)->com.ispmanager.app.data.priced(rows.sumOf{it.amount},unit)}
+                    .joinToString(" · ").ifBlank{"0"}
                 @Composable fun line(label:String, value:String, tint:Color, open:()->Unit) {
                     Row(Modifier.fillMaxWidth().clickable(onClick=open).padding(vertical=3.dp),
                         verticalAlignment=Alignment.CenterVertically) {
@@ -245,14 +249,13 @@ fun DashboardScreen(
                     line("Online now", online.toString(), Ui.Good, onOpenClients)
                     line("Offline", offline.toString() + " · " + tr("%s disabled", disabled), Ui.Bad, onOpenClients)
                     line("Unpaid", unpaid.size.toString() + " · " + tr("%s due soon", dueSoon), Ui.Warn, onOpenClients)
-                    line("Collected", "$" + f(collected) + " / $" + f(expected), Ui.Primary, onOpenSales)
-                    line("Today's sales", tr("%s payments", bb.size) + " · $" + f(bb.sumOf { it.amount }), Ui.Primary, onOpenSales)
+                    line("Collected", amounts, Ui.Primary, onOpenSales)
+                    line("Today's sales", tr("%s payments", bb.size) + " · " + totals(bb), Ui.Primary, onOpenSales)
                 }
                 SectionCard {
                     line("Hotspot", tr("%s cards total", counts?.first?.toString() ?: "—"), Ui.Primary, onOpenHotspot)
                     line("Connected cards", counts?.second?.toString() ?: "—", Ui.Good, onOpenHotspot)
-                    line("Today's sales", tr("%s cards", hs.size) + " · " + f(hs.sumOf { it.amount }) +
-                        if (unit.isBlank()) "" else " $unit", Ui.Primary, onOpenSales)
+                    line("Today's sales", tr("%s cards", hs.size) + " · " + totals(hs), Ui.Primary, onOpenSales)
                 }
             }
 

@@ -81,7 +81,8 @@ data class SubForm(
             name = name.trim(),
             phone = phone.trim(),
             day = day.trim().toIntOrNull()?.coerceIn(1, 28),
-            fee = com.ispmanager.app.data.billingAmountOrNull(fee),
+            fee = com.ispmanager.app.data.parsePrice(fee)?.amount,
+            currency = com.ispmanager.app.data.parsePrice(fee)?.unit ?: "$",
             sector = sector.trim().toIntOrNull(),
             dishIp = dishIp.trim(),
             months = existing?.months ?: emptyMap(),
@@ -138,6 +139,13 @@ data class CardDraft(val spec: CardSpec, val batch: String, val codes: List<Pair
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ConnectionStore(app)
     private val appPrefs = AppPrefs(app)
+    private val networkPrefs=app.getSharedPreferences(app.accountFile("app_prefs"),0)
+    val defaultCurrency=MutableStateFlow(networkPrefs.getString("currency","$") ?: "$")
+    fun setCurrency(value:String){
+        if(!com.ispmanager.app.data.validUnit(value))return
+        networkPrefs.edit().putString("currency",value).putBoolean("dirty:currency",true).apply()
+        defaultCurrency.value=value
+    }
     private val eventLog = EventLog(app)
 
     private val activityLog = ActivityLog(app)
@@ -320,6 +328,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun reloadCloudSettings(){
+        defaultCurrency.value=networkPrefs.getString("currency","$") ?: "$"
         languageOverride.value=appPrefs.languageOverride
         refreshLanguage()
         theme.value=appPrefs.theme
@@ -706,6 +715,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** One line of progress for a radio. state: 0 waiting, 1 working, 2 done, 3 failed. */
     data class DishRun(val state: Int, val message: String = "", val ssid: String = "", val firmware: String = "", val station: Boolean = true)
 
+    var passwordsOnly=false
     val dishSel = MutableStateFlow<Set<String>>(emptySet())
     val dishRuns = MutableStateFlow<Map<String, DishRun>>(emptyMap())
     val dishBusy = MutableStateFlow(false)
@@ -982,7 +992,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val profs = a.listProfiles()
         if (apiCache?.second !== a) return
         profiles.value = profs
-        val prices = profs.mapNotNull { pr -> pr.price?.let { pr.name to it } }.toMap()
+        val prices = profs.mapNotNull { pr -> pr.price?.let { pr.name to pr } }.toMap()
         var downNow:Int?=null
         // Netwatch is optional: a missing permission must not break the client list.
         try {
@@ -1012,7 +1022,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 rawComment = o.optString("comment"),
                 info = CommentCodec.parse(o.optString("comment")).let { i ->
                     // The price belongs to the package: it wins over any fee typed in the comment.
-                    prices[o.optString("profile")]?.let { pr -> i.copy(fee = pr) } ?: i
+                    prices[o.optString("profile")]?.let { pr -> i.copy(fee = pr.price,currency=pr.currency) } ?: i
                 },
                 online = act != null,
                 address = act?.optString("address").orEmpty(),
@@ -1257,11 +1267,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun paymentKey(s:Subscriber,year:Int,month:Int)="bb:"+s.username+":"+year+"-"+month
 
     private suspend fun applyPayment(a:RouterApi,ledger:com.ispmanager.app.data.SalesStore,s:Subscriber,
-        year:Int,month:Int,paid:Boolean, prices:Map<String,Double>):Pair<Subscriber,PaymentBefore>? {
+        year:Int,month:Int,paid:Boolean, prices:Map<String,Profile>):Pair<Subscriber,PaymentBefore>? {
         val row=a.billingSecret(s.id,s.username)
         val raw=row.optString("comment")
         val profile=row.optString("profile")
-        val info=CommentCodec.parse(raw).let { i -> prices[profile]?.let { i.copy(fee=it) } ?: i }
+        val info=CommentCodec.parse(raw).let { i -> prices[profile]?.let { i.copy(fee=it.price,currency=it.currency) } ?: i }
         // An unchanged paid state is not a new sale, including after a repeated tap.
         if(info.isPaid(year,month)==paid)return null
         val current=s.copy(rawComment=raw,info=info,profile=profile,disabled=row.optBoolean("disabled"))
@@ -1285,7 +1295,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         val entries=try {
             if(paid)ledger.addNew(listOf(com.ispmanager.app.data.SaleEntry(key,
-                LocalDate.now().toString(),com.ispmanager.app.data.SaleEntry.BROADBAND,amount,s.username)))
+                LocalDate.now().toString(),com.ispmanager.app.data.SaleEntry.BROADBAND,amount,s.username,info.currency)))
             else ledger.remove(key)
         } catch(e:Exception) {
             throw BillingUnconfirmed(phrase("تم حفظ حالة المشترك لكن تعذر حفظ دفتر التحصيل.",
@@ -1295,7 +1305,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return current to before
     }
 
-    private suspend fun billingPrices(a:RouterApi)=a.listProfiles().mapNotNull { p -> p.price?.let { p.name to it } }.toMap()
+    private suspend fun billingPrices(a:RouterApi)=a.listProfiles().mapNotNull { p -> p.price?.let { p.name to p } }.toMap()
 
     private suspend fun refreshCards(a:RouterApi) {
         val list=a.listCards()

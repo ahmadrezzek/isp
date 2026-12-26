@@ -1634,12 +1634,15 @@ class RouterApi(
             rateLimit = it.optString("rate-limit"),
             localAddress = it.optString("local-address"),
             remoteAddress = it.optString("remote-address"),
-            price = priceOf(it.optString("comment")),
+            price = profilePrice(it.optString("comment"))?.amount,
+            currency = profilePrice(it.optString("comment"))?.unit ?: "$",
             extraComment = it.optString("comment").split("|").map { t -> t.trim() }
                 .filter { t -> t.isNotEmpty() && !t.lowercase().startsWith("price:") }.joinToString(" | ")
         )
     }
 
+    private fun profilePrice(comment:String)=comment.split("|").map{it.trim()}
+        .firstOrNull{it.startsWith("price:",true)}?.substringAfter(":")?.let{parsePrice(it)}
     private fun priceOf(comment: String): Double? =
         comment.split("|").map { it.trim() }.firstOrNull { it.lowercase().startsWith("price:") }
             ?.substringAfter(":")?.let { billingAmountOrNull(it) }
@@ -1648,7 +1651,7 @@ class RouterApi(
         val b = JSONObject().put("name", p.name).put("rate-limit", p.rateLimit)
         if (p.localAddress.isNotBlank()) b.put("local-address", p.localAddress)
         if (p.remoteAddress.isNotBlank()) b.put("remote-address", p.remoteAddress)
-        val parts = listOfNotNull(p.extraComment.ifBlank { null }, p.price?.let { "price:" + CommentCodec.fmtFee(it) })
+        val parts = listOfNotNull(p.extraComment.ifBlank { null }, p.price?.let { "price:" + CommentCodec.fmtFee(it) + unitText(p.currency) })
         b.put("comment", parts.joinToString(" | "))
         return b
     }

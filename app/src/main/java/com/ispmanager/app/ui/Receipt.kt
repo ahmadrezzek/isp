@@ -34,7 +34,7 @@ fun buildReceipt(s: Subscriber, months: List<Pair<Int, Int>>, networkName: Strin
         subscriber = s.label,
         account = s.username,
         plan = s.profile,
-        amount = total?.let { CommentCodec.fmtFee(it) + "$" } ?: "-",
+        amount = total?.let { com.ispmanager.app.data.priced(it,s.info.currency) } ?: "-",
         months = sorted.joinToString(", ") { "${it.second}/${it.first}" }
     )
 }

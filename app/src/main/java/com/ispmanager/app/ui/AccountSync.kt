@@ -11,7 +11,7 @@ import com.ispmanager.app.data.*
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
-private val portable=listOf("lang","theme","font","cutoff","reminder","net_name","net_phone","country","sales_reports")
+private val portable=listOf("lang","theme","font","cutoff","reminder","net_name","net_phone","country","sales_reports","currency")
 
 @Composable
 internal fun AccountSync(vm:AppViewModel) {

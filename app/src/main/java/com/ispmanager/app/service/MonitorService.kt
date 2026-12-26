@@ -239,8 +239,8 @@ class MonitorService : Service() {
         val hs = list.filter { it.kind == com.ispmanager.app.data.SaleEntry.HOTSPOT }
         val bb = list.filter { it.kind != com.ispmanager.app.data.SaleEntry.HOTSPOT }
         fun f(d: Double) = com.ispmanager.app.data.CommentCodec.fmtFee(d)
-        return tr("Hotspot: %s cards, %s", hs.size, f(hs.sumOf { it.amount }) + if (unit.isBlank()) "" else " $unit") + "\n" +
-            tr("Broadband: %s payments, $%s", bb.size, f(bb.sumOf { it.amount }))
+        return tr("Hotspot: %s cards, %s", hs.size, hs.groupBy{it.currency}.map{(u,rows)->f(rows.sumOf{it.amount})+" "+u}.joinToString().ifBlank{"0"}) + "\n" +
+            tr("Broadband")+" ("+bb.size+") "+bb.groupBy{it.currency}.map{(u,rows)->com.ispmanager.app.data.priced(rows.sumOf{it.amount},u)}.joinToString().ifBlank{"0"}
     }
 
     private fun sendReport(title: String, text: String, id: Int,tag:String) {

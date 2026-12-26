@@ -31,7 +31,7 @@ export function cloud(db,id,key,value){
   if(note){
     if(typeof value!=='string'||value.length>2000)return null;
   } else {
-    const valid={lang:x=>['ar','en',''].includes(x),theme:x=>[0,1,2].includes(x),font:x=>[0,1,2].includes(x),
+    const valid={currency:x=>typeof x==='string'&&/^[\p{L}\p{Sc}][\p{L}\p{Sc}. ]{0,15}$/u.test(x),lang:x=>['ar','en',''].includes(x),theme:x=>[0,1,2].includes(x),font:x=>[0,1,2].includes(x),
       cutoff:x=>Number.isInteger(x)&&x>=0&&x<=365, sales_reports:x=>typeof x==='boolean',
       country:x=>typeof x==='string'&&/^[0-9]{0,4}$/.test(x)};
     for(const k of ['net_name','net_phone','reminder'])valid[k]=x=>typeof x==='string'&&x.length<=2000;

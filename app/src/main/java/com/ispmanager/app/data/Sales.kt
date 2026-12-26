@@ -5,7 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** One sale: a hotspot card used for the first time, or a broadband month paid. [date] is yyyy-MM-dd. */
-data class SaleEntry(val id: String, val date: String, val kind: String, val amount: Double, val ref: String) {
+data class SaleEntry(val id: String, val date: String, val kind: String, val amount: Double, val ref: String,val currency:String=if(kind=="hotspot")"" else "$") {
     companion object {
         const val HOTSPOT = "hotspot"
         const val BROADBAND = "broadband"
@@ -39,7 +39,7 @@ class SalesStore private constructor(context: Context, router:String?) {
         val arr = JSONArray(text)
         return (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
-            SaleEntry(o.getString("i"), o.getString("d"), o.getString("k"), o.getDouble("a"), o.optString("r"))
+            SaleEntry(o.getString("i"), o.getString("d"), o.getString("k"), o.getDouble("a"), o.optString("r"),o.optString("currency",if(o.getString("k")==SaleEntry.HOTSPOT)"" else "$"))
         }
     }
 
@@ -49,7 +49,7 @@ class SalesStore private constructor(context: Context, router:String?) {
 
     private fun save(list: List<SaleEntry>) {
         val arr = JSONArray()
-        list.forEach { arr.put(JSONObject().put("i", it.id).put("d", it.date).put("k", it.kind).put("a", it.amount).put("r", it.ref)) }
+        list.forEach { arr.put(JSONObject().put("i", it.id).put("d", it.date).put("k", it.kind).put("a", it.amount).put("r", it.ref).put("currency",it.currency)) }
         check(prefs.edit().putString("entries", arr.toString()).commit()){"Sales ledger was not saved"}
     }
 
@@ -67,7 +67,7 @@ class SalesStore private constructor(context: Context, router:String?) {
         val entries = list.mapNotNull { c ->
             val first = c.firstTime ?: return@mapNotNull null
             val price = CardCodec.priceNumber(c.price) ?: return@mapNotNull null
-            SaleEntry("hs:" + c.name + ":" + c.batch, first.toLocalDate().toString(), SaleEntry.HOTSPOT, price, c.name)
+            SaleEntry("hs:" + c.name + ":" + c.batch, first.toLocalDate().toString(), SaleEntry.HOTSPOT, price, c.name,CardCodec.priceUnit(c.price))
         }
         return addNew(entries)
     }

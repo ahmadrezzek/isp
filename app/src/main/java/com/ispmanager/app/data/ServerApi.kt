@@ -11,7 +11,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /** code 0 means the server could not be reached (no network). */
-class ServerException(message: String, val code: Int = 0) : Exception(message)
+class ServerException(message: String, val code: Int = 0, val retrySeconds:Int = 0) : Exception(message)
 
 /** Calls to the ARAM-TEK licensing server. Blocking: run on Dispatchers.IO. */
 object ServerApi {
@@ -48,7 +48,7 @@ object ServerApi {
             throw ServerException("could not reach the server")
         }
         val data = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
-        if (!res.isSuccessful) throw ServerException(data.optString("error", "HTTP ${res.code}"), res.code)
+        if (!res.isSuccessful) throw ServerException(data.optString("error", "HTTP ${res.code}"), res.code, res.header("Retry-After")?.toIntOrNull()?.coerceIn(0,1800) ?: 0)
         return data
     }
 

@@ -278,7 +278,19 @@ private fun AuthScreen(session: Session, onSignedIn: () -> Unit, onPending: (Str
     var networkName by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
 
+    var lockedAddress by remember { mutableStateOf("") }
+    var deadline by remember { mutableStateOf(0L) }
+    var remaining by remember { mutableStateOf(0) }
+    LaunchedEffect(deadline) {
+        while (true) {
+            remaining=((deadline-android.os.SystemClock.elapsedRealtime()+999)/1000).coerceAtLeast(0L).toInt()
+            if(remaining==0)break
+            delay(500)
+        }
+    }
+    val locked=!signup && remaining>0 && email.trim().equals(lockedAddress,true)
     fun submit() {
+        if(locked)return
         error = null
         if (email.isBlank() || password.isBlank() || (signup && (fullName.isBlank() || networkName.isBlank() || phone.isBlank()))) {
             error = tr("Fill in all fields")
@@ -309,7 +321,11 @@ private fun AuthScreen(session: Session, onSignedIn: () -> Unit, onPending: (Str
                 password=""
                 if(pending) onPending(message) else onSignedIn()
             } catch (e: ServerException) {
-                if (!creating && e.code == 403 && e.message?.contains("pending", ignoreCase = true) == true) {
+                if (!creating && e.code==429 && e.retrySeconds>0) {
+                    lockedAddress=address
+                    remaining=e.retrySeconds
+                    deadline=android.os.SystemClock.elapsedRealtime()+remaining*1000L
+                } else if (!creating && e.code == 403 && e.message?.contains("pending", ignoreCase = true) == true) {
                     onPending(activationText(address))
                 } else if(e.code==403 && e.message?.startsWith("device limit reached")==true) {
                     error=tr("Device limit reached. Sign out on another phone or contact support.")
@@ -340,7 +356,8 @@ private fun AuthScreen(session: Session, onSignedIn: () -> Unit, onPending: (Str
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Button(onClick = { submit() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+        if(locked) Text("توقف تسجيل الدخول بعد خمس محاولات فاشلة. حاول مجدداً بعد "+String.format(java.util.Locale.US,"%02d:%02d",remaining/60,remaining%60),color=MaterialTheme.colorScheme.error)
+        Button(onClick = { submit() }, enabled = !busy && !locked, modifier = Modifier.fillMaxWidth()) {
             Text(if (signup) tr("Create account") else tr("Sign in"))
         }
         TextButton(enabled = !busy, onClick = { signup = !signup; error = null }) {

@@ -1,3 +1,4 @@
+import {clientAddress} from './account-controls.js';
 import {parsePlans} from './config.js';
 import {publicPlans} from './web.js';
 import * as slots from './slots.js';
@@ -70,7 +71,7 @@ export function createOwner(db, cfg, email, password) {
 }
 
 import {observeLogin,serverStatus} from './account-cloud.js';
-export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions, failedLogins } = {}) {
+export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions, failedLogins, controls } = {}) {
   function reportedVersions(id=null) {
     const groups=new Map();
     const rows=db.prepare(`SELECT d.id,d.account_id,d.name,d.created_at,d.last_seen,p.build,r.version_name,
@@ -105,7 +106,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
 
   // Password, then TOTP. Sets the owner session cookie and sends the response.
   async function loginWithBody(req, res, body) {
-      const ip = req.socket.remoteAddress ?? 'unknown';
+      const ip = clientAddress(req);
       const event=observeLogin(db,res,'owner',ip);
       if (limiter.blocked(ip)) return fail(res, 429, 'too many attempts'), true;
       const owner = db.prepare('SELECT * FROM owners WHERE email = ?').get(normalizeEmail(body.email) ?? '');
@@ -185,6 +186,27 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
     if (!s) return fail(res, 401, 'sign in required'), true;
     const actor = `owner:${s.email}`;
 
+    if(method==='POST' && parts.length===3 && ['trash','restore'].includes(parts[2])){
+      const {ids,confirm_email}=await readJson(req)??{};
+      if(!Array.isArray(ids)||!ids.length||ids.length>300||!ids.every(id=>Number.isSafeInteger(id)&&id>0)||new Set(ids).size!==ids.length)
+        return fail(res,400,'تحقق من التحديد (حتى 300 حساب)'),true;
+      const individual=ids.length===1 && !!confirm_email && db.prepare('SELECT email FROM accounts WHERE id=?').get(ids[0])?.email===confirm_email;
+      if(confirm_email&&!individual)return fail(res,400,'البريد غير مطابق'),true;
+      if(!controls.move(ids,parts[2]==='restore',(id,action)=>audit(id,actor,action,null),individual))
+        return fail(res,409,'تغيرت البيانات أو يوجد حساب محمي. حدّث القائمة.'),true;
+      for(const id of ids)vpnAccess?.syncSoon(id);
+      return send(res,200,{count:ids.length}),true;
+    }
+    if(parts[2]==='accounts' && parts.length>=4 && method!=='GET'){
+      const id=Number(parts[3]);
+      if(Number.isSafeInteger(id)&&controls.trashed(id))return fail(res,409,'استعد الحساب أولاً'),true;
+      if(method==='POST'&&parts.length===5&&parts[4]==='unlock'&&Number.isSafeInteger(id)){
+        if(!db.prepare('SELECT id FROM accounts WHERE id=?').get(id))return fail(res,404,'unknown account'),true;
+        controls.reset(id);
+        audit(id,actor,'account.unlock',null);
+        return send(res,200,{id}),true;
+      }
+    }
     if(method==='GET'&&parts.length===3&&parts[2]==='server-status'){
       res.setHeader('Cache-Control','private, no-store');
       return send(res,200,await serverStatus(db,cfg.dbPath)),true;
@@ -279,8 +301,11 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
 
     if (method === 'GET' && parts[2] === 'accounts' && parts.length === 3) {
       const rows = db.prepare(`
-        SELECT a.id, a.email, a.phone, a.full_name, a.network_name, a.created_at, a.disabled, a.activated_at,a.device_limit
-        FROM accounts a ORDER BY a.id DESC LIMIT 300
+        SELECT a.id, a.email, a.phone, a.full_name, a.network_name, a.created_at, a.disabled, a.activated_at,a.device_limit,
+          (SELECT COUNT(*) FROM routers WHERE account_id=a.id) router_count,
+          t.expires trash_until, l.until_ms locked_until
+        FROM accounts a LEFT JOIN account_trash t ON t.account=a.id
+        LEFT JOIN account_locks l ON l.account=a.id ORDER BY a.id DESC
       `).all();
       const lic = db.prepare('SELECT id, account_id, serial, plan, status, pending_days, starts_at, expires_at FROM licences ORDER BY id').all();
       const byAcc = new Map();
@@ -291,7 +316,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const now = Date.now();
       const versions=reportedVersions();
       send(res, 200, rows.map((a) => ({
-        ...a, effective_limit:a.device_limit??cfg.maxDevices, app_versions:versions.get(a.id)??[],
+        ...a, protected:controls.protectedId(a.id), effective_limit:a.device_limit??cfg.maxDevices, app_versions:versions.get(a.id)??[],
         licences: (byAcc.get(a.id) ?? []).map((l) => ({ ...l, grace:slots.deadline(l)>now && Date.parse(l.expires_at)<=now, active: l.status === 'active' && Date.parse(l.expires_at) > now })),
       })));
       return true;
@@ -529,10 +554,12 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const rows = db.prepare(`
         SELECT r.id, r.name, r.serial, r.tunnel_ip, r.enrolled_at, r.last_seen, r.latency_ms,
                a.id AS account_id, a.email, a.network_name,
+               EXISTS(SELECT 1 FROM router_sync WHERE router=r.id) synced,
+               EXISTS(SELECT 1 FROM router_backups WHERE router_id=r.id) backed_up,
                m.cpu, m.mem_free_kb, m.mem_total_kb
         FROM routers r JOIN accounts a ON a.id = r.account_id
         LEFT JOIN metrics m ON m.id=(SELECT id FROM metrics WHERE router_id=r.id ORDER BY id DESC LIMIT 1)
-        ORDER BY r.id DESC LIMIT 300
+        ORDER BY r.id DESC
       `).all();
       const limit = cfg.onlineSeconds * 1000;
       const now = Date.now();
@@ -598,6 +625,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       vpnAccess?.syncSoon(g.owner);
     } catch { removal.review(id); }
   };
+  handleOwner.sweepTrash=()=>controls.sweep(purgeAccount);
   return handleOwner;
 }
 

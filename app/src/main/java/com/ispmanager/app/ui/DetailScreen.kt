@@ -296,8 +296,8 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         s.info.net?.let { n ->
-                            tr("$%s per month", CommentCodec.fmtFee(n)) +
-                                (s.info.discount?.takeIf { it > 0 }?.let { "  (" + tr("discount $%s", CommentCodec.fmtFee(it)) + ")" } ?: "")
+                            com.ispmanager.app.data.priced(n,s.info.currency)+" شهرياً" +
+                                (s.info.discount?.takeIf { it > 0 }?.let { "  (" + "خصم "+com.ispmanager.app.data.priced(it,s.info.currency) + ")" } ?: "")
                         } ?: tr("No monthly fee set"),
                         color = Ui.Muted,
                         fontSize = 13.sp,

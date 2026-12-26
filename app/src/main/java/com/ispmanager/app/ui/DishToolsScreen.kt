@@ -41,6 +41,7 @@ fun DishToolsScreen(vm: AppViewModel, onBack: () -> Unit, onOpenSector: (String)
     val sel by vm.dishSel.collectAsStateWithLifecycle()
     val runs by vm.dishRuns.collectAsStateWithLifecycle()
     val busy by vm.dishBusy.collectAsStateWithLifecycle()
+    var approve by remember { mutableStateOf(false) }
     var step by remember { mutableStateOf(0) }
     var user by remember { mutableStateOf("ubnt") }
     var pass by remember { mutableStateOf("") }
@@ -89,13 +90,14 @@ fun DishToolsScreen(vm: AppViewModel, onBack: () -> Unit, onOpenSector: (String)
                             Button(enabled = !busy && ok > 0, modifier = Modifier.weight(1f), onClick = {
                                 okKeys = chosen.filter { runs[it.username]?.state == 2 }.map { it.username }
                                 apKeys = chosen.filter { runs[it.username]?.station == false }.map { it.username }.toSet()
-                                step = 2
+                                if(vm.passwordsOnly)approve=true else step = 2
                             }) {
                                 Text(tr("Continue with %s", ok))
                             }
                         }
                     }
-                    OutlinedButton(
+                    if(approve)ConfirmDialog("تغيير كلمة مرور UBNT","تم التحقق من "+okKeys.size+" أجهزة. هل توافق على متابعة تعديل كلمة المرور فقط؟","متابعة",true,{approve=false;step=2},{approve=false})
+                    if(!vm.passwordsOnly)OutlinedButton(
                         enabled = !busy && ok > 0, modifier = Modifier.fillMaxWidth(),
                         onClick = { vm.inspectDishes(chosen.filter { runs[it.username]?.state == 2 }.map { it.username }.take(3)) }
                     ) { Text("Inspect the configuration (first 3, read only)") }
@@ -143,7 +145,10 @@ private fun SettingsStep(
 ) {
     var newPass by remember { mutableStateOf("") }
     var pwFirst by remember { mutableStateOf<String?>(null) } // username of the test dish once it succeeded
-    val pwValid = DishSsh.cleanValue(newPass, 6, 40)
+    var second by remember(newPass){mutableStateOf("")}
+    var third by remember(newPass){mutableStateOf("")}
+    val safe=DishSsh.cleanValue(newPass,6,40)
+    val pwValid=safe && newPass==second && second==third
     val stations = dishes.filter { it.username !in accessPoints }
 
     SectionCard("Radio password (all verified)") {
@@ -152,12 +157,15 @@ private fun SettingsStep(
             color = Ui.Muted, fontSize = 12.sp
         )
         OutlinedTextField(
-            newPass, { newPass = it }, singleLine = true, label = { Text("New password") },
+            newPass, { newPass = it }, enabled=pwFirst==null && !busy, visualTransformation=PasswordVisualTransformation(), singleLine = true, label = { Text("New password") },
             supportingText = { Text("6-40 characters. Not allowed: ' \" \\ | & $ `") },
-            isError = newPass.isNotEmpty() && !pwValid, modifier = Modifier.fillMaxWidth()
+            isError = newPass.isNotEmpty() && !safe, modifier = Modifier.fillMaxWidth()
         )
-        TextButton(onClick = { newPass = DishSsh.generate() }) { Text("Generate a strong password") }
-        if (newPass.isNotEmpty() && pwValid) Text(tr("Write it down: %s", newPass), fontSize = 12.sp, color = Ui.Warn)
+        OutlinedTextField(second,{second=it},enabled=pwFirst==null && !busy,singleLine=true,
+            label={Text("أعد كلمة المرور · ٢ من ٣")},visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
+        OutlinedTextField(third,{third=it},enabled=pwFirst==null && !busy,singleLine=true,
+            label={Text("تأكيد أخير · ٣ من ٣")},visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
+        if(third.isNotEmpty() && !pwValid)Text("تحقق من تطابق الكلمات الثلاث وشروط كلمة المرور",color=Ui.Bad)
         val first = dishes.firstOrNull()
         if (pwFirst == null) {
             Button(
@@ -176,6 +184,7 @@ private fun SettingsStep(
         dishes.forEach { d -> runs[d.username]?.takeIf { it.message.isNotBlank() || it.state != 2 }?.let { RunRow(d.label, d.info.dishIp, it) } }
     }
 
+    if(vm.passwordsOnly)return
     // One card per sector, because each sector has its own name and key.
     val groups = stations.groupBy { it.info.sector }
     groups.entries.sortedBy { it.key ?: 999 }.forEach { (num, members) ->

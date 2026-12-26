@@ -52,7 +52,8 @@ data class ReportData(
     val collected: Double,
     val expected: Double,
     val sectors: List<Pair<String, Int>>,
-    val months: List<Pair<String, Double>>
+    val months: List<Pair<String, Double>>,
+    val currency:String="$"
 )
 
 /** Draws the monthly summary as a PNG and opens the share sheet. */
@@ -78,7 +79,7 @@ fun shareMonthlyReport(context: Context, d: ReportData) {
     text(com.ispmanager.app.data.tr("Monthly report"), 60f, paint(30f, 0xFFDCE6FF.toInt()))
     text(d.title, 108f, paint(46f, 0xFFFFFFFF.toInt(), true))
 
-    fun money(v: Double) = com.ispmanager.app.data.billingMoney(v)
+    fun money(v: Double) = com.ispmanager.app.data.priced(v,d.currency)
     val stats = listOf(
         com.ispmanager.app.data.tr("Subscribers") to d.total.toString(),
         com.ispmanager.app.data.tr("Online now") to d.online.toString(),

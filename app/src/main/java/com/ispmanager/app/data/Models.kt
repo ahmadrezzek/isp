@@ -27,10 +27,11 @@ data class Profile(
     val rateLimit: String,
     val localAddress: String,
     val remoteAddress: String,
-    /** Monthly price in USD, kept in the profile comment as "price:15". */
+    /** Monthly price, kept in the profile comment as "price:15". */
     val price: Double? = null,
     /** Any other text that was already in the profile comment. */
-    val extraComment: String = ""
+    val extraComment: String = "",
+    val currency:String = "$"
 )
 
 /** Everything the app keeps inside the PPP secret comment. */
@@ -48,7 +49,8 @@ data class PayInfo(
     /** MAC address of the dish. Some dishes show no address on the sector radio, so the MAC is the reliable key. */
     val dishMac: String = "",
     /** A fixed amount taken off the monthly fee for this subscriber (not a percentage). */
-    val discount: Double? = null
+    val discount: Double? = null,
+    val currency:String = "$"
 ) {
     /** The fee after the discount. This is what the subscriber pays. */
     val net: Double? get() = fee?.let { (it - (discount ?: 0.0)).coerceAtLeast(0.0) }

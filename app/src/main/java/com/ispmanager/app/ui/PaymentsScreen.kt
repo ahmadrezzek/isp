@@ -60,7 +60,11 @@ private fun money(v: Double): String = com.ispmanager.app.data.billingMoney(v)
 
 @Composable
 fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Boolean = false) {
-    val subs by vm.subscribers.collectAsStateWithLifecycle()
+    val allSubs by vm.subscribers.collectAsStateWithLifecycle()
+    val units=allSubs.map{it.info.currency}.distinct().sorted().ifEmpty{listOf("$")}
+    var currency by remember(units){mutableStateOf(units.first())}
+    val subs=allSubs.filter{it.info.currency==currency}
+    fun money(v:Double)=com.ispmanager.app.data.priced(v,currency)
     val context = LocalContext.current
     val today = LocalDate.now()
 
@@ -135,6 +139,11 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if(units.size>1){
+                Text("عملة التقرير والتحصيل")
+                SegmentTabs(units,units.indexOf(currency),emptyMap()){currency=units[it]}
+                Text("قائمة قطع الخدمة تشمل كل العملات",color=Ui.Muted)
+            }
             val cutoff = vm.cutoffList()
             val shown=cutoff.map { it.first.billingTarget() }
             var confirmCut by remember(router,shown){mutableStateOf(false)}
@@ -195,7 +204,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                 }
                 if (noFee > 0) {
                     Text(
-                        tr("%s subscribers have no monthly fee set, so they count as $0.", noFee),
+                        tr("%s subscribers have no monthly fee set, so they count as 0.", noFee),
                         color = Ui.Warn,
                         fontSize = 12.sp
                     )
@@ -254,7 +263,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                             paid = paidCount,
                             unpaid = unpaid.size,
                             collected = collected,
-                            expected = expected,
+                            expected = expected,currency=currency,
                             sectors = sectorsList.map { sc -> sectorTitle(sc.num, sc.name) to subs.count { it.info.sector == sc.num } },
                             months = months.mapIndexed { i, d -> tr(d.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)) to totals[i] }
                         )

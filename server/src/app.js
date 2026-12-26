@@ -1,3 +1,4 @@
+import {accountControls,clientAddress} from './account-controls.js';
 import * as slots from './slots.js';
 import { trafficStore } from './traffic.js';
 /**
@@ -149,6 +150,7 @@ function wgClientConfig(router, cfg) {
 import {initCloud, cloud, observeLogin} from './account-cloud.js';
 export function createApp(db, cfg, wgAdapter) {
   initCloud(db);
+  const controls=accountControls(db);
   const changingRouters = new Set();
   const traffic = trafficStore(db);
   const keys = loadSigningKeys(cfg.licenceKeyPath);
@@ -165,7 +167,7 @@ export function createApp(db, cfg, wgAdapter) {
   const removal = removals(db);
   const push=pushService(db,cfg,releases.active);
   const failedLogins=loginFailures(db);
-  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions, failedLogins });
+  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions, failedLogins, controls });
   const webRoutes = createWebRoutes(db, cfg, releases, analytics);
 
   // Constant-time check of the owner's admin key.
@@ -219,7 +221,7 @@ export function createApp(db, cfg, wgAdapter) {
   }
 
   async function handle(req, res) {
-    const ip = req.socket.remoteAddress ?? 'unknown';
+    const ip = clientAddress(req);
 
     try {
       const { method, parts } = parse(req);
@@ -392,10 +394,24 @@ export function createApp(db, cfg, wgAdapter) {
         const entered=typeof body.email==='string'&&body.email.trim()!==pass.trim()?body.email.trim():null;
         event.email=account?.email??'';
         const denied=(status,message,reason)=>rejectLogin(status,message,reason,account?.id,entered);
+        const blocked=until=>{
+          const seconds=Math.max(1,Math.ceil((until-Date.now())/1000));
+          res.setHeader('Retry-After',String(seconds));
+          res.setHeader('Cache-Control','no-store');
+          return denied(429,'توقف تسجيل الدخول مؤقتاً بسبب خمس محاولات فاشلة.','locked');
+        };
+        const until=account && controls.until(account.id);
+        if(until>Date.now())return blocked(until);
         // Always verify to avoid timing oracle.
         const hash = account?.password_hash ?? hashPassword('dummy');
         const passOk = verifyPassword(pass, hash);
-        if (!account || !passOk) { loginLimiter.hit(ip); return denied(401,'invalid credentials',account?'wrong':'unknown'); }
+        if (!account || !passOk) {
+          loginLimiter.hit(ip);
+          const expiry=account && controls.wrong(account.id);
+          if(expiry)return blocked(expiry);
+          return denied(401,'invalid credentials',account?'wrong':'unknown');
+        }
+        controls.reset(account.id);
         if (account.disabled) return denied(403,'account disabled','disabled');
         if (!account.activated_at && body.wait_for_activation === true && clientId && clientId !== 'unknown') {
           res.setHeader('Cache-Control','no-store');
@@ -929,6 +945,9 @@ export function createApp(db, cfg, wgAdapter) {
   }
 
   const server = createServer(handle);
+  const trashTimer=setInterval(()=>ownerRoutes.sweepTrash().catch(e=>console.error('Trash cleanup failed',e.message)),3600000);
+  trashTimer.unref();
+  server.once('close',()=>clearInterval(trashTimer));
   const dispatch=setInterval(()=>push.flush().catch(()=>console.error('Push dispatch failed')),5000);
   dispatch.unref();
   server.once('close',()=>clearInterval(dispatch));

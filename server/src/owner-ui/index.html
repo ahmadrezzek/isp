@@ -19,6 +19,8 @@
   .muted { color: var(--muted); font-size: 13px; }
   .bad { color: var(--bad); }
   .ok { color: var(--ok); }
+  input[type=checkbox]{flex:none;width:1.15rem;height:1.15rem}
+  select {font:inherit;padding:8px;border-radius:8px;background:var(--bg);color:var(--fg)}
   input, textarea { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-width: 0; flex: 1 1 160px; }
   textarea { resize: vertical; min-height: 64px; }
   progress { width: 100%; height: 14px; accent-color: var(--accent); }
@@ -45,7 +47,7 @@
   th, td { text-align: start; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
   .table-wrap { overflow-x: auto; }
   .lic { border-top: 1px dashed var(--line); padding-top: 8px; margin-top: 8px; }
-  .hidden { display: none !important; }
+  [hidden], .hidden { display: none !important; }
   .danger { border-color: var(--bad); }
   pre.line { margin: 6px 0; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
   .kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 6px 0; }
@@ -153,7 +155,17 @@ summary{cursor:pointer;font-weight:bold;padding:10px 0}#totals span{background:v
 <div class="row"><input id="access-query" type="search" placeholder="البريد أو عنوان IP"><input type="date" id="access-date" aria-label="التاريخ المحلي"></div>
 <div style="overflow:auto"><table><thead><tr><th>الوقت</th><th>الواجهة</th><th>الحساب</th><th>IP</th><th>النتيجة</th></tr></thead><tbody id="access-body"></tbody></table></div></details></div>
       <div class="card">
-        <div id="totals" class="row"></div><input type="search" id="findCustomer" placeholder="ابحث باسم الشبكة أو الهاتف أو البريد" style="width:100%;margin-block:12px"><details><summary>+ حساب جديد</summary>
+        <div id="totals" class="row"></div><input type="search" id="findCustomer" placeholder="ابحث باسم الشبكة أو الهاتف أو البريد" style="width:100%;margin-block:12px"><div class="row">
+<select id="accountFilter" aria-label="تصفية الحسابات">
+<option value="">كل الحسابات</option><option value="empty">بدون راوترات</option>
+<option value="clean">بدون راوترات وغير محمية</option><option value="pending">بانتظار التفعيل</option>
+<option value="none">بدون ترخيص</option><option value="expired">ترخيص منتهٍ</option>
+<option value="disabled">معطلة</option><option value="locked">محظورة مؤقتاً</option>
+<option value="trash">سلة المهملات</option></select>
+<span id="matchCount" aria-live="polite"></span><button id="selectMatches">تحديد المتاح</button>
+<button id="moveAccounts">نقل إلى السلة</button></div>
+<p class="muted">يُمنع النقل الجماعي للحسابات المرتبطة براوترات أو تراخيص فعالة أو مدد مدفوعة أو سجلات نشاط أو ملاحظات. تُحذف محتويات السلة نهائياً بعد 30 يوماً.</p>
+<details><summary>+ حساب جديد</summary>
         <form id="newAccount" class="stack">
           <div class="row">
             <input name="full_name" placeholder="الاسم الثلاثي" required>
@@ -177,6 +189,12 @@ summary{cursor:pointer;font-weight:bold;padding:10px 0}#totals span{background:v
     </section>
 
     <section id="tab-routers" class="hidden">
+      <div class="row"><input type="search" id="findRouter" placeholder="الاسم أو السيريال أو العنوان أو الحساب">
+      <select id="routerFilter" aria-label="تصفية الراوترات"><option value="">كل الراوترات</option>
+      <option value="online">متصل</option><option value="offline">غير متصل</option>
+      <option value="stale">غائب منذ يوم أو أكثر</option><option value="never">لم يتصل</option>
+      <option value="sync">بدون مزامنة</option><option value="backup">بدون نسخ احتياطية</option></select>
+      <span id="routerCount"></span></div>
       <div class="card table-wrap">
         <table>
           <thead><tr><th>الحالة</th><th>السيريال</th><th>الشبكة</th><th>النفق</th><th>آخر اتصال (UTC)</th><th>زمن الاستجابة</th><th>الحالة الصحية</th><th></th></tr></thead>

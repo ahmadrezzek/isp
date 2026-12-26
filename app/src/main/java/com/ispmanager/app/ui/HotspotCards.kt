@@ -162,6 +162,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
     var passChars by remember { mutableStateOf(0) }
     var valid by remember { mutableStateOf("1") }
     var unit by remember { mutableStateOf("d") }
+    val defaultCurrency by vm.defaultCurrency.collectAsStateWithLifecycle()
     var price by remember { mutableStateOf("") }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val router = vm.activeId.value.toString()
@@ -263,7 +264,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
                 val error = vm.draftCards(
                     CardSpec(
                         profile = profileName, count = countN ?: 1, prefix = prefix, nameLen = nameN ?: 6, nameMode = nameMode,
-                        passMode = passMode, passLen = passN ?: 6, passMode2 = passChars, price = price.trim(), validityValue = validN ?: 1, validityUnit = unit,
+                        passMode = passMode, passLen = passN ?: 6, passMode2 = passChars, price = com.ispmanager.app.data.parsePrice(price,defaultCurrency)?.let{com.ispmanager.app.data.priced(it.amount,it.unit)} ?: price.trim(), validityValue = validN ?: 1, validityUnit = unit,
                         limitHours = limitH.toIntOrNull(), limitMb = limitMb.toIntOrNull()
                     )
                 )

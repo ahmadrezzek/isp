@@ -59,6 +59,7 @@ internal fun validBillingAmount(value:Double?):Boolean = value==null || (value.i
 internal fun checkedSubscriberComment(info:PayInfo):String {
     val encoded=CommentCodec.encode(info)
     val recovered=CommentCodec.parse(encoded)
+    require(info.fee==null || recovered.currency==info.currency){"Currency would be lost"}
     require(info.months.all{(year,months)->months.all{(month,paid)->recovered.isPaid(year,month)==paid}}) {
         "Subscriber change would lose payment history; review comment capacity"
     }
