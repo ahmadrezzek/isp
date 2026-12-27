@@ -44,6 +44,10 @@ internal fun RadioInventoryScreen(vm:AppViewModel){
     // Passwords, logins and results live in memory only, for this router and this range.
     DisposableEffect(router,outside,range){ onDispose{vm.clearDishSession()} }
 
+    var pinnedOnly by remember(result){mutableStateOf(false)}
+    val pinned=remember(router,result){result.orEmpty().filter{it.registered && vm.hasRadioPin(it.ip)}}
+    val visible=if(pinnedOnly)pinned else result.orEmpty()
+
     val ok=checked.filter{runs[radioKey(it)]?.state==2}
     val failed=checked.count{runs[radioKey(it)]?.state==3}
 
@@ -65,10 +69,14 @@ internal fun RadioInventoryScreen(vm:AppViewModel){
                 }
                 result?.let{rows->
                     Text(if(rows.isEmpty())"لم تظهر أجهزة مطابقة في جدول الراوتر." else "عدد الأجهزة المطابقة "+rows.size+" · المحدد "+picked.size)
+                    if(rows.isNotEmpty() && verified.isEmpty())OutlinedButton(onClick={pinnedOnly=!pinnedOnly;picked=emptySet();checked=emptyList()},enabled=!busy){
+                        Text(if(pinnedOnly)"عرض كل الأجهزة" else "قطاعات ببصمة SSH محفوظة ("+pinned.size+")")
+                    }
+                    if(pinnedOnly && pinned.isEmpty())Text("لا توجد قطاعات ببصمة محفوظة في هذا النطاق.")
                 }
             }
         }
-        val rows=result.orEmpty()
+        val rows=visible
         if(rows.isNotEmpty() && verified.isEmpty()){
             item{
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -84,6 +92,7 @@ internal fun RadioInventoryScreen(vm:AppViewModel){
                             Text(row.label.ifBlank{row.ip})
                             Text(row.ip+"  ·  "+row.mac)
                             Text(if(row.registered)"عنوان قطاع مسجل" else "جهاز محتمل حسب MAC، تحقق من هويته",color=Ui.Muted)
+                            if(row.registered)Text(if(row in pinned)"بصمة SSH محفوظة · تُفحص قبل إرسال كلمة المرور" else "لا توجد بصمة SSH محفوظة",color=Ui.Muted)
                         }
                     }
                     if(row.ip in checked)RunRow(row.ip,row.ip,runs[radioKey(row.ip)])

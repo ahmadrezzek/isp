@@ -3,6 +3,8 @@ package com.ispmanager.app.data
 import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.jcraft.jsch.HostKey
+import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
@@ -168,6 +170,8 @@ class SectorReportStore internal constructor(context: Context,suffix:String,priv
 
 /** Reads a sector radio over SSH. Ubiquiti airOS and MikroTik are supported; each has its own commands. */
 object SectorSsh {
+    private const val KEY_CHANGED = "The radio's SSH key changed. Remove the saved login and set it again if this is expected."
+
     /**
      * Opens and connects a jsch [Session] to [host], with the cipher/kex setup old radios need
      * and trust-on-first-use fingerprint pinning. Shared by [exec] and by [HotspotPagePush]'s
@@ -175,9 +179,12 @@ object SectorSsh {
      */
     internal fun openSession(host: String, c: SshCreds, secrets: SectorSecrets?, connectMs: Int? = null): Session {
         val jsch = JSch()
+        val pinned = secrets?.fingerprint(host)
+        val keys = pinned?.let { PinnedRadioKeys(jsch, it) }
+        if (keys != null) jsch.setHostKeyRepository(keys)
         val session = jsch.getSession(c.user, host, c.port)
         session.setPassword(c.password)
-        session.setConfig("StrictHostKeyChecking", "no")
+        session.setConfig("StrictHostKeyChecking", if (pinned == null) "no" else "yes")
         // Old radios only speak older algorithms, so they are allowed on this local link.
         session.setConfig("server_host_key", "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa,ssh-dss")
         session.setConfig("kex", "curve25519-sha256,ecdh-sha2-nistp256,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha256,diffie-hellman-group-exchange-sha1,diffie-hellman-group1-sha1")
@@ -186,7 +193,13 @@ object SectorSsh {
         session.setConfig("mac.s2c", "hmac-sha2-256,hmac-sha1")
         session.setConfig("mac.c2s", "hmac-sha2-256,hmac-sha1")
         session.setConfig("PreferredAuthentications", "password,keyboard-interactive")
-        session.connect(connectMs ?: 8000)
+        try {
+            session.connect(connectMs ?: 8000)
+        } catch (e: Exception) {
+            session.disconnect()
+            if (keys?.rejected == true) throw IllegalStateException(KEY_CHANGED)
+            throw e
+        }
         // Trust on first use: the device's key is remembered and must not change.
         val fp = session.hostKey.getFingerPrint(jsch)
         if (secrets != null) {
@@ -194,7 +207,7 @@ object SectorSsh {
             if (known == null) secrets.setFingerprint(host, fp)
             else if (known != fp) {
                 session.disconnect()
-                throw IllegalStateException("The radio's SSH key changed. Remove the saved login and set it again if this is expected.")
+                throw IllegalStateException(KEY_CHANGED)
             }
         }
         return session
@@ -342,5 +355,19 @@ object SectorSsh {
             cpu = Regex("cpu-load:\\s*(\\d+)").find(section(out, "RES"))?.groupValues?.get(1)?.toIntOrNull(),
             uptimeSec = rosSeconds(Regex("uptime:\\s*(\\S+)").find(section(out, "RES"))?.groupValues?.get(1).orEmpty())
         )
+    }
+}
+
+// JSch calls check during key exchange, before user authentication.
+// A session has one target. Never fall back to a different known-host entry.
+internal class PinnedRadioKeys(private val client:JSch, private val expected:String) :
+    HostKeyRepository by client.hostKeyRepository {
+    var rejected=false
+        private set
+
+    override fun check(host:String, key:ByteArray):Int {
+        val actual=runCatching { HostKey(host,key).getFingerPrint(client) }.getOrNull()
+        rejected=expected.isBlank() || actual!=expected
+        return if(rejected) HostKeyRepository.CHANGED else HostKeyRepository.OK
     }
 }

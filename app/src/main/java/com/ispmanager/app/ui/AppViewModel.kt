@@ -675,6 +675,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- sector radios over SSH ------------------------------------------------------
 
+    internal fun hasRadioPin(host:String)=!sectorSecrets.fingerprint(host).isNullOrBlank()
     fun sshCreds(host: String) = sectorSecrets.get(host)
 
     fun saveSshCreds(host: String, c: com.ispmanager.app.data.SshCreds) {
@@ -816,7 +817,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val radio = com.ispmanager.app.data.radioHost(key, radioPicked)?.takeIf { activeId.value == radioRouter && !outside.value }
         val host = radio ?: subscribers.value.singleOrNull { it.username == key }?.info?.dishIp?.takeIf { it.isNotBlank() } ?: return null
         val own = dishChanged[key]
-        return Triple(host, if (own != null) c.copy(password = own) else c, null)
+        // A radio picked by address that has a saved SSH identity is checked before the password is sent.
+        // Without one nothing is passed, so a bulk run never stores an identity by itself.
+        val pins = if (radio != null && hasRadioPin(radio)) sectorSecrets else null
+        return Triple(host, if (own != null) c.copy(password = own) else c, pins)
     }
 
     /** Checks the login on every selected dish before anything is changed. */
