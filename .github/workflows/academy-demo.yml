@@ -1,0 +1,128 @@
+name: ARAM training stills
+on:
+  push:
+    branches: [demo/academy-course-02]
+permissions:
+  contents: read
+jobs:
+  stills:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Render the subscriber form with offline sample data
+        run: |
+          set -eu
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path('app/src/main/java/com/ispmanager/app')
+          p=root/'MainActivity.kt'
+          s=p.read_text().replace('AccountGate { AppRoot() }','com.ispmanager.app.ui.TrainingPreview(intent.getIntExtra("page",0))').replace('com.ispmanager.app.ui.ReleasePrompt()','')
+          p.write_text(s)
+          p=root/'ui/FormScreen.kt'
+          s=p.read_text()
+          for field,value in [('name','أحمد علي'),('phone','0900000000'),('username','demo01'),('password','••••••••'),('day','15')]:
+              lines=s.splitlines()
+              for i,l in enumerate(lines):
+                  if l.strip().startswith('var '+field+' by remember'):
+                      lines[i]='    var '+field+' by remember { mutableStateOf("'+value+'") }'
+              s='\n'.join(lines)
+          s+="""
+          internal var academyPage=0
+          @Composable
+          fun TrainingPreview(page:Int){
+              academyPage=page
+              val vm:AppViewModel=androidx.lifecycle.viewmodel.compose.viewModel()
+              remember(vm){
+                  vm.language.value=com.ispmanager.app.data.Lang.AR
+                  vm.networkName.value="Demo Net"
+                  vm.networkPhone.value="0900000000"
+                  vm.defaultCurrency.value="ل.س"
+                  vm.connections.value=listOf(com.ispmanager.app.data.RouterConn("demo","Demo Net","127.0.0.1",1,"demo","",false,null))
+                  vm.activeId.value="demo"
+                  val today=java.time.LocalDate.now()
+                  vm.subscribers.value=listOf("أحمد علي","سارة عمر","يوسف حسن","ريم سمير","عمر خالد","نور محمود").mapIndexed { n,label ->
+                      val info=com.ispmanager.app.data.PayInfo(name=label,phone="090000000"+n,fee=13000.0,day=5,currency="ل.س").withMonth(today.year,today.monthValue,n%3!=1)
+                      com.ispmanager.app.data.Subscriber(n.toString(),"demo0"+(n+1),"Home 10M",false,"",info,n%2==0,"192.0.2."+(n+1),"2h")
+                  }
+                  vm.sales.value=listOf(0,0,1,2).mapIndexed{n,day->com.ispmanager.app.data.SaleEntry("sale"+n,today.minusDays(day.toLong()).toString(),com.ispmanager.app.data.SaleEntry.BROADBAND,13000.0,"demo"+n,"ل.س")}
+                  vm.hotspotInfo.value=com.ispmanager.app.data.HotspotInfo(listOf(com.ispmanager.app.data.HotspotServer("1","Demo","bridge","demo",false)),listOf(com.ispmanager.app.data.HotspotProfile("1","Daily","2M/10M","1",null,"","")),20,5)
+                  vm.profiles.value=listOf(com.ispmanager.app.data.Profile("1","Home 10M","2M/10M","","",13000.0,currency="ل.س"))
+              }
+              androidx.compose.runtime.CompositionLocalProvider(
+                  LocalLang provides com.ispmanager.app.data.Lang.AR,
+                  androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl
+              ){
+                  IspTheme(false){
+                      androidx.compose.material3.Surface(modifier=Modifier.fillMaxSize().padding(top=32.dp,bottom=30.dp)){
+                          when(page){
+                              in 0..3 -> BroadbandScreen(vm,page,{},0,{},{},{},{},{},{})
+                              4 -> DetailScreen(vm,"0",{},{})
+                              5 -> SpeedsScreen(vm)
+                              6,7,8,9 -> SettingsScreen(vm,{},{},{},{},{},{},{})
+                              10 -> DashboardScreen(vm,{},{},{},{},{},{})
+                              11 -> HotspotScreen(vm)
+                              12 -> CardsTab(vm)
+                              13 -> FormScreen(vm,"0",{},{})
+                              else -> DetailScreen(vm,"1",{},{})
+                          }
+                      }
+                  }
+              }
+          }
+          """
+          p.write_text(s)
+          for name,old,new in [
+              ('SpeedsScreen','mutableStateOf<Profile?>(null)','mutableStateOf<Profile?>(if (academyPage==5) profiles.first().copy(id="") else null)'),
+              ('ToolsScreen','var page by remember { mutableStateOf<String?>(null) }','var page by remember { mutableStateOf<String?>(mapOf(7 to "router",8 to "monitor",9 to "backup")[academyPage]) }'),
+              ('AppViewModel','private fun api(): RouterApi? {','private fun api(): RouterApi? { return null;'),
+          ]:
+              p=root/('ui/'+name+'.kt')
+              s=p.read_text().replace(old,new)
+              if name=='SpeedsScreen':
+                  s=s.replace('var editing by remember','val demoCtx=androidx.compose.ui.platform.LocalContext.current; var editing by remember').replace('(androidx.compose.ui.platform.LocalContext.current as?', '(demoCtx as?')
+              p.write_text(s)
+          PY
+          gradle :app:assembleDebug --console=plain
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          image="system-images;android-33;google_apis;x86_64"
+          sdkmanager "emulator" "$image" >/dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME" frames
+          echo no | avdmanager create avd -n lesson -k "$image" --force
+          sudo chown "$(id -u)" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" @lesson -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emu.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null) == 1 ]]; do sleep 2; done'
+          adb shell wm size 1080x2160
+          adb shell wm density 420
+          adb shell input keyevent 82
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do
+            adb shell am start -S -W -n com.ispmanager.app/.MainActivity --ei page $i
+            sleep 3
+            adb exec-out screencap -p > frames/s${i}_0.png
+            case "$i" in
+              2|4|7|8|9|10|12|13|14)
+              for n in 1 2 3; do
+                adb shell input swipe 520 1600 520 650 900
+                sleep 1
+                adb exec-out screencap -p > frames/s${i}_$n.png
+              done ;;
+            esac
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-form
+          path: frames/*.png
+          retention-days: 2
