@@ -1441,6 +1441,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Login used for radios found on the phone's network. Kept in memory only. */
     private var lanCreds: com.ispmanager.app.data.SshCreds? = null
 
+    internal fun readRadioInventory(range:String, done:(List<com.ispmanager.app.data.RadioRow>)->Unit) {
+        val router=activeId.value ?: return
+        var rows=emptyList<com.ispmanager.app.data.RadioRow>()
+        exec(onDone={if(activeId.value==router && !outside.value)done(rows)}) { a ->
+            check(!outside.value && activeId.value==router)
+            rows=com.ispmanager.app.data.radioRows(range,a.routerDevices(),sectors.value)
+        }
+    }
+
     fun loadRouterDevices() = exec { a ->
         routerDevices.value = a.routerDevices()
         routerWan.value = resolveWan(a).orEmpty()

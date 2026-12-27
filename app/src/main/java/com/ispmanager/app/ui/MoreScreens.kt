@@ -107,16 +107,19 @@ fun NetworkScreen(
     Column(Modifier.fillMaxSize()) {
         var passwords by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
         TextButton(onClick={passwords=!passwords;vm.setDishSelection(emptySet())}){
-            Text(if(passwords)"العودة إلى الشبكة" else "كلمات مرور UBNT · الأجهزة المسجلة")
+            Text(if(passwords)"العودة إلى الشبكة" else "إدارة UBNT حسب نطاق IP")
         }
         if(passwords){
-            ReceiversScreen(vm,onContinue={vm.passwordsOnly=true;onOpenDishTools()},passwordsOnly=true)
+            RadioInventoryScreen(vm)
             return@Column
         }
         SegmentTabs(listOf(tr("Sectors"), tr("Receivers"), tr("Discover"), tr("Ports")), tab, emptyMap(), onTab)
         when (tab) {
             0 -> SectorsScreen(vm, onOpen = onOpenSector, onAdd = onAddSector, embedded = true)
-            1 -> ReceiversScreen(vm, onContinue = {vm.passwordsOnly=false;onOpenDishTools()})
+            1 -> {
+                TextButton(onClick={vm.passwordsOnly=true;onOpenDishTools()},enabled=vm.dishSel.collectAsStateWithLifecycle().value.isNotEmpty()){Text("كلمة المرور فقط للمستقبلات المحددة")}
+                ReceiversScreen(vm, onContinue = {vm.passwordsOnly=false;onOpenDishTools()})
+            }
             2 -> DiscoveryScreen(vm, onOpenSub = onOpenSub)
             else -> PortsScreen(vm, embedded = true)
         }
