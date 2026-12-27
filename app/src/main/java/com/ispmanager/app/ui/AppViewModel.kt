@@ -732,8 +732,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         dishGeneration++
         dishCreds = null
         dishChanged.clear()
+        radioPicked = emptySet()
         dishRuns.value = emptyMap()
     }
+
+    /** Radios picked by IP range, and the router they were listed from. They are not subscriber records. */
+    private var radioPicked: Set<String> = emptySet()
+    private var radioRouter: String? = null
+
+    internal fun verifyRadios(ips: List<String>, user: String, password: String) {
+        if (dishBusy.value || outside.value) return
+        radioPicked = ips.toSet()
+        radioRouter = activeId.value
+        verifyDishes(ips.map { com.ispmanager.app.data.radioKey(it) }, user, password)
+    }
+
+    internal fun dishPasswordChanged(key: String) = key in dishChanged
 
     private fun setRun(key: String, r: DishRun) { dishRuns.value = dishRuns.value + (key to r) }
 
@@ -799,7 +813,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val sc = sectorSecrets.get(sec.host) ?: return null
             return Triple(sec.host, sc, sectorSecrets)
         }
-        val host = subscribers.value.singleOrNull { it.username == key }?.info?.dishIp?.takeIf { it.isNotBlank() } ?: return null
+        val radio = com.ispmanager.app.data.radioHost(key, radioPicked)?.takeIf { activeId.value == radioRouter && !outside.value }
+        val host = radio ?: subscribers.value.singleOrNull { it.username == key }?.info?.dishIp?.takeIf { it.isNotBlank() } ?: return null
         val own = dishChanged[key]
         return Triple(host, if (own != null) c.copy(password = own) else c, null)
     }

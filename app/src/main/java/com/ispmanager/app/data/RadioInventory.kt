@@ -19,6 +19,14 @@ internal fun validRadioRange(text:String):Boolean {
     return bits in 0..32 && ipv4(text.substringBefore('/'))!=null
 }
 
+// Bulk password change for radios picked by address. These keys never clash with subscriber user names.
+private const val RADIO_KEY="radio-ip:"
+internal fun radioKey(ip:String)=RADIO_KEY+ip
+
+/** The address behind [key], only if it is one of the radios the user picked from the list. */
+internal fun radioHost(key:String,picked:Set<String>):String? =
+    key.takeIf{it.startsWith(RADIO_KEY)}?.removePrefix(RADIO_KEY)?.takeIf{it in picked && ipv4(it)!=null}
+
 // Filter the existing router inventory only. Conflicting addresses need manual review.
 internal fun radioRows(range:String,devices:List<RouterDevice>,sectors:List<Sector>):List<RadioRow> {
     require(validRadioRange(range))

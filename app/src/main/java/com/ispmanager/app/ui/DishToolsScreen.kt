@@ -110,7 +110,7 @@ fun DishToolsScreen(vm: AppViewModel, onBack: () -> Unit, onOpenSector: (String)
 }
 
 @Composable
-private fun RunRow(title: String, sub: String, r: AppViewModel.DishRun?) {
+internal fun RunRow(title: String, sub: String, r: AppViewModel.DishRun?) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             when (r?.state) { 2 -> "✓"; 3 -> "✗"; 1 -> "…"; else -> "·" },

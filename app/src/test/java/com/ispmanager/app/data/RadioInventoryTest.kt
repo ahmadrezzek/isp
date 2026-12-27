@@ -17,4 +17,12 @@ class RadioInventoryTest {
     @Test fun badRanges(){
         listOf("192.168.48.1","1.2.3.4/33","1.2.3.999/24","1..2.3/24").forEach{assertFalse(validRadioRange(it))}
     }
+
+    @org.junit.Test fun onlyPickedRadiosResolveToAnAddress(){
+        val picked=setOf("192.168.48.10")
+        org.junit.Assert.assertEquals("192.168.48.10",radioHost(radioKey("192.168.48.10"),picked))
+        org.junit.Assert.assertNull(radioHost(radioKey("192.168.48.11"),picked))
+        org.junit.Assert.assertNull(radioHost("192.168.48.10",picked)) // a subscriber user name is not a radio key
+        org.junit.Assert.assertNull(radioHost(radioKey("router.lan"),setOf("router.lan")))
+    }
 }
