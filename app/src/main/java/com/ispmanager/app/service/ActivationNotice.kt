@@ -37,21 +37,34 @@ class ActivationNotice : JobService() {
         fun Offer() {
             val ctx=LocalContext.current
             var scheduled by remember { mutableStateOf(jobs(ctx).getPendingJob(ID)!=null) }
+            var unavailable by remember { mutableStateOf(false) }
             fun enable() {
+                unavailable=false
                 val info=JobInfo.Builder(ID,ComponentName(ctx,ActivationNotice::class.java))
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                     .setPeriodic(15*60*1000L).setPersisted(true).build()
                 scheduled=jobs(ctx).schedule(info)==JobScheduler.RESULT_SUCCESS
             }
-            val ask=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if(it)enable() }
+            val ask=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                unavailable=!granted
+                if(granted)enable()
+            }
             TextButton(onClick={
                 if(scheduled) { stop(ctx); scheduled=false }
-                else if(Build.VERSION.SDK_INT>=33) ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                else if(Build.VERSION.SDK_INT>=33 &&
+                    ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    try {
+                        ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    } catch (_:IllegalArgumentException) {
+                        unavailable=true
+                    }
+                }
                 else enable()
             }) {
                 Text(if(scheduled) phrase("إلغاء تنبيه التفعيل","Cancel activation alert")
                     else phrase("نبّهني عند التفعيل","Notify me when approved"))
             }
+            if(unavailable && !scheduled) Text(phrase("لم تُفعّل التنبيهات. اسمح بالإشعارات من إعدادات التطبيق ثم أعد المحاولة.","Alerts are off. Allow notifications in app settings and try again."))
         }
     }
 

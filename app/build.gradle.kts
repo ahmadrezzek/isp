@@ -82,6 +82,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    // Keep FragmentActivity compatible with ActivityResultRegistry permission codes.
+    implementation("androidx.fragment:fragment:1.8.5")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("com.github.mwiede:jsch:0.2.20")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")

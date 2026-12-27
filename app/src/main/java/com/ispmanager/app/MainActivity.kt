@@ -44,9 +44,7 @@ class MainActivity : FragmentActivity() {
 
     /**
      * Shows the system VPN confirmation dialog if needed, then calls [done] with whether
-     * permission is granted. Uses a plain startActivityForResult, like pickFile: the
-     * androidx ActivityResultContracts launcher crashes in this activity
-     * ("Can only use lower 16 bits for requestCode").
+     * permission is granted. Uses a plain startActivityForResult, like pickFile: older FragmentActivity versions rejected large request codes.
      */
     fun requestVpnPermission(done: (Boolean) -> Unit) {
         val intent = android.net.VpnService.prepare(this)
