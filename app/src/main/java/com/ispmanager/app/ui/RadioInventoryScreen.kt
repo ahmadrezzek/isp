@@ -40,13 +40,19 @@ internal fun RadioInventoryScreen(vm:AppViewModel){
             Text(if(loading)"جارٍ التحميل…" else "عرض أجهزة UBNT في النطاق")
         }
         result?.let{rows->
+            var pinnedOnly by remember(rows){mutableStateOf(false)}
+            val pinned=remember(router,rows){rows.filter{it.registered && vm.hasRadioPin(it.ip)}}
+            val visible=if(pinnedOnly)pinned else rows
+            OutlinedButton(onClick={pinnedOnly=!pinnedOnly}){Text(if(pinnedOnly)"عرض كل الأجهزة" else "قطاعات ببصمة SSH محفوظة ("+pinned.size+")")}
+            if(pinnedOnly && pinned.isEmpty())Text("لا توجد قطاعات ببصمة محفوظة في هذا النطاق.")
             Text(if(rows.isEmpty())"لم تظهر أجهزة مطابقة في جدول الراوتر." else "عدد الأجهزة المطابقة "+rows.size)
             LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                items(rows,key={it.ip}){row->
+                items(visible,key={it.ip}){row->
                     SectionCard {
                         Text(row.label.ifBlank{row.ip})
                         Text(row.ip+"  ·  "+row.mac)
                         Text(if(row.registered)"عنوان قطاع مسجل" else "جهاز محتمل حسب MAC، تحقق من هويته",color=Ui.Muted)
+                        if(row.registered)Text(if(row in pinned)"بصمة SSH محفوظة · لم تُفحص الآن" else "لا توجد بصمة SSH محفوظة",color=Ui.Muted)
                         OutlinedButton(onClick={review=row}){Text("فتح إدارة الجهاز")}
                     }
                 }

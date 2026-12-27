@@ -675,6 +675,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- sector radios over SSH ------------------------------------------------------
 
+    internal fun hasRadioPin(host:String)=!sectorSecrets.fingerprint(host).isNullOrBlank()
     fun sshCreds(host: String) = sectorSecrets.get(host)
 
     fun saveSshCreds(host: String, c: com.ispmanager.app.data.SshCreds) {

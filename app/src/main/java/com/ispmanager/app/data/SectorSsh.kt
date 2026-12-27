@@ -3,6 +3,8 @@ package com.ispmanager.app.data
 import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.jcraft.jsch.HostKey
+import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
@@ -175,9 +177,11 @@ object SectorSsh {
      */
     internal fun openSession(host: String, c: SshCreds, secrets: SectorSecrets?, connectMs: Int? = null): Session {
         val jsch = JSch()
+        val pinned = secrets?.fingerprint(host)
+        if (pinned != null) jsch.setHostKeyRepository(PinnedRadioKeys(jsch, pinned))
         val session = jsch.getSession(c.user, host, c.port)
         session.setPassword(c.password)
-        session.setConfig("StrictHostKeyChecking", "no")
+        session.setConfig("StrictHostKeyChecking", if (pinned == null) "no" else "yes")
         // Old radios only speak older algorithms, so they are allowed on this local link.
         session.setConfig("server_host_key", "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa,ssh-dss")
         session.setConfig("kex", "curve25519-sha256,ecdh-sha2-nistp256,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha256,diffie-hellman-group-exchange-sha1,diffie-hellman-group1-sha1")
@@ -342,5 +346,15 @@ object SectorSsh {
             cpu = Regex("cpu-load:\\s*(\\d+)").find(section(out, "RES"))?.groupValues?.get(1)?.toIntOrNull(),
             uptimeSec = rosSeconds(Regex("uptime:\\s*(\\S+)").find(section(out, "RES"))?.groupValues?.get(1).orEmpty())
         )
+    }
+}
+
+// JSch calls check during key exchange, before user authentication.
+// A session has one target. Never fall back to a different known-host entry.
+internal class PinnedRadioKeys(private val client:JSch, private val expected:String) :
+    HostKeyRepository by client.hostKeyRepository {
+    override fun check(host:String, key:ByteArray):Int {
+        val actual=runCatching { HostKey(host,key).getFingerPrint(client) }.getOrNull()
+        return if(expected.isNotBlank() && actual==expected) HostKeyRepository.OK else HostKeyRepository.CHANGED
     }
 }
