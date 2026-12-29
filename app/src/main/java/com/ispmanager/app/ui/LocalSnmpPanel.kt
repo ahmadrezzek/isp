@@ -34,7 +34,7 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, onEvidence:
         var monitoring by remember { mutableStateOf(false) }
         when {
             monitoring -> LocalSnmpWatchPanel(targets,enabled,!legacy,{monitoring=false},onEvidence,allowed)
-            else -> LocalSnmpLegacyPanel(targets,enabled,network,!legacy,{legacy=!legacy},{monitoring=true},onEvidence,allowed)
+            else -> key(legacy) { LocalSnmpLegacyPanel(targets,enabled,network,!legacy,{legacy=!legacy},{monitoring=true},onEvidence,allowed) }
         }
     }
 }
@@ -93,7 +93,7 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
                             catch(e:CancellationException){throw e}
                             catch(_:Exception){null}
                         rows+=SnmpObservation(device,report)
-                        if(report!=null && validRoute())onEvidence(DoctorSnmpEvidence(device,report,android.os.SystemClock.elapsedRealtime(),encrypted))
+                        if(report!=null && validRoute())onEvidence(DoctorSnmpEvidence(device,report,android.os.SystemClock.elapsedRealtime(),encrypted,sessionNetwork.networkHandle))
                         progress=rows.size
                     }
                     if(!validRoute())throw CancellationException("Local route changed")
@@ -101,7 +101,7 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
                 }else{
                     val device=checkNotNull(selected)
                     val report=readSnmpSession(context,device.host,credentials,includePorts,includeNeighbors,includeDiagnostics,::validRoute)
-                    if(validRoute())onEvidence(DoctorSnmpEvidence(device,report,android.os.SystemClock.elapsedRealtime(),encrypted))
+                    if(validRoute())onEvidence(DoctorSnmpEvidence(device,report,android.os.SystemClock.elapsedRealtime(),encrypted,sessionNetwork.networkHandle))
                     result=report
                 }
                 error=false
@@ -123,7 +123,7 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
             Text(phrase("خريطة عدة أجهزة","Multi-device topology"))
         }
         if(batch){
-            Text(phrase("حدد حتى 8 أجهزة مسجلة تستخدم Community واحدة للقراءة.","Select up to 8 registered devices sharing a read-only community."),fontSize=13.sp,color=Ui.Muted)
+            Text(phrase("حدد حتى 8 أجهزة مسجلة تستخدم بيانات قراءة واحدة.","Select up to 8 registered devices sharing read-only credentials."),fontSize=13.sp,color=Ui.Muted)
             Text(phrase("المحدد: ","Selected: ")+picked.count{host->targets.any{it.host==host}}+"/8")
             Column(Modifier.heightIn(max=240.dp).verticalScroll(rememberScrollState())){
                 targets.forEach{t->

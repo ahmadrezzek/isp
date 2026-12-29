@@ -72,6 +72,7 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
         var technician by rememberSaveable { mutableStateOf(false) }
         var doctor by rememberSaveable { mutableStateOf(false) }
         var snmpEvidence by remember { mutableStateOf<List<DoctorSnmpEvidence>>(emptyList()) }
+        var snmpNetworkHandle by remember { mutableStateOf<Long?>(null) }
         val outside by vm.outside.collectAsStateWithLifecycle()
         val localSnmp = route == "Local network" && !outside
         val targets = remember(towers, sectors, receivers, id) {
@@ -88,15 +89,17 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
         }
         val owner = LocalLifecycleOwner.current
         LaunchedEffect(localSnmp,owner) {
-            snmpEvidence=emptyList()
+            snmpEvidence=emptyList();snmpNetworkHandle=null
             if(localSnmp) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                val network=localSnmpNetwork(context)
                 try{
                     while(isActive){
-                        if(network==null || localSnmpNetwork(context)!=network)snmpEvidence=emptyList()
+                        val handle=localSnmpNetwork(context)?.networkHandle
+                        if(handle!=snmpNetworkHandle){
+                            snmpEvidence=emptyList();snmpNetworkHandle=handle
+                        }
                         delay(500)
                     }
-                }finally{snmpEvidence=emptyList()}
+                }finally{snmpEvidence=emptyList();snmpNetworkHandle=null}
             }
         }
         val connected = route == "Local network" || route == "Connected via VPN"
@@ -208,12 +211,24 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
             if (doctor) {
                 val allDevices = remember(rootLabel,towers,sectors,receivers) { networkMapLayout(rootLabel,towers,sectors,receivers) }
                 val groups = towers.filter{it.towerIp.isBlank()}.map{"tower:"+it.id}.toSet()
+                val nodeHosts=buildMap {
+                    vm.activeConn()?.let{put(MAP_ROOT,it.host)}
+                    towers.forEach{t->
+                        put("tx:"+t.id,t.txIp);put("rx:"+t.id,t.rxIp)
+                        if(t.towerIp.isNotBlank())put("tower:"+t.id,t.towerIp)
+                    }
+                    sectors.forEach{put("sector:"+it.key,it.key.substringAfter('|'))}
+                    receivers.forEach{put("receiver:"+it.key,it.host)}
+                }
                 NetworkDoctorPanel(allDevices,status.evidence,groups,status.completedAt,status.checkFailed,connected,{refresh++},
-                    snmpEvidence,localSnmp && localSnmpNetwork(context)!=null)
+                    snmpEvidence,if(localSnmp && localSnmpNetwork(context)?.networkHandle==snmpNetworkHandle)snmpNetworkHandle else null,nodeHosts)
             } else if (technician) {
                 LocalSnmpPanel(targets, localSnmp, onEvidence={reading->
                     if(vm.routeState.value=="Local network" && !vm.outside.value && vm.activeId.value==id &&
-                        context.accountFile("map")==accountScope && localSnmpNetwork(context)!=null){
+                        context.accountFile("map")==accountScope && localSnmpNetwork(context)?.networkHandle==reading.networkHandle){
+                        if(snmpNetworkHandle!=reading.networkHandle){
+                            snmpEvidence=emptyList();snmpNetworkHandle=reading.networkHandle
+                        }
                         snmpEvidence=(listOf(reading)+snmpEvidence.filter{it.target.host!=reading.target.host}).take(32)
                     }
                 }) {

@@ -14,6 +14,11 @@ internal suspend fun readSnmpSession(context:Context,host:String,credentials:Loc
         is LocalSnmpCredentials.V3->readLocalSnmpV3Report(context,host,credentials.user,credentials.auth,credentials.privacy,credentials.algorithm,ports,neighbors,diagnostics,allowed)
     }
 
-internal data class DoctorSnmpEvidence(val target:SnmpTarget,val report:SnmpReport,val atMs:Long,val encrypted:Boolean)
-internal fun currentDoctorSnmp(rows:List<DoctorSnmpEvidence>,now:Long,local:Boolean):List<DoctorSnmpEvidence> =
-    if(!local)emptyList() else rows.filter{now-it.atMs in 0L..120_000L}.distinctBy{it.target.host}
+internal data class DoctorSnmpEvidence(val target:SnmpTarget,val report:SnmpReport,val atMs:Long,val encrypted:Boolean,val networkHandle:Long)
+internal fun currentDoctorSnmp(rows:List<DoctorSnmpEvidence>,now:Long,networkHandle:Long?):List<DoctorSnmpEvidence> =
+    if(networkHandle==null)emptyList() else rows.filter{it.networkHandle==networkHandle && now-it.atMs in 0L..120_000L}.distinctBy{it.target.host}
+
+internal fun doctorSnmpConflicts(evidence:Map<String,DoctorReach>,nodeHosts:Map<String,String>,rows:List<DoctorSnmpEvidence>):Set<String> {
+    val hosts=rows.map{it.target.host}.toSet()
+    return evidence.filter{(id,reach)->reach==DoctorReach.DOWN && nodeHosts[id] in hosts}.keys
+}

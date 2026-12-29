@@ -16,7 +16,9 @@ internal data class SnmpWatchStep(val state:SnmpWatchState,val changes:List<Snmp
 internal fun snmpWatchStep(prior:SnmpWatchState,reading:SnmpWatchReading,limits:SnmpWatchLimits):SnmpWatchStep {
     val checks=mapOf(
         SnmpWatchIssue.NO_RESPONSE to !reading.responded,
-        SnmpWatchIssue.WEAK_SIGNAL to reading.signalDbm?.takeIf{reading.responded}?.let{it<=limits.weakDbm},
+        SnmpWatchIssue.WEAK_SIGNAL to reading.signalDbm?.takeIf{reading.responded}?.let{
+            if(it<=limits.weakDbm)true else if(reading.partial)null else false
+        },
         SnmpWatchIssue.HIGH_TEMPERATURE to reading.temperatureC?.takeIf{reading.responded}?.let{it>=limits.hotC})
     val active=prior.active.toMutableSet()
     val streaks=mutableMapOf<SnmpWatchIssue,Int>()

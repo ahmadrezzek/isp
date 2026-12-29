@@ -24,12 +24,16 @@ private fun doctorAdvice(kind:MapKind):String=when(kind){
 
 @Composable
 internal fun NetworkDoctorPanel(layout:MapLayout,evidence:Map<String,DoctorReach>,groups:Set<String>,
-    completedAt:Long,checkFailed:Boolean,connected:Boolean,onRefresh:()->Unit,snmpRows:List<DoctorSnmpEvidence> = emptyList(),localSnmp:Boolean=false){
+    completedAt:Long,checkFailed:Boolean,connected:Boolean,onRefresh:()->Unit,snmpRows:List<DoctorSnmpEvidence> = emptyList(),networkHandle:Long?=null,nodeHosts:Map<String,String> = emptyMap()){
     var now by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
     LaunchedEffect(Unit){while(true){now=SystemClock.elapsedRealtime();delay(1000)}}
     val fresh=connected && completedAt>0 && now-completedAt in 0L..60_000L
     val result=remember(layout,evidence,groups){diagnoseNetwork(layout,evidence,groups)}
-    val health=currentDoctorSnmp(snmpRows,now,localSnmp)
+    val health=currentDoctorSnmp(snmpRows,now,networkHandle)
+    val conflicts=doctorSnmpConflicts(evidence,nodeHosts,health)
+    // A recent direct response contradicts certainty about an outage, but is not the same test as Ping.
+    val combined=evidence.mapValues{(id,reach)->if(id in conflicts)DoctorReach.UNKNOWN else reach}
+    val combinedResult=remember(layout,combined,groups){diagnoseNetwork(layout,combined,groups)}
     Column(Modifier.fillMaxSize().padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
         Text("Network Doctor",fontSize=21.sp)
         Text(phrase("تحليل للقراءات الحالية من Ping وNetwatch والمسارات المسجلة. لا يثبت السبب الفيزيائي للعطل ولا يغير إعدادات الشبكة.",
@@ -46,11 +50,13 @@ internal fun NetworkDoctorPanel(layout:MapLayout,evidence:Map<String,DoctorReach
         }else{
             Text(phrase("عمر القراءة: ","Snapshot age: ")+((now-completedAt)/1000)+" s",fontSize=12.sp,color=Ui.Muted)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                Text("● "+phrase("استجاب","Responded")+" "+result.up,color=Ui.Good)
-                Text("● "+phrase("لم يستجب","No reply")+" "+result.down,color=Ui.Bad)
-                Text("? "+phrase("غير مؤكد","Unknown")+" "+result.unknown,color=Ui.Muted)
+                Text("● "+phrase("استجاب","Responded")+" "+combinedResult.up,color=Ui.Good)
+                Text("● "+phrase("لم يستجب","No reply")+" "+combinedResult.down,color=Ui.Bad)
+                Text("? "+phrase("غير مؤكد","Unknown")+" "+combinedResult.unknown,color=Ui.Muted)
             }
-            if(result.findings.isEmpty())Text(if(result.unknown>0)phrase("لا توجد نقطة عطل مؤكدة في القراءات المتاحة؛ بعض الأجهزة غير مفحوصة.",
+            if(conflicts.isNotEmpty())Text(phrase("تعارض بين Ping/Netwatch وSNMP: الجهاز استجاب حديثاً محلياً؛ لا يمكن الجزم بانقطاعه.",
+                "Ping/Netwatch conflicts with a recent local SNMP reply; outage is not confirmed."),color=Ui.Muted)
+            if(combinedResult.findings.isEmpty())Text(if(combinedResult.unknown>0)phrase("لا توجد نقطة عطل مؤكدة في القراءات المتاحة؛ بعض الأجهزة غير مفحوصة.",
                 "No fault candidate in available readings; some devices are unverified.")
                 else phrase("جميع الأجهزة المقروءة تستجيب.","All checked devices respond."),color=Ui.Good)
             LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -74,7 +80,7 @@ internal fun NetworkDoctorPanel(layout:MapLayout,evidence:Map<String,DoctorReach
                         }
                     }
                 }
-                items(result.findings,key={it.node.id}){finding->
+                items(combinedResult.findings,key={it.node.id}){finding->
                     Card(Modifier.fillMaxWidth()){
                         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
                             Text(finding.node.name,fontSize=18.sp,color=Ui.Bad)
@@ -84,6 +90,9 @@ internal fun NetworkDoctorPanel(layout:MapLayout,evidence:Map<String,DoctorReach
                                 DoctorReason.UPSTREAM_UNKNOWN->phrase("حالة جزء من المسار غير مؤكدة؛ لا يمكن عزل العطل.","Upstream evidence is incomplete; fault cannot be isolated.")
                             },fontSize=13.sp)
                             if(finding.affected>0)Text(phrase("أجهزة أخرى لا تستجيب أسفل المسار: ","Other nonresponding downstream devices: ")+finding.affected,fontSize=13.sp,color=Ui.Muted)
+                            health.firstOrNull{it.target.host==nodeHosts[finding.node.id]}?.let{reading->
+                                Text(phrase("يوجد رد SNMP حديث من هذا العنوان؛ أعد مقارنة زمن القياس.","Recent SNMP response from this address; compare sample times."),fontSize=12.sp,color=Ui.Muted)
+                            }
                             Text(doctorAdvice(finding.node.kind),fontSize=13.sp)
                         }
                     }

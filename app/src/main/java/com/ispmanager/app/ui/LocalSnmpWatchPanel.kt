@@ -82,7 +82,7 @@ internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,encryp
                         }catch(e:CancellationException){throw e}
                         catch(_:Exception){null}
                         if(!valid())throw CancellationException("LAN changed")
-                        if(report!=null)onEvidence(DoctorSnmpEvidence(device,report,android.os.SystemClock.elapsedRealtime(),encrypted))
+                        if(report!=null)onEvidence(DoctorSnmpEvidence(device,report,android.os.SystemClock.elapsedRealtime(),encrypted,checkNotNull(sessionNetwork).networkHandle))
                         val reading=snmpWatchReading(report)
                         val step=snmpWatchStep(state[device.host]?:SnmpWatchState(),reading,limits)
                         state[device.host]=step.state
@@ -105,7 +105,7 @@ internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,encryp
         Text(phrase("تعمل أثناء فتح هذه الشاشة داخل LAN فقط. التنبيه بعد قراءتين متتاليتين؛ الحدود قابلة للتعديل حسب نوع الجهاز.",
             "Runs only while this screen is open on the LAN. Alerts require two consecutive samples; adjust thresholds for the device."),fontSize=13.sp,color=Ui.Muted)
         if(!running){
-            Text(phrase("اختر حتى 4 أجهزة تستخدم Community واحدة","Select up to 4 devices sharing one community"))
+            Text(phrase("اختر حتى 4 أجهزة تستخدم بيانات قراءة واحدة","Select up to 4 devices sharing read-only credentials"))
             Column(Modifier.heightIn(max=200.dp).verticalScroll(rememberScrollState())){
                 targets.forEach{t->
                     Row(verticalAlignment=Alignment.CenterVertically){
