@@ -126,6 +126,25 @@ test('all hub adapters reserve router keys before async enrollment and reject fo
   try{assert.equal((await enroll(rb,tb,key(11))).status,409);}finally{release();}
   assert.equal((await first).status,200);
   assert.equal((await enroll(rb,tb,key(12))).status,200);
+  const o=await f.owner(),oldToken=f.db.prepare('SELECT router_token_hash FROM routers WHERE id=?').get(ra).router_token_hash;
+  let removalStarted,finishRemoval;
+  const started=new Promise(r=>removalStarted=r),resume=new Promise(r=>finishRemoval=r);
+  const remove=hub.removePeer.bind(hub);
+  hub.removePeer=async p=>{if(p.publicKey===key(11)){removalStarted();await resume;}return remove(p);};
+  const fresh=(await f.call('POST','/routers/'+ra+'/enroll',{},a.headers)).body.enroll_token;
+  const retry=(await f.call('POST','/routers/'+rb+'/enroll',{},b.headers)).body.enroll_token;
+  const rotating=enroll(ra,fresh,key(14));await started;
+  try{
+    assert.equal((await enroll(rb,retry,key(11))).status,409);
+    assert.equal((await f.call('DELETE','/owner/api/routers/'+ra,undefined,{Cookie:o.cookie})).status,409);
+    assert.ok(oldToken);
+    assert.equal(f.db.prepare('SELECT router_token_hash FROM routers WHERE id=?').get(ra).router_token_hash,null);
+  }finally{finishRemoval();}
+  assert.equal((await rotating).status,200);
+  assert.equal((await enroll(rb,retry,key(11))).status,409);
+  hub.removePeer=async()=>{throw Error('hub unavailable');};
+  assert.equal((await f.call('DELETE','/owner/api/routers/'+ra,undefined,{Cookie:o.cookie})).status,502);
+  assert.equal((await f.call('GET','/routers/'+ra,undefined,a.headers)).status,200);
   assert.equal((await f.call('GET','/routers/'+rb,undefined,a.headers)).status,404);
   assert.equal((await f.call('DELETE','/routers/'+rb,undefined,a.headers)).status,404);
 });

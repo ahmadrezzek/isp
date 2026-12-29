@@ -161,7 +161,7 @@ export function createApp(db, cfg, wgAdapter) {
   const removal = removals(db);
   const push=pushService(db,cfg,releases.active);
   const failedLogins=loginFailures(db);
-  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions, failedLogins, controls });
+  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions, failedLogins, controls, changingRouters });
   const webRoutes = createWebRoutes(db, cfg, releases, analytics);
 
   // Constant-time check of the owner's admin key.
@@ -881,8 +881,19 @@ export function createApp(db, cfg, wgAdapter) {
                 .get(publicKey,publicKey,router.id,publicKey))return err(res,409,'key unavailable');
             // Reserve the key for this router before asynchronous hub operations on ALL adapters.
             const claim=sha256(token(32));expectedHash=claim;
-            if(!db.prepare('UPDATE routers SET public_key=?,enroll_hash=? WHERE id=? AND enroll_hash=?')
-                .run(publicKey,claim,router.id,sha256(raw)).changes)return err(res,409,'enrollment changed');
+            let blockedOld=false;
+            db.exec('BEGIN IMMEDIATE');
+            try{
+              if(!db.prepare('UPDATE routers SET public_key=?,enroll_hash=?,router_token_hash=NULL WHERE id=? AND enroll_hash=?')
+                  .run(publicKey,claim,router.id,sha256(raw)).changes){
+                db.exec('ROLLBACK');return err(res,409,'enrollment changed');
+              }
+              // Do not let another account claim the old key while it is being removed from the hub.
+              // Successful rotations retire this key; only a confirmed rollback may restore it.
+              if(router.public_key&&router.public_key!==publicKey)
+                blockedOld=!!db.prepare('INSERT OR IGNORE INTO wg_blocked(pub) VALUES(?)').run(router.public_key).changes;
+              db.exec('COMMIT');
+            }catch(e){db.exec('ROLLBACK');throw e;}
             const current=()=>db.prepare('SELECT 1 FROM routers WHERE id=? AND account_id=? AND serial IS ? AND enroll_hash=? AND public_key=?')
               .get(router.id,router.account_id,router.serial,claim,publicKey);
             let removedOld=false;
@@ -902,8 +913,13 @@ export function createApp(db, cfg, wgAdapter) {
                   try{await wgAdapter.removePeer({publicKey});}catch{return err(res,503,'hub cleanup required');}
                 }
                 if(current()){
-                  db.prepare('UPDATE routers SET public_key=?,enroll_hash=? WHERE id=? AND enroll_hash=?')
-                    .run(router.public_key,sha256(raw),router.id,claim);
+                  db.exec('BEGIN IMMEDIATE');
+                  try{
+                    db.prepare('UPDATE routers SET public_key=?,enroll_hash=?,router_token_hash=? WHERE id=? AND enroll_hash=?')
+                      .run(router.public_key,sha256(raw),router.router_token_hash,router.id,claim);
+                    if(blockedOld)db.prepare('DELETE FROM wg_blocked WHERE pub=?').run(router.public_key);
+                    db.exec('COMMIT');
+                  }catch(e){db.exec('ROLLBACK');throw e;}
                   if(removedOld&&router.public_key&&slots.eligible(db,router)?.status==='active'){
                     try{await wgAdapter.addPeer({publicKey:router.public_key,tunnelIp:router.tunnel_ip});}catch{/* reconciliation needed */}
                   }
