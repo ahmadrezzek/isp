@@ -18,39 +18,26 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 internal fun WanOptions(vm:AppViewModel) {
     val context=LocalContext.current
     val prefs=remember { context.getSharedPreferences("wan_overlay",0) }
-    var show by remember { mutableStateOf(prefs.getBoolean("show",false)) }
+    var allowed by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var both by remember { mutableStateOf(prefs.getBoolean("both",true)) }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    var pending by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     DisposableEffect(owner, context) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && (pending || show)) {
-                show = Settings.canDrawOverlays(context)
-                prefs.edit().putBoolean("show",show).apply()
-                pending = false
-            }
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME)
+                allowed = Settings.canDrawOverlays(context)
         }
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
-    Row(verticalAlignment=Alignment.CenterVertically){
-        Text("Draggable WAN indicator",modifier=Modifier.weight(1f))
-        Switch(checked=show,onCheckedChange={ on ->
-            if(on && !Settings.canDrawOverlays(context)) {
-                pending = true
-                runCatching {
-                    context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:" + context.packageName)))
-                }.recoverCatching {
-                    context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
-                }.onFailure {
-                    pending = false
-                    vm.message.value = it.message
-                }
-            } else { show=on; prefs.edit().putBoolean("show",on).apply() }
-        })
+    if (!allowed) {
+        Text("Allow display over other apps to show WAN speed.",color=Ui.Muted)
+        OutlinedButton(onClick={
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:" + context.packageName)))
+            }.onFailure { vm.message.value=it.message }
+        }) { Text("Grant overlay permission") }
     }
-    if(show) {
+    if(allowed) {
         Row(verticalAlignment=Alignment.CenterVertically){
             Text("Show upload too",modifier=Modifier.weight(1f))
             Switch(checked=both,onCheckedChange={both=it;prefs.edit().putBoolean("both",it).apply()})
@@ -62,10 +49,10 @@ internal fun WanOptions(vm:AppViewModel) {
                 values.forEachIndexed { i,n -> FilterPill(labels[i],choice==n){choice=n;prefs.edit().putInt(key,n).apply()} }
             }
         }
-        choices("font","Font size",listOf(13,16,20),listOf("13","16","20"))
+        choices("font","Font size",listOf(11,13,16,20),listOf("11","13","16","20"))
         choices("opacity","Background opacity",listOf(160,65,230),listOf("63%","25%","90%"))
         choices("color","Text color",listOf(Color.WHITE,Color.CYAN,Color.GREEN),listOf("⚪","🔵","🟢"))
-        Text("Drag the indicator to move it. It uses the live WAN service.",color=Ui.Muted)
+        Text("Drag the indicator below the status bar to move it.",color=Ui.Muted)
     }
 }
 

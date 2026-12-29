@@ -17,7 +17,11 @@ android {
     defaultConfig {
         buildConfigField("boolean", "HAS_FIREBASE", hasFirebase.toString())
         applicationId = "com.ispmanager.app"
-        minSdk = 26
+        minSdk = 31
+        // One universal APK; preserve the current package and signing identity.
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+        }
         targetSdk = 35
         // A release build passes -PversionCode and -PversionName (see .github/workflows/release-apk.yml).
         // Every other build keeps the old values.

@@ -157,9 +157,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
         speedOn = on
         if (on || prefs.enabled) MonitorService.start(context) else MonitorService.stop(context)
     }
-    val speedPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) setSpeed(true) else vm.message.value = tr("Allow notifications for WAN speed")
-    }
+
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) vm.message.value = tr("Notifications are blocked. Alerts will be recorded but not shown.")
         startAlerts()
@@ -302,15 +300,15 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
             CollectorOptions(vm)
             SectionCard("Live WAN speed") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Show download speed in the status bar and both rates in the notification.", modifier = Modifier.weight(1f), fontSize = 14.sp)
+                    Text("Show WAN speed below the status bar, near the battery.", modifier = Modifier.weight(1f), fontSize = 14.sp)
                     Switch(checked = speedOn, onCheckedChange = { on ->
-                        if (on && Build.VERSION.SDK_INT >= 33 &&
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-                            speedPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        else setSpeed(on)
+                        setSpeed(on)
                     })
                 }
-                if(speedOn) WanOptions(vm)
+                if(speedOn) {
+                    WanOptions(vm)
+                    Text("Android may show a silent service notification without speed values.",color=Ui.Muted,fontSize=12.sp)
+                }
             }
             SectionCard("Background alerts") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
