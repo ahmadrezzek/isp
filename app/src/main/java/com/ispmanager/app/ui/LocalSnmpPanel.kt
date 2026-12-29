@@ -38,6 +38,7 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
         var busy by remember { mutableStateOf(false) }
         var result by remember { mutableStateOf<SnmpReport?>(null) }
         var includePorts by remember { mutableStateOf(true) }
+        var includeNeighbors by remember { mutableStateOf(true) }
         var error by remember { mutableStateOf(false) }
         val selected=targets.firstOrNull{it.host==target?.host}
         LaunchedEffect(trigger,enabled,selected,owner) {
@@ -46,7 +47,7 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 if(!busy) return@repeatOnLifecycle
                 try {
-                    val row=readLocalSnmpReport(context,selected.host,community,includePorts) {
+                    val row=readLocalSnmpReport(context,selected.host,community,includePorts,includeNeighbors) {
                         currentAllowed() && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
                     }
                     result=row;error=false
@@ -80,6 +81,10 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
                 Checkbox(includePorts,{includePorts=it},enabled=!busy)
                 Text(phrase("قراءة المنافذ أيضاً","Read interfaces too"))
             }
+            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                Checkbox(includeNeighbors,{includeNeighbors=it},enabled=!busy)
+                Text(phrase("اكتشاف الأجهزة المجاورة LLDP","Discover LLDP neighbors"))
+            }
             Button(onClick={busy=true;result=null;error=false;trigger++},enabled=selected!=null && community.isNotBlank() && consent && !busy,
                 modifier=Modifier.fillMaxWidth()){Text(phrase("قراءة الجهاز","Read device"))}
             if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -89,6 +94,19 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
                 Text(phrase("اسم الجهاز","Device name")+": "+it.name.ifBlank{"—"})
                 Text(phrase("الوصف","Description")+": "+it.description.ifBlank{"—"})
                 Text(phrase("مدة التشغيل","Uptime")+": "+(it.uptimeTicks?.let{t->"${t/100/3600}h ${t/100/60%60}m"}?:"—"))
+                if(report.neighborsRequested) {
+                    HorizontalDivider()
+                    Text(phrase("خريطة الربط المكتشف","Discovered links"),fontSize=18.sp)
+                    Text(it.name.ifBlank{selected?.name.orEmpty()},fontSize=16.sp)
+                    if(report.neighbors.isEmpty()) Text(phrase("لا توجد علاقات LLDP مقروءة؛ قد لا يدعم الجهاز LLDP أو تكون غير مفعلة.","No LLDP links read; LLDP may be unsupported or disabled."),color=Ui.Muted,fontSize=13.sp)
+                    report.neighbors.forEach { neighbor ->
+                        Text("  │  "+neighbor.localLabel,color=Ui.Muted,fontSize=13.sp)
+                        Text("  └── "+neighbor.remoteName,fontSize=15.sp)
+                        if(neighbor.remotePort.isNotBlank()) Text("         "+neighbor.remotePort,color=Ui.Muted,fontSize=12.sp)
+                    }
+                    if(report.neighborsIncomplete)Text(phrase("نتائج LLDP جزئية أو غير متاحة.","LLDP results partial or unavailable."),color=Ui.Muted)
+                    Text(phrase("علاقات أبلغ عنها الجهاز؛ لا تؤكد حالة الاتصال ولا تغير الخريطة المحفوظة.","Device-reported links; not live reachability and do not change the saved map."),color=Ui.Muted,fontSize=12.sp)
+                }
                 if(report.portsIncomplete) Text(phrase("قراءة المنافذ جزئية أو غير متاحة.","Interface scan partial or unavailable."),color=Ui.Muted)
                 if(report.ports.isNotEmpty()) {
                     HorizontalDivider()

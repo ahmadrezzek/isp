@@ -43,6 +43,17 @@ class LocalSnmpTest {
         assertEquals(100L,row.uptimeTicks)
         assertThrows(IllegalArgumentException::class.java){SnmpGet.parse(reply,8,community)}
     }
+    @Test fun lldpUsesThreePartIndexAndDoesNotAssumeIfIndex() {
+        val suffix=snmpOid(1,3,200,17,300).copyOfRange(1,snmpOid(1,3,200,17,300).size)
+        val full=lldpChassisOid+suffix
+        assertEquals(listOf(200L,17L,300L),lldpRowIndex(full))
+        assertNull(lldpRowIndex(lldpChassisOid+byteArrayOf(1,2)))
+        assertNull(lldpRowIndex(lldpChassisOid+byteArrayOf(1,0,2)))
+        assertNull(lldpRowIndex(lldpChassisOid+byteArrayOf(1,2,3,4)))
+        assertTrue(lldpRemoteOid(9,suffix).contentEquals(snmpOid(1,0,8802,1,1,2,1,4,1,1,9,200,17,300)))
+        val mac=SnmpValue(full,4,byteArrayOf(0,1,2,3,4,0xff.toByte()))
+        assertEquals("00:01:02:03:04:FF",lldpIdentifier(mac,true))
+    }
     @Test fun rejectsWrongOrMalformedReply() {
         assertThrows(IllegalArgumentException::class.java){SnmpGet.parse(byteArrayOf(0x30,0x7f),1,byteArrayOf(1))}
         assertThrows(IllegalArgumentException::class.java){SnmpGet.parse(SnmpGet.request(5,byteArrayOf(1)),5,byteArrayOf(1))}
