@@ -69,6 +69,21 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
         var live by remember { mutableStateOf(MapLive()) }
         var editMode by rememberSaveable { mutableStateOf(false) }
         var full by rememberSaveable { mutableStateOf(false) }
+        var technician by rememberSaveable { mutableStateOf(false) }
+        val outside by vm.outside.collectAsStateWithLifecycle()
+        val localSnmp = route == "Local network" && !outside
+        val targets = remember(towers, sectors, receivers, id) {
+            val rows = mutableListOf<SnmpTarget>()
+            vm.activeConn()?.let { rows += SnmpTarget(it.name, it.host) }
+            towers.forEach { t ->
+                rows += SnmpTarget(t.txName,t.txIp)
+                rows += SnmpTarget(t.rxName,t.rxIp)
+                if (t.towerIp.isNotBlank()) rows += SnmpTarget(t.name,t.towerIp)
+            }
+            sectors.forEach { rows += SnmpTarget(it.name,it.key.substringAfter('|')) }
+            receivers.forEach { rows += SnmpTarget(it.name,it.host) }
+            rows.filter { snmpPrivateIp(it.host) }.distinctBy { it.host }
+        }
         val owner = LocalLifecycleOwner.current
         val connected = route == "Local network" || route == "Connected via VPN"
         LaunchedEffect(towers, connected, owner, refresh) {
@@ -149,14 +164,22 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
         }
         Column(Modifier.fillMaxSize()) {
             if (!full || editMode) Bar(phrase("خريطة الشبكة", "Network map"), onBack = {
-                if (editMode) editMode = false else onBack()
+                if (technician) technician = false else if (editMode) editMode = false else onBack()
             }, actions = {
-                if (!editMode) TextButton(onClick = { refresh++ }) { Text(phrase("تحديث", "Refresh")) }
-                TextButton(onClick = { editMode = !editMode; full = false }) {
+                if (!editMode && !technician) TextButton(onClick = { refresh++ }) { Text(phrase("تحديث", "Refresh")) }
+                if (!editMode) TextButton(onClick = { technician = !technician; full = false }) {
+                    Text(if (technician) phrase("الخريطة","Map") else phrase("الفني","Tech"))
+                }
+                TextButton(onClick = { editMode = !editMode; technician = false; full = false }) {
                     Text(if (editMode) phrase("الخريطة", "Map") else phrase("إعداد", "Edit"))
                 }
             })
-            if (editMode) {
+            if (technician) {
+                LocalSnmpPanel(targets, localSnmp) {
+                    vm.routeState.value == "Local network" && !vm.outside.value &&
+                        vm.activeId.value == id && context.accountFile("map") == accountScope
+                }
+            } else if (editMode) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(phrase("إظهار الصحون المستقبلة", "Show receiver dishes"), modifier = Modifier.weight(1f))
                     Switch(checked = showReceivers, onCheckedChange = { showReceivers = it })
