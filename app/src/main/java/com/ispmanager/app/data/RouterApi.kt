@@ -234,7 +234,12 @@ class RouterApi(
     suspend fun kick(username: String) {
         for (o in objects(call("GET", "/ppp/active?name=${enc(username)}"))) {
             val id = o.optString(".id")
-            if (id.isNotBlank()) call("DELETE", "/ppp/active/$id")
+            // Do not trust a filtered list blindly; RouterOS can ignore unsupported query parameters.
+            if (o.optString("name")==username && Regex("^\\*[A-Fa-f0-9]+$").matches(id)) {
+                val live=singletonReply(call("GET","/ppp/active/$id"))
+                check(live.optString(".id")==id && live.optString("name")==username) {"PPP session changed; refresh before disconnecting"}
+                call("DELETE", "/ppp/active/$id")
+            }
         }
     }
 

@@ -225,6 +225,8 @@ class MonitorService : Service() {
 
         val store = com.ispmanager.app.data.SalesStore.forRouter(this,router.id)
         try { store.recordCards(api.listCards()) } catch(e:com.ispmanager.app.data.RouterUnreachable){return} catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { /* no hotspot on this router */ }
+        // Do not issue a completed report while a financial write remains unresolved or the ledger is unreadable.
+        if(store.hasLedgerIssue() || store.unassignedLegacy || store.pendingPayment()!=null)return
         if(scopeName!=accountFile("report_times_"+router.id) || ConnectionStore(this).loadActiveId()!=router.id)return
         val unit = com.ispmanager.app.data.CardTemplate(this).unit()
         if (dayDue) {
@@ -240,9 +242,8 @@ class MonitorService : Service() {
     private fun salesLine(list: List<com.ispmanager.app.data.SaleEntry>, unit: String): String {
         val hs = list.filter { it.kind == com.ispmanager.app.data.SaleEntry.HOTSPOT }
         val bb = list.filter { it.kind != com.ispmanager.app.data.SaleEntry.HOTSPOT }
-        fun f(d: Double) = com.ispmanager.app.data.CommentCodec.fmtFee(d)
-        return tr("Hotspot: %s cards, %s", hs.size, hs.groupBy{it.currency}.map{(u,rows)->f(rows.sumOf{it.amount})+" "+u}.joinToString().ifBlank{"0"}) + "\n" +
-            tr("Broadband")+" ("+bb.size+") "+bb.groupBy{it.currency}.map{(u,rows)->com.ispmanager.app.data.priced(rows.sumOf{it.amount},u)}.joinToString().ifBlank{"0"}
+        return tr("Hotspot: %s cards, %s", hs.size, hs.groupBy{it.currency}.map{(u,rows)->com.ispmanager.app.data.salesTotal(rows,u)}.joinToString().ifBlank{"0"}) + "\n" +
+            tr("Broadband")+" ("+bb.size+") "+bb.groupBy{it.currency}.map{(u,rows)->com.ispmanager.app.data.salesTotal(rows,u)}.joinToString().ifBlank{"0"}
     }
 
     private fun sendReport(title: String, text: String, id: Int,tag:String) {

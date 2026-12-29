@@ -235,7 +235,7 @@ fun DashboardScreen(
                 val todays = salesList.filter { it.date == today.toString() }
                 val (hs, bb) = todays.partition { it.kind == com.ispmanager.app.data.SaleEntry.HOTSPOT }
                 fun totals(entries:List<com.ispmanager.app.data.SaleEntry>)=entries.groupBy{it.currency}
-                    .map{(unit,rows)->com.ispmanager.app.data.priced(rows.sumOf{it.amount},unit)}
+                    .map{(unit,rows)->com.ispmanager.app.data.salesTotal(rows,unit)}
                     .joinToString(" · ").ifBlank{"0"}
                 @Composable fun line(label:String, value:String, tint:Color, open:()->Unit) {
                     Row(Modifier.fillMaxWidth().clickable(onClick=open).padding(vertical=3.dp),
