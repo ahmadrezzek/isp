@@ -232,6 +232,14 @@ function migrate(db) {
   const vcols = db.prepare('PRAGMA table_info(vpn_peers)').all().map((c) => c.name);
   if (!vcols.includes('on_hub')) db.exec('ALTER TABLE vpn_peers ADD COLUMN on_hub INTEGER NOT NULL DEFAULT 1');
   if (!vcols.includes('access_sig')) db.exec('ALTER TABLE vpn_peers ADD COLUMN access_sig TEXT');
+  // Keep revoked rows until the hub confirms removal. No cascading FK to devices: deletion must
+  // invalidate entitlement immediately, without losing the key/address needed to retry removal.
+  if (!vcols.includes('device_id')) db.exec('ALTER TABLE vpn_peers ADD COLUMN device_id INTEGER');
+  if (!vcols.includes('session_hash')) db.exec('ALTER TABLE vpn_peers ADD COLUMN session_hash TEXT');
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS vpn_one_peer_per_device ON vpn_peers(device_id) WHERE device_id IS NOT NULL;
+    CREATE VIEW IF NOT EXISTS vpn_bound_peers AS SELECT p.* FROM vpn_peers p JOIN devices d
+      ON d.id=p.device_id AND d.account_id=p.account_id AND d.token_hash=p.session_hash;`);
+
   // The last time the router offered a backup that the server could read (stored or not).
   if (!db.prepare('PRAGMA table_info(routers)').all().some((c) => c.name === 'backup_checked_at')) {
     db.exec('ALTER TABLE routers ADD COLUMN backup_checked_at TEXT');

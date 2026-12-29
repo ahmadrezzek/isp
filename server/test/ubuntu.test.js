@@ -19,7 +19,8 @@ function fixture(){
    INSERT INTO licences(account_id,serial,plan,starts_at,expires_at,created_at) VALUES (${id},'s${id}','x','2020-01-01','2099-12-31','2020');
    INSERT INTO routers(account_id,name,serial,tunnel_index,tunnel_ip,public_key,created_at)
    VALUES (${id},'x','s${id}',${id+1},'10.99.0.${id+1}','${key(id)}','2020');
-   INSERT INTO vpn_peers(account_id,tunnel_ip,public_key,created_at) VALUES (${id},'10.99.200.${id+1}','${key(id+2)}','2020');
+   INSERT INTO devices(account_id,client_id,name,token_hash,created_at,last_seen) VALUES (${id},'phone','phone','token${id}','2020','2020');
+   INSERT INTO vpn_peers(account_id,tunnel_ip,public_key,created_at,device_id,session_hash) VALUES (${id},'10.99.200.${id+1}','${key(id+2)}','2020',${id},'token${id}');
   `);
  }
  return {cfg,db};
@@ -82,8 +83,8 @@ test('authenticated owner manages both roles; authorization and isolation surviv
  assert.equal((await enroll(key(7))).status,200);
  assert.ok(live.some(r=>r.pub===key(7)));
  assert.equal((await enroll(key(6))).status,401);
- assert.equal((await server.vpnAccess.register({id:1},key(2))).status,403);
- assert.equal((await server.vpnAccess.register({id:1},key(6))).status,200);
+ assert.equal((await server.vpnAccess.register({id:1},key(2),db.prepare("SELECT * FROM devices WHERE id=1").get())).status,403);
+ assert.equal((await server.vpnAccess.register({id:1},key(6),db.prepare("SELECT * FROM devices WHERE id=1").get())).status,200);
  assert.ok(live.some(r=>r.pub===key(6)));
 });
 
@@ -161,4 +162,18 @@ test('router list uses one statement, returns newest sample and keeps unassigned
  db.exec("UPDATE licences SET status='pending',pending_days=2,expires_at='' WHERE account_id=1");
  assert.equal(listRouters(db,1)[0].licence_state,'pending');
  assert.equal(listRouters(db,1)[0].licence_expires_at,null);
+});
+
+
+test('Ubuntu excludes revoked and legacy phone sessions but keeps addresses until confirmed removal',async t=>{
+ const {cfg,db}=fixture(); t.after(()=>db.close());
+ let fail=false,live=[];
+ const hub=new UbuntuAdapter(cfg,db,async rows=>{if(fail)throw Error('down');live=rows});
+ await hub.sync();assert.equal(live.length,4);
+ db.exec("DELETE FROM devices WHERE id=1;UPDATE vpn_peers SET session_hash=NULL WHERE account_id=2");
+ assert.deepEqual(desired(db).map(r=>r.role),['router','router']);
+ fail=true;await assert.rejects(hub.sync());
+ assert.equal(db.prepare('SELECT count(*) n FROM vpn_peers').get().n,2);
+ fail=false;await hub.sync();assert.equal(live.length,2);
+ assert.equal(db.prepare('SELECT count(*) n FROM vpn_peers').get().n,0);
 });

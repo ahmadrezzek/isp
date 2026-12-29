@@ -695,7 +695,7 @@
       try {
         const r = await api('POST', `/accounts/${accountId}/password`, { password: pass.value });
         pass.value = '';
-        say(r.message);
+        say(r.vpn_pending?'تم تغيير كلمة المرور وإنهاء الجلسات؛ إلغاء مفاتيح VPN قيد إعادة المحاولة.':r.message,!!r.vpn_pending);
       } catch (err) { say(err.message, true); }
     });
     return el('div', { class: 'lic row' }, pass, btn);
@@ -797,13 +797,13 @@
     const save=el('button',{type:'button',text:'حفظ الحد'});
     const reset=el('button',{type:'button',class:'ghost',text:'الافتراضي ('+d.default_limit+')'});
     async function changeDevice(path,body){
-      try{await api('POST','/accounts/'+a.id+'/'+path,body);await openAccount(a.id);say('تم تحديث أجهزة الحساب')}
+      try{const r=await api('POST','/accounts/'+a.id+'/'+path,body);await openAccount(a.id);say(r.vpn_pending?'أُلغيت الجلسة؛ إلغاء مفتاح VPN قيد إعادة المحاولة.':path==='end-session'?'تم إنهاء الجلسة وإلغاء اتصال VPN المرتبط بها.':'تم تحديث أجهزة الحساب',!!r.vpn_pending)}
       catch(e){say(e.message,true)}
     }
     save.onclick=()=>{if(cap.reportValidity()&&cap.value)changeDevice('device-limit',{limit:Number(cap.value)})};
     reset.onclick=()=>changeDevice('device-limit',{limit:null});
     people.append(el('div',{class:'row'},'الأجهزة المسموحة',cap,save,reset),
-      el('p',{class:'muted',text:'المستخدم '+d.devices.length+' من '+(a.device_limit??d.default_limit)+' · إنهاء الجلسة يحرّر مكانًا ولا يلغي مفتاح VPN.'}));
+      el('p',{class:'muted',text:'المستخدم '+d.devices.length+' من '+(a.device_limit??d.default_limit)+' · إنهاء الجلسة يحرّر مكانًا ويلغي مفتاح VPN المرتبط بها.'}));
     if (!d.devices.length) people.append(el('p', { class: 'muted', text: 'لا يوجد جهاز مسجّل الدخول.' }));
     for (const dev of d.devices) {
       const end=el('button',{class:'ghost',type:'button',text:'إنهاء الجلسة'});

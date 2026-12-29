@@ -335,7 +335,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       if (action==='disable') db.prepare('INSERT OR IGNORE INTO wg_blocked(pub) VALUES(?)').run(row.public_key);
       if (action==='enable') db.prepare('DELETE FROM wg_blocked WHERE pub=?').run(row.public_key);
       if (action==='remove') {
-        if (role==='phone') db.prepare('DELETE FROM vpn_peers WHERE id=?').run(id);
+        if (role==='phone') db.prepare('UPDATE vpn_peers SET session_hash=NULL WHERE id=?').run(id);
         else db.prepare('UPDATE routers SET public_key=NULL, enrolled_at=NULL, enroll_hash=NULL, enroll_expires=NULL, router_token_hash=NULL WHERE id=?').run(id);
       }
       audit(accountId,actor,'wg.'+action,role+' '+row.tunnel_ip);
@@ -353,6 +353,8 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
         if(!Number.isSafeInteger(body?.device) || !db.prepare('DELETE FROM devices WHERE account_id=? AND id=?').run(id,body.device).changes)
           return fail(res,404,'الجلسة غير موجودة'),true;
         audit(id,actor,'device.logout',String(body.device));
+        const syncResult=await vpnAccess?.syncSoon(id);
+        return send(res,200,{ok:true,vpn_pending:!!vpnAccess&&syncResult?.failures!==0}),true;
       }else{
         const value=body?.limit;
         if(value!==null&&(!Number.isSafeInteger(value)||value<1))return fail(res,400,'أدخل عددًا صحيحًا موجبًا'),true;
@@ -522,7 +524,8 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       // Sign the client out everywhere after a password reset.
       db.prepare('DELETE FROM devices WHERE account_id = ?').run(accountId);
       audit(accountId, actor, 'account.password_reset', 'password reset by owner');
-      send(res, 200, { message: 'password changed; the client is signed out on all devices' });
+      const syncResult=await vpnAccess?.syncSoon(accountId);
+      send(res, 200, { message: 'password changed; the client is signed out on all devices',vpn_pending:!!vpnAccess&&syncResult?.failures!==0 });
       return true;
     }
 

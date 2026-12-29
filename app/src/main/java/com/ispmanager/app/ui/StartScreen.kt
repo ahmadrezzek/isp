@@ -133,7 +133,7 @@ fun RouteMonitor(vm:AppViewModel) {
                 }
                 return "VPN permission required"
             }
-            withContext(Dispatchers.IO){if(!PhoneVpn.isUp(ctx)) PhoneVpn.up(ctx,session)}
+            withContext(Dispatchers.IO){PhoneVpn.up(ctx,session)}
             for(i in 0..2) {
                 if(i>0) delay(900)
                 if(probe(c.copy(host=ip),binding=binding)) {

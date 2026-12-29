@@ -207,6 +207,7 @@ export function createApp(db, cfg, wgAdapter) {
     const now = nowIso();
     if (existing) {
       db.prepare('UPDATE devices SET token_hash = ?, name = ?, last_seen = ?, client_id=? WHERE id = ?').run(h, deviceName, now, clientId, existing.id);
+      if(existing.token_hash!==h) vpnAccess.syncSoon(account.id);
     } else {
       db.prepare('INSERT INTO devices (account_id, client_id, name, token_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)').run(account.id, clientId, deviceName, h, now, now);
     }
@@ -352,7 +353,10 @@ export function createApp(db, cfg, wgAdapter) {
           WHERE w.digest=? AND w.client_id=? AND w.expires>?`).get(sha256(ticket),clientId,Date.now());
         if (!account || account.disabled) return err(res,401,'invalid activation');
         if (body.cancel === true) {
-          if (account.issued_hash) db.prepare('DELETE FROM devices WHERE token_hash=?').run(account.issued_hash);
+          if (account.issued_hash) {
+            db.prepare('DELETE FROM devices WHERE token_hash=?').run(account.issued_hash);
+            vpnAccess.syncSoon(account.id);
+          }
           db.prepare('DELETE FROM activation_wait WHERE digest=?').run(sha256(ticket));
           return ok(res,{cancelled:true});
         }
@@ -454,7 +458,8 @@ export function createApp(db, cfg, wgAdapter) {
       if (method === 'DELETE' && parts[0] === 'auth' && parts[1] === 'device') {
         if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
         db.prepare('DELETE FROM devices WHERE id = ?').run(req.device.id);
-        return ok(res, { message: 'device revoked' });
+        const syncResult=await vpnAccess.syncSoon(req.account.id);
+        return ok(res, { message: 'device revoked', vpn_pending:syncResult?.failures!==0 });
       }
 
       // ---- account info ------------------------------------------------------------
@@ -614,7 +619,7 @@ export function createApp(db, cfg, wgAdapter) {
         const pub = String(body.public_key ?? '');
         if (!/^[A-Za-z0-9+/]{43}=$/.test(pub)) return err(res, 400, 'invalid public key');
         // Only an account with an active licence may use the VPN; vpn.js adds or restores the phone on the hub.
-        const reg = await vpnAccess.register(req.account, pub);
+        const reg = await vpnAccess.register(req.account, pub, req.device);
         if (reg.error) return err(res, reg.status, reg.error);
         return ok(res, {
           tunnel_ip: reg.tunnelIp,

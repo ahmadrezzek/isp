@@ -53,8 +53,8 @@ function makeClient({ phone = false } = {}) {
   if (phone) {
     out.phoneKey = Buffer.alloc(32, 200 + n).toString('base64');
     out.phoneIp = `10.99.200.${n + 1}`;
-    db.prepare('INSERT INTO vpn_peers (account_id, public_key, tunnel_ip, created_at, on_hub, access_sig) VALUES (?, ?, ?, ?, 1, ?)')
-      .run(accountId, out.phoneKey, out.phoneIp, nowIso(), `10.99.0.${100 + n}`);
+    db.prepare('INSERT INTO vpn_peers (account_id, public_key, tunnel_ip, created_at, on_hub, access_sig, device_id, session_hash) VALUES (?, ?, ?, ?, 1, ?, ?, ?)')
+      .run(accountId, out.phoneKey, out.phoneIp, nowIso(), `10.99.0.${100 + n}`, db.prepare('SELECT id FROM devices WHERE account_id=?').get(accountId).id, sha256(client));
     hub.peers.set(out.phoneKey, { tunnelIp: out.phoneIp, comment: `phone ${email}` });
     hub.access.set(out.phoneIp, new Set([`10.99.0.${100 + n}`]));
   }
