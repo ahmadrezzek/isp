@@ -2,11 +2,7 @@ name: Release APK (signed)
 
 # Builds the app in release mode and signs it with the key kept in the repository's GitHub secrets.
 # Nothing secret is written to the repository or to the log. See docs/release-signing.md.
-#
-#   mode = real  signs with your key (secrets ARAMTEK_KEYSTORE_BASE64, ARAMTEK_KEYSTORE_PASSWORD,
-#                ARAMTEK_KEY_ALIAS, ARAMTEK_KEY_PASSWORD). Use this for the file you give to customers.
-#   mode = test  signs with a throwaway key created inside the runner and thrown away with it. It only proves
-#                that the build, signing and verification work. Never distribute that file.
+# Only the existing official ARAM-TEK signing certificate is accepted.
 
 on:
   workflow_dispatch:
@@ -15,11 +11,6 @@ on:
         description: "Version shown to users, for example 1.0.5"
         required: true
         default: "1.0.0"
-      mode:
-        description: "real = your key, test = throwaway key to check the pipeline"
-        type: choice
-        options: [real, test]
-        default: real
 
 permissions:
   contents: read
@@ -29,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VERSION_NAME: ${{ inputs.version_name }}
-      MODE: ${{ inputs.mode }}
+      OFFICIAL_SIGNER_SHA256: 3ece90c4ebcd35fabe7e0a0dd4c5e04b226d0d03f8377c6f7b1b3b2332842593
     steps:
       - name: Check the inputs
         run: |
@@ -39,7 +30,6 @@ jobs:
           fi
 
       - name: Check the signing secrets exist
-        if: env.MODE == 'real'
         env:
           S_FILE: ${{ secrets.ARAMTEK_KEYSTORE_BASE64 }}
           S_STORE: ${{ secrets.ARAMTEK_KEYSTORE_PASSWORD }}
@@ -52,7 +42,7 @@ jobs:
           [ -n "$S_ALIAS" ] || missing="$missing ARAMTEK_KEY_ALIAS"
           [ -n "$S_KEY" ]   || missing="$missing ARAMTEK_KEY_PASSWORD"
           if [ -n "$missing" ]; then
-            echo "::error::These GitHub secrets are not set:$missing. Create the key and add them first: docs/release-signing.md"
+            echo "::error::These GitHub secrets are not set:$missing. Restore the existing official signing secrets: docs/release-signing.md"
             exit 1
           fi
 
@@ -87,25 +77,13 @@ jobs:
           umask 077
           KS_FILE="$RUNNER_TEMP/aramtek-release.jks"
           echo "KS_FILE=$KS_FILE" >> "$GITHUB_ENV"
-          if [ "$MODE" = "real" ]; then
-            printf '%s' "$S_FILE" | base64 -d > "$KS_FILE"
-            echo "::add-mask::$S_STORE"; echo "::add-mask::$S_KEY"
-            {
-              echo "ARAMTEK_KEYSTORE_PASSWORD=$S_STORE"
-              echo "ARAMTEK_KEY_ALIAS=$S_ALIAS"
-              echo "ARAMTEK_KEY_PASSWORD=$S_KEY"
-            } >> "$GITHUB_ENV"
-          else
-            pw="$(openssl rand -hex 16)"
-            echo "::add-mask::$pw"
-            keytool -genkeypair -keystore "$KS_FILE" -storetype PKCS12 -alias test -keyalg RSA -keysize 2048 -validity 2 \
-              -storepass "$pw" -keypass "$pw" -dname "CN=THROWAWAY TEST KEY, O=not for distribution"
-            {
-              echo "ARAMTEK_KEYSTORE_PASSWORD=$pw"
-              echo "ARAMTEK_KEY_ALIAS=test"
-              echo "ARAMTEK_KEY_PASSWORD=$pw"
-            } >> "$GITHUB_ENV"
-          fi
+          printf '%s' "$S_FILE" | base64 -d > "$KS_FILE"
+          echo "::add-mask::$S_STORE"; echo "::add-mask::$S_KEY"
+          {
+            echo "ARAMTEK_KEYSTORE_PASSWORD=$S_STORE"
+            echo "ARAMTEK_KEY_ALIAS=$S_ALIAS"
+            echo "ARAMTEK_KEY_PASSWORD=$S_KEY"
+          } >> "$GITHUB_ENV"
           echo "ARAMTEK_KEYSTORE_FILE=$KS_FILE" >> "$GITHUB_ENV"
 
       - name: Build the release APK
@@ -121,10 +99,16 @@ jobs:
           apksigner="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
           "$apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/apksigner.txt"
           grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" "$RUNNER_TEMP/apksigner.txt" || { echo "::error::the APK is not signed with signature scheme v2"; exit 1; }
-          if grep -q "CN=Android Debug" "$RUNNER_TEMP/apksigner.txt"; then echo "::error::the APK carries the debug certificate"; exit 1; fi
-          if [ "$MODE" = "real" ] && grep -q "THROWAWAY TEST KEY" "$RUNNER_TEMP/apksigner.txt"; then echo "::error::a test key was used in real mode"; exit 1; fi
+          grep -Eq '^Number of signers: 1[[:space:]]*$' "$RUNNER_TEMP/apksigner.txt" || { echo "::error::Expected exactly one signer"; exit 1; }
+          mapfile -t fingerprints < <(sed -nE 's/^(Signer #[0-9]+|V[0-9]+(\.[0-9]+)? Signer:) certificate SHA-256 digest: *([a-fA-F0-9]{64})[[:space:]]*$/\3/p' "$RUNNER_TEMP/apksigner.txt")
+          if [ "${#fingerprints[@]}" -eq 0 ]; then echo "::error::Missing signer fingerprint"; exit 1; fi
+          for fingerprint in "${fingerprints[@]}"; do
+            if [ "${fingerprint,,}" != "$OFFICIAL_SIGNER_SHA256" ]; then
+              echo "::error::APK signer does not match the existing official ARAM-TEK certificate"
+              exit 1
+            fi
+          done
           name="ARAM-TEK-$VERSION_NAME"
-          if [ "$MODE" = "test" ]; then name="TEST-KEY-NOT-FOR-DISTRIBUTION-$name"; fi
           cp "$apk" "$RUNNER_TEMP/$name.apk"
           echo "APK_FILE=$RUNNER_TEMP/$name.apk" >> "$GITHUB_ENV"
           echo "APK_NAME=$name" >> "$GITHUB_ENV"
@@ -133,7 +117,6 @@ jobs:
             echo "- version name: \`$VERSION_NAME\`, version code: \`$((GITHUB_RUN_NUMBER + 100))\`"
             echo "- file SHA-256: \`$(sha256sum "$apk" | cut -d' ' -f1)\`"
             echo "- signer certificate: \`$(grep -m1 'certificate SHA-256 digest' "$RUNNER_TEMP/apksigner.txt" | sed 's/.*: //')\`"
-            if [ "$MODE" = "test" ]; then echo "- **signed with a throwaway key. Do not give this file to anyone.**"; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4

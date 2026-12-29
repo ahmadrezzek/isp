@@ -32,14 +32,10 @@ jobs:
         with:
           gradle-version: 8.9
 
-      - name: Build debug APK
-        run: gradle testDebugUnitTest assembleDebug --stacktrace
+      - name: Test and build unsigned release APK
+        run: gradle testDebugUnitTest assembleRelease --stacktrace
 
       - name: Verify universal APK and 16 KB support
-        run: python3 deploy/check-android-apk.py app/build/outputs/apk/debug/app-debug.apk
+        run: python3 deploy/check-android-apk.py app/build/outputs/apk/release/app-release-unsigned.apk
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: isp-manager-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+
