@@ -55,6 +55,7 @@ import com.ispmanager.app.data.tr
 
 sealed interface Screen {
     data object Home : Screen
+    data object NetworkMap : Screen
     /** Broadband: subscribers, speeds, payments, sales and the network, as tabs. */
     data object List : Screen
     data object Hotspot : Screen
@@ -252,8 +253,10 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                     onOpenAlerts = { vm.refreshEvents(); go(Screen.Alerts) },
                     onOpenSettings = { go(Screen.Settings) },
                     onOpenHotspot = { go(Screen.Hotspot) },
-                    onOpenSales = { setBbTab(3); go(Screen.List) }
+                    onOpenSales = { setBbTab(3); go(Screen.List) },
+                    onOpenNetworkMap = { go(Screen.NetworkMap) }
                 )
+                Screen.NetworkMap -> NetworkMapScreen(vm, onBack = { go(Screen.Home) })
                 Screen.List -> BroadbandScreen(
                     vm, bbTab, setBbTab, netTab, setNetTab,
                     onOpenSub = { go(Screen.Detail(it)) },
