@@ -649,6 +649,8 @@ describe('backup integrity and interrupted uploads',()=>{
     assert.equal(row.content_hash,sha256(Buffer.from(data)));
     assert.equal(row.size,Buffer.byteLength(data));
     assert.equal((await call('GET',`/routers/${r.id}/backups/${repaired.body.id}`,{headers:clientAuth(r),raw:true})).status,200);
+    db.prepare('UPDATE router_backups SET full_hash=? WHERE id=?').run('0'.repeat(64),repaired.body.id);
+    assert.equal((await call('GET',`/routers/${r.id}/backups/${repaired.body.id}`,{headers:clientAuth(r)})).status,409);
   });
   test('an orphan from a crash is never replaced by a new database row',async()=>{
     const r=makeClient('orphan-backup@example.com','963933900072','ORPHAN072','rb-token-72','cb-token-72');

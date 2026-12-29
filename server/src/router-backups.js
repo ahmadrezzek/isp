@@ -56,6 +56,7 @@ const UPLOAD_TTL_MS = 15 * 60_000;
 const MAX_OPEN_UPLOADS = 3;
 const MAX_GLOBAL_UPLOADS = 128;
 const MAX_PARTS = 100_000;
+const MAX_BUFFERED_PARTS = 65_536;
 const validHash = s => typeof s==='string' && /^[a-f0-9]{64}$/.test(s);
 const validVersion = s => typeof s==='string' && s.length<=80 && /^[0-9]+(?:\.[0-9]+){1,3}[a-zA-Z0-9.-]*(?: \([a-zA-Z0-9 -]+\))?$/.test(s);
 function uploadVersion(req) {
@@ -112,15 +113,15 @@ function decodedBackup(cfg,row,packed) {
     const plain=gunzipSync(Buffer.from(decrypt(cfg.masterKey,packed),'base64'),{maxOutputLength:row.size});
     if(plain.length!==row.size)throw new Error('incomplete backup');
     const digest=sha256(plain);
-    if(row.content_hash!=null){
-      if(!validHash(row.content_hash)||digest!==row.content_hash)throw new Error('backup digest mismatch');
-    } else if(row.kind==='backup'){
-      if(digest!==row.full_hash)throw new Error('legacy binary digest mismatch');
+    if(row.content_hash!=null && (!validHash(row.content_hash)||digest!==row.content_hash))throw new Error('backup digest mismatch');
+    // The comparison/deduplication fingerprints must match as well as the raw digest.
+    if(row.kind==='backup'){
+      if(digest!==row.full_hash)throw new Error('binary digest mismatch');
     } else {
       const text=plain.toString('utf8');
-      if(!looksLikeRsc(text))throw new Error('invalid export');
+      if(!Buffer.from(text,'utf8').equals(plain)||!looksLikeRsc(text))throw new Error('invalid export');
       const fp=fingerprints(parseRsc(text));
-      if(fp.full!==row.full_hash||fp.config!==row.config_hash)throw new Error('legacy export fingerprint mismatch');
+      if(fp.full!==row.full_hash||fp.config!==row.config_hash)throw new Error('export fingerprint mismatch');
     }
     return plain;
   }
@@ -221,11 +222,11 @@ export function createRouterBackups(db, cfg, { clientActions, changingRouters = 
     // Sync the parent's entry for the per-router directory before committing any index entry.
     syncDirectory(cfg.routerBackupDir);
     const pending=join(dir,'.pending-'+randomBytes(16).toString('hex'));
-    let linked=null,id,committed=false,inTransaction=false;
+    let id,inTransaction=false;
     try {
       writeFileSync(pending,packed,{mode:0o600,flag:'wx',flush:true});
       // Exercise decryption and exact byte verification before publishing the DB row.
-      decodedBackup(cfg,{kind,size:plain.length,stored_size:packed.length,content_hash:digest},readFileSync(pending,'utf8'));
+      decodedBackup(cfg,{kind,size:plain.length,stored_size:packed.length,content_hash:digest,full_hash:fullHash,config_hash:configHash??null},readFileSync(pending,'utf8'));
       requireUploader(router);
       // No awaits within the transaction: readers never observe an incomplete row. Link only
       // after the encrypted bytes are durable. If a prior crash left an orphan, skip its ID.
@@ -240,15 +241,14 @@ export function createRouterBackups(db, cfg, { clientActions, changingRouters = 
         if(occupied(path)){db.prepare('DELETE FROM router_backups WHERE id=?').run(id);continue}
         if(kind==='backup'&&router.serial)db.prepare('INSERT INTO backup_origin VALUES(?,?)').run(id,router.serial);
         linkSync(pending,path);
-        linked=path;
         syncDirectory(dir);
-        db.exec('COMMIT');inTransaction=false;committed=true;
+        db.exec('COMMIT');inTransaction=false;
         break;
       }
     }catch(e){
       if(inTransaction)try{db.exec('ROLLBACK')}catch{}
-      // Never delete a published good file if COMMIT succeeded.
-      if(linked&&!committed)try{rmSync(linked,{force:true})}catch{}
+      // A linked encrypted file may be an orphan, or the commit could have succeeded
+      // before a storage error. Never remove that possible recovery point here.
       throw e;
     }finally{try{rmSync(pending,{force:true})}catch{}}
     // Retention is secondary to the newly committed copy. A cleanup problem is not an upload failure.
@@ -470,6 +470,10 @@ export function createRouterBackups(db, cfg, { clientActions, changingRouters = 
       if(piece.toString('base64')!==text){uploads.delete(key);throw new BackupError('a piece is not canonical base64')}
     }
     if(!piece.length){uploads.delete(key);throw new BackupError('empty piece')}
+    // Per-piece overhead matters even when all payloads are only one byte.
+    if([...uploads.values()].reduce((sum,v)=>sum+v.parts.length,0)>=MAX_BUFFERED_PARTS){
+      uploads.delete(key);throw new BackupError('too many buffered pieces; restart upload',429);
+    }
     u.bytes += piece.length;
     if (u.bytes > total || u.bytes > max) {
       uploads.delete(key);
