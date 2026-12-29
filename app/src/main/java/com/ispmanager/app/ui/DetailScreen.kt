@@ -84,14 +84,16 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
     var extendDialog by remember { mutableStateOf(false) }
     var receiptFor by remember { mutableStateOf<List<Pair<Int, Int>>?>(null) }
     val traffic by vm.subTraffic.collectAsStateWithLifecycle()
+    val currentTraffic by vm.subTrafficCurrent.collectAsStateWithLifecycle()
+    val trafficRoute by vm.routeState.collectAsStateWithLifecycle()
 
     // Live traffic of this subscriber's PPPoE session, refreshed every 2 seconds while the page is open.
     val username = s?.username
     val online = s?.online == true
     val trafficRouter by vm.activeId.collectAsStateWithLifecycle()
-    VisibleUpdates(trafficRouter,username,online) {
+    VisibleUpdates(trafficRouter,username,online,trafficRoute) {
         vm.clearSubTraffic()
-        if (username != null && online) {
+        if(username!=null && online && trafficRoute in setOf("Local network","Connected via VPN")){
             while (true) {
                 vm.tickSubTraffic(username)
                 delay(2000)
@@ -162,12 +164,12 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 if (s.lastReason.isNotBlank()) KeyValue("Last disconnect reason", s.lastReason)
                 KeyValue("Sector", s.info.sector?.toString() ?: "")
                 if (s.online) {
-                    val last = traffic.lastOrNull()
+                    val last = currentTraffic?.takeIf{trafficRoute in setOf("Local network","Connected via VPN")}
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Live traffic", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
                         Column {
-                            Text(TrafficText.speed(last?.first ?: 0L, false), color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            Text(TrafficText.speed(last?.second ?: 0L, true), color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(last?.let{TrafficText.speed(it.first,false)} ?: "—", color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(last?.let{TrafficText.speed(it.second,true)} ?: "—", color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                     }
                     Sparkline(

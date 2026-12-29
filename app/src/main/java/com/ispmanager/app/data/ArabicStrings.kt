@@ -547,6 +547,11 @@ object ArabicStrings {
         "%s sector(s) down" to "%s سكتر متوقف",
         "All good · %s sectors up" to "كل شيء جيد · %s سكتر يعمل",
         "Network alerts" to "تنبيهات الشبكة",
+         "Monitoring data incomplete" to "بيانات المراقبة غير مكتملة",
+        "Cannot read WAN data" to "تعذرت قراءة بيانات منفذ الإنترنت",
+        "Subscriber data may be stale" to "بيانات المشتركين قد تكون قديمة",
+        "RTT unavailable · loss %s%%" to "زمن الاستجابة غير متاح · فقدان %s%%",
+        "Port %s · recent valid samples" to "المنفذ %s · القراءات الحديثة المؤكدة",
         "Monitoring status" to "حالة المراقبة",
 
         // ports

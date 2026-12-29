@@ -27,7 +27,7 @@ object PhoneVpn {
     @Volatile private var backend: GoBackend? = null
     // Process-local proof that the current server session registered this key. Never trust a
     // config cached by an old APK or an earlier session to establish a fresh remote tunnel.
-    private var registeredToken: String? = null
+    @Volatile private var registeredToken: String? = null
 
     private fun backend(context: Context): GoBackend =
         backend ?: synchronized(this) {
@@ -36,6 +36,9 @@ object PhoneVpn {
 
     fun isUp(context: Context): Boolean =
         try { backend(context).getState(PhoneTunnel) == Tunnel.State.UP } catch (e: Exception) { false }
+
+    internal fun isUpForSession(context:Context,session:Session):Boolean =
+        session.token?.let{it==registeredToken && isUp(context)}==true
 
     /** Establish or retain a tunnel only after registering against this device's current session. */
     @Synchronized

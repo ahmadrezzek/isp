@@ -166,7 +166,9 @@ data class Port(
     val rate: String = "",
     val fullDuplex: Boolean? = null,
     val rxBps: Long = 0,
-    val txBps: Long = 0
+    val txBps: Long = 0,
+    val trafficKnown:Boolean=false,
+    val linkKnown:Boolean=true
 )
 
 data class PingResult(val avgMs: Double?, val lossPercent: Int, val sent: Int, val received: Int)

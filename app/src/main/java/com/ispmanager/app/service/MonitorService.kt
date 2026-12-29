@@ -31,6 +31,13 @@ import com.ispmanager.app.data.RouterApi
 import com.ispmanager.app.data.Snapshot
 import com.ispmanager.app.data.widgetTotals
 import com.ispmanager.app.data.WidgetRate
+import com.ispmanager.app.data.MonitoringPlan
+import com.ispmanager.app.data.MonitoringKey
+import com.ispmanager.app.data.MonitoringUnavailable
+import com.ispmanager.app.data.RouterUnreachable
+import com.ispmanager.app.data.optionalMonitoringRead
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import com.ispmanager.app.data.accountFile
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -81,7 +88,7 @@ class MonitorService : Service() {
         val settings = MonitorPrefs(this)
         if (!settings.enabled) { job?.cancel(); job = null }
         else if (job?.isActive != true) job = scope.launch { loop() }
-        if (!settings.liveWan) { speedJob?.cancel(); speedJob = null; overlay.update(null) }
+        if (!settings.liveWan) { speedJob?.cancel(); speedJob = null; widgetRate=null; overlay.update(null) }
         else if (speedJob?.isActive != true) speedJob = scope.launch { speedLoop() }
         if (!settings.enabled && !settings.liveWan) { stopSelf(); return START_NOT_STICKY }
         if (!settings.liveWan) updateOngoing(tr("Background alerts"))
@@ -96,93 +103,118 @@ class MonitorService : Service() {
 
     private suspend fun loop() {
         val accountScope=accountFile("widget_v2")
-        val log = EventLog(this)
-        val prefs = MonitorPrefs(this)
-        var prev: Snapshot? = null
-        var prevConnId: String? = null
-        var failures = 0
-        var unreachableSent = false
-        var lastSectorRead = 0L
-
-        while (kotlin.coroutines.coroutineContext.isActive && prefs.enabled) {
-            if(accountScope!=accountFile("widget_v2") || !account.hasActiveLicence()){stopSelf();return}
-            val outside = try { com.ispmanager.app.data.AppPrefs(this).outsideNetwork } catch (e: Exception) { false }
-            val conn = try {
-                val store = ConnectionStore(this)
-                store.loadAll().firstOrNull { it.id == store.loadActiveId() }?.takeIf { account.permitsRouter(it) }?.takeIf { !outside || !it.tunnelHost.isNullOrBlank() }?.forMode(outside)
-            } catch (e: Exception) {
-                null // the encrypted store can fail to open on some phones; try again next round
-            }
-            if (conn == null) {
-                updateOngoing(tr("No router configured"))
-            } else if (outside && !com.ispmanager.app.data.PhoneVpn.isUp(this)) {
-                // Outside the network the router answers only through the tunnel. Do not report it as down while the tunnel is off.
-                updateOngoing(tr("Waiting for the secure tunnel"))
-            } else {
-                if (conn.id != prevConnId) {
-                    prev = null
-                    prevConnId = conn.id
-                    failures=0
-                    unreachableSent=false
-                    lastSectorRead=0L
-                }
-                fun stillCurrent()=accountScope==accountFile("widget_v2") &&
-                    runCatching { ConnectionStore(this).loadActiveId()==conn.id && account.permitsRouter(conn) }.getOrDefault(false)
-                try {
-                    val api = RouterApi(conn)
-                    val snap = Monitor.poll(api)
-                    if(!stillCurrent()){delay(1000);continue}
-                    val events = Monitor.diff(prev, snap)
-                    log.add(events)
-                    events.filter { it.kind in NOTIFY_KINDS }.forEach { notifyEvent(it) }
-                    prev = snap
-                    val total = snap.subs.size
-                    val (online,offline)=widgetTotals(snap.subs.keys,snap.activeNames,snap.activeKnown,snap.disabledUsers)
-                    // Reuse the live notification sample without another router request.
-                    val sampled=if(prefs.liveWan)widgetRate?.current(accountScope,conn.id,
-                        AppPrefs(this).wanPort,android.os.SystemClock.elapsedRealtime()) else null
-                    runCatching { StatusWidget.publish(this,conn.id,online,total,offline,snap.sectors.count{it.isDown},sampled,monitor=true) }
-                    maybeBackup(api,::stillCurrent)
-                    if(stillCurrent())maybeSalesReports(api)
-                    if (System.currentTimeMillis() - lastSectorRead > 120_000L && !readingSectors) {
-                        lastSectorRead = System.currentTimeMillis()
-                        readingSectors = true
-                        val sectors = snap.sectors.filter { it.isUp }
-                        scope.launch {
-                            try { readSectors(sectors,conn.id,::stillCurrent) } finally { readingSectors = false }
-                        }
-                    }
-                    if (unreachableSent) {
-                        log.add(listOf(AlertEvent(System.currentTimeMillis(), "router_up", listOf(conn.host))))
-                    }
-                    failures = 0
-                    unreachableSent = false
-                    val down = snap.sectors.count { it.isDown }
-                    updateOngoing(
-                        if (down > 0) tr("%s sector(s) down", down) else tr("All good · %s sectors up", snap.sectors.size)
-                    )
-                } catch(e:kotlinx.coroutines.CancellationException){throw e}
-                catch (e: Exception) {
-                    if(!stillCurrent()){delay(1000);continue}
-                    failures++
-                    updateOngoing(tr("Cannot reach the router"))
-                    if (failures >= 3 && !unreachableSent) {
-                        unreachableSent = true
-                        runCatching {
-                            widgetPrefs().edit().putBoolean("failed"+conn.id,true).apply()
-                            StatusWidget.refresh(this)
-                        }
-                        val ev = AlertEvent(System.currentTimeMillis(), "router_down", listOf(e.message.orEmpty().take(120)))
-                        log.add(listOf(ev))
-                        notifyEvent(ev)
-                    }
-                }
-            }
-            delay(prefs.intervalSec.coerceAtLeast(15) * 1000L)
+        val login=account.token
+        val owner=account.accountId
+        val prefs=MonitorPrefs(this)
+        var connectionStore:ConnectionStore?=null
+        val app=AppPrefs(this)
+        var prev:Snapshot?=null
+        var key:MonitoringKey?=null
+        var target:com.ispmanager.app.data.RouterConn?=null
+        var failures=0
+        var unreachableSent=false
+        var lastSectorRead=0L
+        var radioJob:Job?=null
+        fun sameAccount()=accountScope==accountFile("widget_v2") && account.token==login &&
+            account.accountId==owner && account.hasActiveLicence()
+        fun reset(){
+            prev=null;key=null;target=null;failures=0;unreachableSent=false;lastSectorRead=0L
+            radioJob?.cancel();radioJob=null
         }
+        while(currentCoroutineContext().isActive && prefs.enabled){
+            if(!sameAccount()){stopSelf();return}
+            val store=try{connectionStore ?: ConnectionStore(this).also{connectionStore=it}}catch(_:Exception){
+                reset();updateOngoing(tr("Monitoring data incomplete"));delay(prefs.intervalSec*1000L);continue
+            }
+            val router=store.loadAll().singleOrNull{it.id==store.loadActiveId()}
+            if(router==null){reset();updateOngoing(tr("No router configured"))}
+            else {
+                var plan:MonitoringPlan?=null
+                try {
+                    val selected=MonitoringPlan.capture(this,account,store,router,true)
+                    plan=selected
+                    if(key!=selected.key){reset();key=selected.key}
+                    val api=selected.open()
+                    if(target!=api.connection()){
+                        // Don't compare snapshots or carry speed readings across a changed endpoint.
+                        prev=null;target=api.connection();lastSectorRead=0L;radioJob?.cancel();radioJob=null
+                    }
+                    fun current()=sameAccount() && prefs.enabled && selected.current()
+                    val snap=Monitor.poll(api)
+                    if(!current())throw kotlinx.coroutines.CancellationException("Monitoring route changed")
+                    val log=EventLog(this,router.id)
+                    val events=Monitor.diff(prev,snap)
+                    if(current()){
+                        runCatching{log.add(events)}
+                        events.filter{it.kind in NOTIFY_KINDS}.forEach{if(current())notifyEvent(it,router.name,accountScope+":"+router.id)}
+                    }
+                    if(!current())throw kotlinx.coroutines.CancellationException("Monitoring route changed")
+                    prev=snap
+                    val (online,offline)=widgetTotals(snap.subs.keys,snap.activeNames,snap.activeKnown,snap.disabledUsers)
+                    val setting=app.wanPortFor(router.id,store.loadAll().map{it.id})
+                    val sampled=if(prefs.liveWan)widgetRate?.takeIf{it.key==selected.key && it.target==api.connection()}
+                        ?.sample?.current(accountScope,router.id,setting,android.os.SystemClock.elapsedRealtime()) else null
+                    runCatching{StatusWidget.publish(this,router.id,online,snap.subs.size,offline,snap.downSectors,
+                        sampled,monitor=true,scope=accountScope,current=::current)}
+                    if(unreachableSent && current()){
+                        runCatching{log.add(listOf(AlertEvent(System.currentTimeMillis(),"router_up",listOf(router.name))))}
+                    }
+                    failures=0;unreachableSent=false
+                    updateOngoing(when{
+                        snap.incomplete->tr("Monitoring data incomplete")
+                        (snap.downSectors ?: 0)>0->tr("%s sector(s) down",snap.downSectors ?: 0)
+                        else->tr("All good · %s sectors up",snap.sectors.count{it.isUp})
+                    })
+                    // Optional work must never turn a successfully read router into a false outage.
+                    if(current())maybeBackup(api,::current)
+                    if(current())optionalMonitoringRead{maybeSalesReports(api,::current);Unit}
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    if(current() && snap.netwatchKnown && (lastSectorRead==0L || now-lastSectorRead>=120_000L) && radioJob?.isActive!=true){
+                        lastSectorRead=now
+                        radioJob=CoroutineScope(currentCoroutineContext()).launch{
+                            try{readSectors(snap.sectors.filter{it.isUp},router.id,::current)}
+                            catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){}
+                        }
+                    }
+                }catch(e:kotlinx.coroutines.CancellationException){
+                    // RouterApi uses cancellation to invalidate a stale route, which must not kill a healthy service loop.
+                    currentCoroutineContext().ensureActive()
+                    if(!sameAccount()){stopSelf();return}
+                    reset()
+                }catch(e:MonitoringUnavailable){
+                    reset()
+                    if(sameAccount() && store.loadActiveId()==router.id && store.loadAll().singleOrNull{it.id==router.id}==router){
+                        StatusWidget.unavailable(this,router.id,accountScope,false)
+                        updateOngoing(tr(e.status))
+                    }
+                }catch(e:RouterUnreachable){
+                    val failedPlan=plan
+                    if(failedPlan==null || !failedPlan.current() || !sameAccount()){reset()}
+                    else{
+                        prev=null
+                        failures++
+                        StatusWidget.unavailable(this,router.id,accountScope,failures>=3)
+                        updateOngoing(tr("Cannot reach the router"))
+                        if(failures>=3 && !unreachableSent){
+                            unreachableSent=true
+                            val ev=AlertEvent(System.currentTimeMillis(),"router_down",listOf(router.name))
+                            runCatching{EventLog(this,router.id).add(listOf(ev))}
+                            if(failedPlan.current())notifyEvent(ev,router.name,accountScope+":"+router.id)
+                        }
+                    }
+                }catch(_:Exception){
+                    // Authentication, TLS, unsupported menus and malformed data are not confirmed outages.
+                    prev=null;failures=0;unreachableSent=false
+                    if(plan?.current()==true && sameAccount()){
+                        StatusWidget.unavailable(this,router.id,accountScope,false)
+                        updateOngoing(tr("Monitoring data incomplete"))
+                    }
+                }
+            }
+            delay(prefs.intervalSec*1000L)
+        }
+        radioJob?.cancel()
     }
-
-    @Volatile private var readingSectors = false
 
     /** Reads every sector radio that has a saved SSH login, so the saved report stays fresh without the app open. */
     private suspend fun readSectors(sectors: List<com.ispmanager.app.data.Sector>,id:String,current:()->Boolean) {
@@ -206,7 +238,8 @@ class MonitorService : Service() {
      * At the end of each day and each month, a notification with the sales of that day or month: hotspot cards and
      * broadband payments apart. A report missed because the phone was off is sent at the next check.
      */
-    private suspend fun maybeSalesReports(api: RouterApi) {
+    private suspend fun maybeSalesReports(api: RouterApi,current:()->Boolean) {
+        if(!current())return
         val prefs = AppPrefs(this)
         if (!prefs.salesReports) return
         val router=api.connection()
@@ -227,15 +260,15 @@ class MonitorService : Service() {
         try { store.recordCards(api.listCards()) } catch(e:com.ispmanager.app.data.RouterUnreachable){return} catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { /* no hotspot on this router */ }
         // Do not issue a completed report while a financial write remains unresolved or the ledger is unreadable.
         if(store.hasLedgerIssue() || store.unassignedLegacy || store.pendingPayment()!=null)return
-        if(scopeName!=accountFile("report_times_"+router.id) || ConnectionStore(this).loadActiveId()!=router.id)return
+        if(!current() || scopeName!=accountFile("report_times_"+router.id))return
         val unit = com.ispmanager.app.data.CardTemplate(this).unit()
-        if (dayDue) {
-            sendReport(router.name+" · "+tr("Sales of %s", dayTarget.toString()), salesLine(store.all().filter { it.date == dayTarget.toString() }, unit), 7001,scopeName)
-            times.edit().putString("day",dayTarget.toString()).apply()
+        if (dayDue && current()) {
+            if(sendReport(router.name+" · "+tr("Sales of %s", dayTarget.toString()), salesLine(store.all().filter { it.date == dayTarget.toString() }, unit), 7001,scopeName) && current())
+                times.edit().putString("day",dayTarget.toString()).apply()
         }
-        if (monthDue) {
-            sendReport(router.name+" · "+tr("Sales of month %s", monthTarget.toString()), salesLine(store.all().filter { it.date.startsWith(monthTarget.toString()) }, unit), 7002,scopeName)
-            times.edit().putString("month",monthTarget.toString()).apply()
+        if (monthDue && current()) {
+            if(sendReport(router.name+" · "+tr("Sales of month %s", monthTarget.toString()), salesLine(store.all().filter { it.date.startsWith(monthTarget.toString()) }, unit), 7002,scopeName) && current())
+                times.edit().putString("month",monthTarget.toString()).apply()
         }
     }
 
@@ -246,7 +279,9 @@ class MonitorService : Service() {
             tr("Broadband")+" ("+bb.size+") "+bb.groupBy{it.currency}.map{(u,rows)->com.ispmanager.app.data.salesTotal(rows,u)}.joinToString().ifBlank{"0"}
     }
 
-    private fun sendReport(title: String, text: String, id: Int,tag:String) {
+    private fun sendReport(title:String,text:String,id:Int,tag:String):Boolean {
+        val manager=getSystemService(NotificationManager::class.java)
+        if(!manager.areNotificationsEnabled() || manager.getNotificationChannel(AlertTone.id(this))?.importance==NotificationManager.IMPORTANCE_NONE)return false
         val n = NotificationCompat.Builder(this, AlertTone.id(this))
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle(title)
@@ -255,7 +290,7 @@ class MonitorService : Service() {
             .setAutoCancel(true)
             .setContentIntent(contentIntent())
             .build()
-        try { getSystemService(NotificationManager::class.java).notify(tag,id, n) } catch (ex: SecurityException) { /* notifications denied */ }
+        return try{manager.notify(tag,id,n);true}catch(_:SecurityException){false}
     }
 
     /** Once a day, when the user turned it on: save a backup on the router and keep the last 7. */
@@ -302,82 +337,87 @@ class MonitorService : Service() {
             .setContentIntent(contentIntent())
             .build()
 
-    @Volatile private var widgetRate:WidgetRate?=null
+    private data class RateForPlan(val key:MonitoringKey,val target:com.ispmanager.app.data.RouterConn,val sample:WidgetRate)
+    @Volatile private var widgetRate:RateForPlan?=null
 
     private suspend fun speedLoop() {
         val speedScope=accountFile("widget_v2")
-        val settings = MonitorPrefs(this)
-        val app = AppPrefs(this)
-        val power = getSystemService(android.os.PowerManager::class.java)
-        val connections by lazy { ConnectionStore(this) }
-        var previous: com.ispmanager.app.data.RouterConn? = null
-        var api: RouterApi? = null
-        var port = ""
-        var expires = 0L
-        while (kotlin.coroutines.coroutineContext.isActive && settings.liveWan) {
-            if(speedScope!=accountFile("widget_v2") || !account.hasActiveLicence()){stopSelf();return}
+        val login=account.token
+        val owner=account.accountId
+        val settings=MonitorPrefs(this)
+        val app=AppPrefs(this)
+        val power=getSystemService(android.os.PowerManager::class.java)
+        var connectionStore:ConnectionStore?=null
+        var plan:MonitoringPlan?=null
+        var api:RouterApi?=null
+        var verifiedAt=0L
+        var port=""
+        var expires=0L
+        var lastSetting:String?=null
+        fun clear(){plan=null;api=null;verifiedAt=0L;port="";expires=0L;lastSetting=null;widgetRate=null}
+        fun sameAccount()=speedScope==accountFile("widget_v2") && account.token==login &&
+            account.accountId==owner && account.hasActiveLicence()
+        while(currentCoroutineContext().isActive && settings.liveWan){
+            if(!sameAccount()){overlay.update(null);stopSelf();return}
             var visible:Pair<Long,Long>?=null
-            val note = try {
-                val outside = app.outsideNetwork
-                val store = connections
-                val id = store.loadActiveId()
-                val router = store.loadAll().firstOrNull { it.id == id }?.takeIf { account.permitsRouter(it) }
-                if (router == null) ongoing(tr("No router configured"))
-                else if (outside && (router.tunnelHost.isNullOrBlank() || !com.ispmanager.app.data.PhoneVpn.isUp(this)))
-                    ongoing(tr("Waiting for the secure tunnel"))
-                else {
-                    val conn = router.forMode(outside)
-                    if (previous != conn) {
-                        api = RouterApi(conn, readSeconds = 5, connectSeconds = 4)
-                        previous = conn
-                        expires = 0L
-                    }
-                    val client = requireNotNull(api)
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    val selectedPort=app.wanPort
-                    val name = selectedPort.ifBlank {
-                        if (now >= expires) {
-                            port = client.defaultRouteInterface().orEmpty()
-                            expires = now + 60000L
-                        }
-                        port
-                    }
-                    val rate = if (name.isBlank()) null else client.trafficNow(listOf(name))[name]
-                    if(speedScope!=accountFile("widget_v2"))return
-                    if(id!=store.loadActiveId() || selectedPort!=app.wanPort) {
-                        widgetRate=null
-                        overlay.update(null)
-                        delay(1000)
-                        continue
-                    }
-                    widgetRate=rate?.let{WidgetRate(speedScope,conn.id,selectedPort,android.os.SystemClock.elapsedRealtime(),it)}
-                    if (rate == null) ongoing(tr("WAN port unavailable"))
-                    else { visible=rate; ongoing(tr("WAN monitoring active")) }
+            val note=try{
+                val store=connectionStore ?: ConnectionStore(this).also{connectionStore=it}
+                val router=store.loadAll().singleOrNull{it.id==store.loadActiveId()} ?: throw MonitoringUnavailable("No router configured")
+                val now=android.os.SystemClock.elapsedRealtime()
+                val previous=plan
+                if(previous==null || previous.key.router!=router || !previous.current() || now-verifiedAt !in 0L..60_000L){
+                    clear()
+                    val selected=MonitoringPlan.capture(this,account,store,router,true)
+                    api=selected.open(5,4);plan=selected;verifiedAt=now
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (_: Exception) { expires = 0L; ongoing(tr("Cannot reach the router")) }
+                val selected=checkNotNull(plan)
+                val client=checkNotNull(api)
+                val setting=app.wanPortFor(router.id,store.loadAll().map{it.id})
+                if(setting!=lastSetting){port="";expires=0L;lastSetting=setting;widgetRate=null}
+                val name=setting.ifBlank{
+                    if(now>=expires){port=client.defaultRouteInterface().orEmpty();expires=now+if(port.isBlank())10_000L else 60_000L}
+                    port
+                }
+                val rate=if(name.isBlank())null else client.trafficNow(listOf(name))[name]
+                if(!sameAccount() || !selected.current() || setting!=app.wanPortFor(router.id,store.loadAll().map{it.id}))
+                    throw kotlinx.coroutines.CancellationException("WAN monitoring route changed")
+                if(rate==null){widgetRate=null;expires=0L;ongoing(tr("WAN port unavailable"))}
+                else{
+                    visible=rate
+                    widgetRate=RateForPlan(selected.key,client.connection(),
+                        WidgetRate(speedScope,router.id,setting,android.os.SystemClock.elapsedRealtime(),rate))
+                    ongoing(tr("WAN monitoring active"))
+                }
+            }catch(e:kotlinx.coroutines.CancellationException){
+                currentCoroutineContext().ensureActive()
+                clear();ongoing(tr("Connecting…"))
+            }catch(e:MonitoringUnavailable){clear();ongoing(tr(e.status))}
+            catch(_:Exception){clear();ongoing(tr("Cannot read WAN data"))}
             if(visible==null)widgetRate=null
-            if (kotlin.coroutines.coroutineContext.isActive && settings.liveWan) {
-                overlay.update(visible)
-                val status = note.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-                if (status != lastWanNotice) {
-                    getSystemService(NotificationManager::class.java).notify(ONGOING_ID, note)
-                    lastWanNotice = status
+            if(currentCoroutineContext().isActive && settings.liveWan && sameAccount()){
+                // The overlay is not allowed to retain a previous router's rate.
+                overlay.update(visible?.takeIf{plan?.current()==true})
+                val status=note.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+                if(status!=lastWanNotice){
+                    runCatching{getSystemService(NotificationManager::class.java).notify(ONGOING_ID,note)}
+                    lastWanNotice=status
                 }
-            }
-            delay(if (power.isInteractive) 3000L else 15000L)
+            }else overlay.update(null)
+            delay(if(power.isInteractive)3000L else 15000L)
         }
+        widgetRate=null
+        overlay.update(null)
     }
 
     private fun updateOngoing(text: String) {
         if (MonitorPrefs(this).liveWan) return
-        getSystemService(NotificationManager::class.java).notify(ONGOING_ID, ongoing(text))
+        runCatching{getSystemService(NotificationManager::class.java).notify(ONGOING_ID,ongoing(text))}
     }
 
-    private fun notifyEvent(e: AlertEvent) {
+    private fun notifyEvent(e: AlertEvent,routerName:String,tag:String) {
         val n = NotificationCompat.Builder(this, AlertTone.id(this))
             .setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle(eventTitle(e))
+            .setContentTitle(routerName+" · "+eventTitle(e))
             .setContentText(eventDetail(e))
             .setStyle(NotificationCompat.BigTextStyle().bigText(eventDetail(e)))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -386,7 +426,7 @@ class MonitorService : Service() {
             .build()
         try {
             getSystemService(NotificationManager::class.java)
-                .notify((System.currentTimeMillis() % 100000).toInt() + 10, n)
+                .notify(tag,eventNotificationId.getAndIncrement(),n)
         } catch (ex: SecurityException) {
             // Notification permission was denied; the event is still in the log.
         }
@@ -396,6 +436,7 @@ class MonitorService : Service() {
         const val CHANNEL_ALERTS = "alerts"
         const val CHANNEL_MONITOR = "monitor"
         private const val ONGOING_ID = 1
+        private val eventNotificationId=java.util.concurrent.atomic.AtomicInteger(10000)
 
         fun createChannels(context: Context) {
             if (Build.VERSION.SDK_INT < 26) return

@@ -82,6 +82,7 @@ fun DashboardScreen(
     val res by vm.resource.collectAsStateWithLifecycle()
     val wan by vm.wanName.collectAsStateWithLifecycle()
     val wanHistory by vm.wanHistory.collectAsStateWithLifecycle()
+    val wanCurrent by vm.wanCurrent.collectAsStateWithLifecycle()
     val top by vm.topUsers.collectAsStateWithLifecycle()
     val error by vm.dashError.collectAsStateWithLifecycle()
     val language by vm.language.collectAsStateWithLifecycle()
@@ -205,10 +206,12 @@ fun DashboardScreen(
                         ConnectionBadge(vm)
                     }
                     Row(verticalAlignment=Alignment.CenterVertically){
-                        Box(Modifier.weight(1f)){
+                        Column(Modifier.weight(1f)){
                             Text(phrase("آخر تحديث ","Updated ")+(updated?.let {
                                 java.text.SimpleDateFormat("HH:mm:ss",Locale.getDefault()).format(java.util.Date(it))
                             } ?: "—"),fontSize=12.sp,color=Ui.Muted)
+                            if(updated==null || System.currentTimeMillis()-(updated ?: 0L) !in 0L..90_000L)
+                                Text("Subscriber data may be stale",fontSize=12.sp,color=Ui.Warn)
                         }
                         Diagnostics(vm)
                     }
@@ -251,6 +254,9 @@ fun DashboardScreen(
                     }
                 }
                 SectionCard {
+                    if(sectors.any{!it.isUp && !it.isDown && !it.status.equals("disabled",true)} ||
+                        dishes.any{!it.isUp && !it.isDown && !it.status.equals("disabled",true)})
+                        Text("Monitoring data incomplete",color=Ui.Warn,fontSize=12.sp)
                     line("Broadband", total.toString(), Ui.Primary, onOpenClients)
                     line("Online now", online.toString(), Ui.Good, onOpenClients)
                     line("Offline", offline.toString() + " · " + tr("%s disabled", disabled), Ui.Bad, onOpenClients)
@@ -275,15 +281,15 @@ fun DashboardScreen(
                     Column(Modifier.weight(1f)) {
                         Text("WAN traffic", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Text(
-                            if (wan != null) tr("Port %s · last 15 minutes", wan) else tr("Looking for the WAN port..."),
+                            if (wan != null) tr("Port %s · recent valid samples",wan) else tr("WAN port unavailable"),
                             color = Ui.Muted,
                             fontSize = 12.sp
                         )
                     }
-                    val last = wanHistory.lastOrNull()
+                    val last=wanCurrent?.takeIf{connected}
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(TrafficText.speed(last?.first ?: 0L, false), color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text(TrafficText.speed(last?.second ?: 0L, true), color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(last?.let{TrafficText.speed(it.first,false)} ?: "—", color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(last?.let{TrafficText.speed(it.second,true)} ?: "—", color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
                 Sparkline(

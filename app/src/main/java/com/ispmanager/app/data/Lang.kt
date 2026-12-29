@@ -34,6 +34,8 @@ fun translate(lang: Lang, en: String, vararg args: Any?): String {
 
 fun tr(en: String, vararg args: Any?): String = translate(I18n.current, en, *args)
 
+private val wanSelectionLock=Any()
+
 class AppPrefs(context: android.content.Context) {
     private val prefs = context.getSharedPreferences(context.accountFile("app_prefs"), android.content.Context.MODE_PRIVATE)
 
@@ -50,9 +52,26 @@ class AppPrefs(context: android.content.Context) {
         }
 
     /** Name of the WAN interface chosen by the user. Empty means "detect it from the default route". */
-    var wanPort: String
-        get() = prefs.getString("wan", "") ?: ""
-        set(v) = prefs.edit().putString("wan", v).apply()
+    internal fun wanPortFor(routerId:String?,knownIds:List<String>):String = synchronized(wanSelectionLock){
+        if(routerId==null)return@synchronized ""
+        val key="wan:$routerId"
+        if(prefs.contains(key))return@synchronized prefs.getString(key,"").orEmpty()
+        val legacy=prefs.getString("wan","").orEmpty()
+        if(legacy.isBlank() || prefs.getBoolean("wan-legacy-unassigned",false))return@synchronized ""
+        val owner=prefs.getString("wan-legacy-owner",null)
+        if(owner!=null)return@synchronized if(owner==routerId)legacy else ""
+        // Bind the legacy selection once, only when there is a unique possible owner.
+        if(knownIds.distinct().singleOrNull()==routerId){
+            if(prefs.edit().putString("wan-legacy-owner",routerId).commit())legacy else ""
+        }else{
+            prefs.edit().putBoolean("wan-legacy-unassigned",true).commit()
+            ""
+        }
+    }
+
+    internal fun setWanPortFor(routerId:String,value:String){
+        synchronized(wanSelectionLock){prefs.edit().putString("wan:$routerId",value).apply()}
+    }
 
     /** 0 = follow the phone, 1 = light, 2 = dark. */
     var theme: Int

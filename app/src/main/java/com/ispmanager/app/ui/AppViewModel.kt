@@ -156,7 +156,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         networkPrefs.edit().putString("currency",value).putBoolean("dirty:currency",true).apply()
         defaultCurrency.value=value
     }
-    private val eventLog = EventLog(app)
+    private var eventLog = EventLog(app,store.loadActiveId())
 
     private val activityLog = ActivityLog(app)
     private val qualityStore = QualityStore(app)
@@ -228,11 +228,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** WAN interface in use, and its last samples as (download, upload) bits per second. */
     val wanName = MutableStateFlow<String?>(null)
     val wanHistory = MutableStateFlow<List<Pair<Long, Long>>>(emptyList())
+    val wanCurrent = MutableStateFlow<Pair<Long,Long>?>(null)
+    private var wanPoints=emptyList<Pair<Long,Pair<Long,Long>>>()
+    private var wanResolvedAt=0L
     val topUsers = MutableStateFlow<List<TopUser>>(emptyList())
     val dashError = MutableStateFlow<String?>(null)
 
     /** Live traffic of the subscriber page, as (download, upload) bits per second. */
     val subTraffic = MutableStateFlow<List<Pair<Long, Long>>>(emptyList())
+    val subTrafficCurrent = MutableStateFlow<Pair<Long,Long>?>(null)
 
     private var wanSampleAt=0L
     val routerLatencyMs=MutableStateFlow<Long?>(null)
@@ -271,6 +275,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         appPrefs.outsideNetwork = outsideNetwork
         outside.value = outsideNetwork
         apiCache = null
+        resetWan()
+        monitor.value=emptyMap()
+        monitorGateway.value=null
+        gatewayAt=0L
         if (activeConn() != null) {
             refresh()
             checkSetup()
@@ -624,7 +632,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val sector=sectors.value.firstOrNull { it.num==s.info.sector }
                 val traffic=async { kotlinx.coroutines.withTimeoutOrNull(7500L) { runCatching { serverTraffic(s.username) }.getOrNull() } }
                 val wan=async { runCatching {
-                    val name=appPrefs.wanPort.ifBlank { a.defaultRouteInterface().orEmpty() }
+                    val name=chosenWan().ifBlank { a.defaultRouteInterface().orEmpty() }
                     if(name.isBlank()) null else a.trafficNow(listOf(name))[name]?.let {
                         val cap=capacity().toDoubleOrNull()?:0.0
                         name+"\n"+TrafficText.rates(it.first,it.second,true)+"\n"+(if(cap>0) (100*it.first/(cap*1e6)).toInt().toString()+"% من سعة التحميل" else "السعة غير محددة")
@@ -1058,8 +1066,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun loadSnapshot(a: RouterApi) {
+        val widgetScope=application.accountFile("widget_v2")
         val secrets = a.listSecrets()
-        val active = a.listActive().associateBy { it.optString("name") }
+        require(secrets.all{it.optString(".id").isNotBlank() && it.optString("name").isNotBlank() &&
+            com.ispmanager.app.data.routerBoolean(it.optString("disabled"))!=null} &&
+            secrets.map{it.optString("name")}.distinct().size==secrets.size){"Subscriber list unreadable"}
+        val sessionRows=a.listActive()
+        require(sessionRows.all{it.optString("name").isNotBlank()}){"PPP session list unreadable"}
+        val active = sessionRows.associateBy { it.optString("name") }
         val profs = a.listProfiles()
         if (apiCache?.second !== a) return
         profiles.value = profs
@@ -1069,11 +1083,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val (sec, dish) = a.watchLists()
             if (apiCache?.second !== a) return
-            downNow=sec.count{it.isDown}
+            downNow=sec.count{it.isDown}.takeIf{sec.all{it.isUp || it.isDown || it.status.equals("disabled",true)}}
             sectors.value = sec.sortedBy { it.num }
             dishes.value = dish
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
-            // keep the previous values
+            // Keep the inventory, but do not present stale reachability as a current measurement.
+            if(apiCache?.second===a){
+                sectors.value=sectors.value.map{it.copy(status="unknown")}
+                dishes.value=dishes.value.map{it.copy(status="unknown")}
+            }
         }
         try {
             val queues = a.listFreeQueues()
@@ -1089,7 +1107,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 id = o.optString(".id"),
                 username = name,
                 profile = o.optString("profile"),
-                disabled = o.optString("disabled") == "true",
+                disabled = com.ispmanager.app.data.routerBoolean(o.optString("disabled"))==true,
                 rawComment = o.optString("comment"),
                 info = CommentCodec.parse(o.optString("comment")).let { i ->
                     // The price belongs to the package: it wins over any fee typed in the comment.
@@ -1104,8 +1122,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }.sortedBy { it.label.lowercase() }
         lastRefresh.value=System.currentTimeMillis()
         activeConn()?.let { c ->
-            StatusWidget.publish(application,c.id,subscribers.value.count{it.online},subscribers.value.size,
-                subscribers.value.count{!it.disabled && !it.online},downNow,wanHistory.value.lastOrNull()?.takeIf{android.os.SystemClock.elapsedRealtime()-wanSampleAt in 0L..10000L})
+            runCatching{StatusWidget.publish(application,c.id,subscribers.value.count{it.online},subscribers.value.size,
+                subscribers.value.count{!it.disabled && !it.online},downNow,wanCurrent.value?.takeIf{android.os.SystemClock.elapsedRealtime()-wanSampleAt in 0L..10000L},
+                scope=widgetScope,current={apiCache?.second===a})}
         }
     }
 
@@ -1930,20 +1949,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Pings the checks from the router, all at once. Called every few seconds while the main screen is open. */
     suspend fun tickMonitor() {
         val a = api() ?: return
-        val now = System.currentTimeMillis()
-        if (now - gatewayAt > 60_000 || (monitorGateway.value == null && now - gatewayAt > 15_000)) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (gatewayAt==0L || now - gatewayAt > 60_000 || (monitorGateway.value == null && now - gatewayAt > 15_000)) {
             gatewayAt = now
             try {
                 val gateway=a.defaultGateway()
                 if(apiCache?.second!==a) return
                 monitorGateway.value=gateway
-            } catch(e:kotlinx.coroutines.CancellationException){throw e} catch(_:Exception){}
+            } catch(e:kotlinx.coroutines.CancellationException){throw e} catch(_:Exception){if(apiCache?.second===a)monitorGateway.value=null}
         }
+        val custom=monitorCustom.value
         val targets = mapOf(
             "google" to "8.8.8.8",
             "server" to serverHost(),
             "gateway" to monitorGateway.value.orEmpty(),
-            "custom" to monitorCustom.value.second
+            "custom" to custom.second
         ).filterValues { it.isNotBlank() }
         val readings = kotlinx.coroutines.coroutineScope {
             targets.map { (key, address) ->
@@ -1972,7 +1992,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }.awaitAll()
         }
-        if(apiCache?.second===a) monitor.value = readings.toMap()
+        if(apiCache?.second===a) monitor.value = if(custom==monitorCustom.value)readings.toMap() else readings.toMap()-"custom"
     }
 
     // ---- profiles ----------------------------------------------------------
@@ -2017,77 +2037,93 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- dashboard: router health, WAN graph, top users -------------------------
 
-    private suspend fun resolveWan(a: RouterApi): String? {
-        val chosen = appPrefs.wanPort
-        if (chosen.isNotBlank()) return chosen
-        return try { a.defaultRouteInterface() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
-            ?: try { a.listPorts().firstOrNull { it.type == "ether" && it.running }?.name } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
-    }
+    private suspend fun resolveWan(a:RouterApi):String? =
+        chosenWan().takeIf{it.isNotBlank()} ?: a.defaultRouteInterface()
 
     fun capacity()=application.getSharedPreferences(application.accountFile("line_mbps"),0).getString(activeId.value.orEmpty(),"").orEmpty()
     fun setCapacity(value:String) { application.getSharedPreferences(application.accountFile("line_mbps"),0).edit().putString(activeId.value.orEmpty(),value).apply() }
-    fun chosenWan(): String = appPrefs.wanPort
+    fun chosenWan():String=appPrefs.wanPortFor(activeId.value,connections.value.map{it.id})
 
-    fun setWanPort(name: String) {
-        appPrefs.wanPort = name
-        wanName.value = null
-        wanHistory.value = emptyList()
+    private fun resetWan(){
+        wanName.value=null
+        wanHistory.value=emptyList()
+        wanCurrent.value=null
+        wanPoints=emptyList()
+        wanSampleAt=0L
+        wanResolvedAt=0L
+    }
+
+    fun setWanPort(name:String) {
+        val id=activeId.value ?: return
+        appPrefs.setWanPortFor(id,name)
+        resetWan()
     }
 
     /** First load of the dashboard; after that call [tickDashboard] every couple of seconds. */
-    suspend fun dashboardCards(): Pair<Int,Int>? = try {
-        api()?.cardCounts()
-    } catch (e: kotlinx.coroutines.CancellationException) {
-        throw e
-    } catch (_: Exception) { null }
+    suspend fun dashboardCards():Pair<Int,Int>? {
+        val a=api() ?: return null
+        return try{a.cardCounts().takeIf{apiCache?.second===a}}
+        catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
+    }
 
     suspend fun loadDashboard() {
-        dashError.value = null
-        wanHistory.value = emptyList()
-        wanName.value = null
-        dashTick = 0
+        dashError.value=null
+        resetWan()
+        dashTick=0
         tickDashboard()
     }
 
-    /** One sample every 2 seconds, so 450 samples are 15 minutes. */
-    private val WAN_SAMPLES = 450
-
+    /** Keep only valid samples from the last 15 minutes, using the monotonic clock. */
+    private val WAN_SAMPLES=450
     suspend fun tickDashboard() {
-        val a = api() ?: return
+        val a=api() ?: run{wanCurrent.value=null;return}
+        val setting=chosenWan()
         try {
-            if (wanName.value == null) {
-                val chosen=appPrefs.wanPort
+            val before=android.os.SystemClock.elapsedRealtime()
+            if(wanResolvedAt==0L || before-wanResolvedAt>60_000L || wanName.value==null){
                 val resolved=resolveWan(a)
-                if(apiCache?.second!==a || chosen!=appPrefs.wanPort) return
-                wanName.value=resolved
+                if(apiCache?.second!==a || setting!=chosenWan())return
+                if(wanName.value!=resolved){
+                    resetWan()
+                    wanName.value=resolved
+                }
+                wanResolvedAt=before
             }
-            val wan = wanName.value
-            if (wan != null) {
-                val t = a.trafficNow(listOf(wan))[wan]
-                // On the WAN port, rx is what comes in from the provider (download).
-                if(apiCache?.second!==a || wanName.value!=wan) return
-                if(t!=null)wanSampleAt=android.os.SystemClock.elapsedRealtime()
-                if (t != null) wanHistory.value = (wanHistory.value + (t.first to t.second)).takeLast(WAN_SAMPLES)
+            val wan=wanName.value
+            val sample=if(wan==null)null else a.trafficNow(listOf(wan))[wan]
+            if(apiCache?.second!==a || setting!=chosenWan() || wanName.value!=wan)return
+            val now=android.os.SystemClock.elapsedRealtime()
+            wanCurrent.value=sample
+            if(sample!=null){
+                wanSampleAt=now
+                wanPoints=(wanPoints+(now to sample)).takeLast(WAN_SAMPLES)
+            }else{
+                // Re-detect a changed or removed automatic WAN interface on the next tick.
+                wanSampleAt=0L
+                wanResolvedAt=0L
             }
-            if (dashTick % 5 == 0) {
+            wanPoints=wanPoints.filter{now-it.first in 0L..900_000L}
+            wanHistory.value=wanPoints.map{it.second}
+            if(dashTick%5==0){
                 val start=android.os.SystemClock.elapsedRealtime()
-                val sample=a.resources()
-                if(apiCache?.second!==a) return
+                val resourceSample=a.resources()
+                if(apiCache?.second!==a)return
                 routerLatencyMs.value=android.os.SystemClock.elapsedRealtime()-start
-                resource.value = sample
+                resource.value=resourceSample
                 updateTopUsers(a)
                 if(apiCache?.second!==a)return
             }
-            dashError.value = null
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            dashError.value=null
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:Exception){
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (apiCache?.second !== a) return
+            if(apiCache?.second!==a || setting!=chosenWan())return
+            wanCurrent.value=null;wanSampleAt=0L;wanResolvedAt=0L
             routerLatencyMs.value=null
-            dashError.value = when ((e as? com.ispmanager.app.data.RouterException)?.code) {
-                401 -> tr("Wrong username or password (401).")
-                403 -> tr("This user has no permission for that action (403).")
-                else -> if (language.value == Lang.AR) "تعذر تحديث بيانات الراوتر. سنحاول مجدداً تلقائياً."
-                        else "Could not refresh router data. Retrying automatically."
+            dashError.value=when((e as? com.ispmanager.app.data.RouterException)?.code){
+                401->tr("Wrong username or password (401).")
+                403->tr("This user has no permission for that action (403).")
+                else->phrase("تعذر تحديث بيانات الراوتر. سنحاول مجدداً تلقائياً.","Could not refresh router data. Retrying automatically.")
             }
         }
         dashTick++
@@ -2113,19 +2149,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearSubTraffic() {
         subTraffic.value = emptyList()
+        subTrafficCurrent.value=null
     }
 
     suspend fun tickSubTraffic(username: String) {
-        val a = api() ?: return
-        val name = "<pppoe-$username>"
+        val a=api() ?: run{subTrafficCurrent.value=null;return}
+        val name="<pppoe-$username>"
         try {
-            val t = a.trafficNow(listOf(name))[name] ?: return
+            val t=a.trafficNow(listOf(name))[name]
             if(apiCache?.second!==a)return
-            subTraffic.value = (subTraffic.value + (t.second to t.first)).takeLast(40)
-        } catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch (e: Exception) {
-            // The session may have just ended; the next tick shows it.
-        }
+            subTrafficCurrent.value=t?.let{it.second to it.first}
+            if(t!=null)subTraffic.value=(subTraffic.value+(t.second to t.first)).takeLast(40)
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){if(apiCache?.second===a)subTrafficCurrent.value=null}
     }
 
     // ---- ports and router health ---------------------------------------------
@@ -2148,33 +2184,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     suspend fun tickPorts() {
-        val a = api() ?: return
-        val current = ports.value
-        if (current.isEmpty()) return
+        val a=api() ?: return
+        val old=ports.value
         try {
-            val running = current.filter { it.running }.map { it.name }
-            val traffic = a.trafficNow(running)
-            if(apiCache?.second!==a || ports.value!==current)return
-            val ether = a.ethernetStatus(current.filter { it.type == "ether" && it.running }.map { it.name })
-            if(apiCache?.second!==a || ports.value!==current)return
-            val history = portHistory.value.toMutableMap()
-            ports.value = current.map { p ->
-                val t = traffic[p.name]
-                val e = ether[p.name]
-                if (t != null) history[p.name] = ((history[p.name] ?: emptyList()) + (t.first to t.second)).takeLast(40)
-                p.copy(
-                    rate = e?.first ?: p.rate,
-                    fullDuplex = e?.second ?: p.fullDuplex,
-                    rxBps = t?.first ?: 0L,
-                    txBps = t?.second ?: 0L
-                )
+            // The list itself changes, not just the traffic. Refresh link state every third tick.
+            val current=if(portTick%3==0 || old.any{!it.linkKnown} || old.isEmpty())a.listPorts() else old
+            if(apiCache?.second!==a || ports.value!==old)return
+            val running=current.filter{it.running && !it.disabled}.map{it.name}
+            val traffic=a.trafficNow(running)
+            if(apiCache?.second!==a || ports.value!==old)return
+            val ether=a.ethernetStatus(current.filter{it.type=="ether" && it.running && !it.disabled}.map{it.name})
+            if(apiCache?.second!==a || ports.value!==old)return
+            val history=portHistory.value.filterKeys{it in running}.toMutableMap()
+            ports.value=current.map{p->
+                val t=traffic[p.name]
+                val e=ether[p.name]
+                if(t!=null)history[p.name]=((history[p.name] ?: emptyList())+t).takeLast(40)
+                p.copy(rate=e?.first.orEmpty(),fullDuplex=e?.second,rxBps=t?.first ?: 0L,txBps=t?.second ?: 0L,
+                    trafficKnown=t!=null,linkKnown=true)
             }
-            portHistory.value = history
-            if (++portTick % 5 == 0) resource.readFor(a){a.resources()}
-            if(apiCache?.second===a)portError.value = null
-        } catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch (e: Exception) {
-            if(apiCache?.second===a)portError.value = e.message ?: tr("Cannot read ports")
+            portHistory.value=history
+            if(++portTick%5==0)resource.readFor(a){a.resources()}
+            if(apiCache?.second===a)portError.value=null
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){
+            if(apiCache?.second===a){
+                ports.value=ports.value.map{it.copy(linkKnown=false,trafficKnown=false,rate="",fullDuplex=null)}
+                portError.value=tr("Cannot read ports")
+            }
         }
     }
 
@@ -2278,6 +2315,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         backups.value=emptyList()
         cards.value=emptyList()
         bindings.value=emptyList()
+        eventLog=EventLog(application,activeId.value)
+        events.value=eventLog.all()
         salesStore=salesFor(activeId.value)
         sales.value=salesStore.all()
         updateBillingState(salesStore)
@@ -2316,8 +2355,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         sectors.value = emptyList()
         dishes.value = emptyList()
         resource.value = null
-        wanName.value = null
-        wanHistory.value = emptyList()
+        resetWan()
         topUsers.value = emptyList()
     }
 

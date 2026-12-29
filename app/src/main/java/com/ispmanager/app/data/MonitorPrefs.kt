@@ -16,6 +16,6 @@ class MonitorPrefs(context: Context) {
 
     /** Seconds between checks. */
     var intervalSec: Int
-        get() = prefs.getInt("interval", 60)
-        set(v) = prefs.edit().putInt("interval", v).apply()
+        get() = monitoringInterval(prefs.getInt("interval", 60))
+        set(v) = prefs.edit().putInt("interval", monitoringInterval(v)).apply()
 }

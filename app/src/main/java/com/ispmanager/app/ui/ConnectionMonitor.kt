@@ -48,7 +48,8 @@ private fun lightOf(r: AppViewModel.MonitorReading?): Light {
     if (r == null || r.error != null || r.lossPercent == null) return Light.GREY
     val avg = r.avgMs
     return when {
-        avg == null || r.lossPercent >= 50 -> Light.RED
+        r.lossPercent >= 50 -> Light.RED
+        avg==null -> Light.GREY
         r.lossPercent > 0 || avg > 150.0 -> Light.AMBER
         else -> Light.GREEN
     }
@@ -57,7 +58,7 @@ private fun lightOf(r: AppViewModel.MonitorReading?): Light {
 private fun resultText(r: AppViewModel.MonitorReading?): String {
     if(r?.service!=null) return tr(r.service) + (r.avgMs?.let { " · "+it.toInt()+" ms" } ?: "")
     if (r == null || r.error != null || r.lossPercent == null) return "-"
-    val avg = r.avgMs ?: return tr("No reply")
+    val avg=r.avgMs ?: return if(r.lossPercent==100)tr("No reply") else tr("RTT unavailable · loss %s%%",r.lossPercent)
     return tr("%s ms · loss %s%%", String.format(Locale.US, "%.0f", avg), r.lossPercent)
 }
 

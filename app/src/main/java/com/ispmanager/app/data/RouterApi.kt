@@ -176,7 +176,12 @@ class RouterApi(
     /** Light version of the secret list for the background monitor (name, comment and disabled flag). */
     suspend fun secretComments(): List<Triple<String, String, Boolean>> =
         objects(call("GET", "/ppp/secret?.proplist=name,comment,disabled"))
-            .map { Triple(it.optString("name"),it.optString("comment"),it.optBoolean("disabled")) }
+            .map {
+                val name=it.optString("name")
+                val disabled=routerBoolean(it.optString("disabled"))
+                if(name.isBlank() || disabled==null)throw RouterException("Subscriber status unreadable")
+                Triple(name,it.optString("comment"),disabled)
+            }.also{rows->if(rows.map{it.first}.distinct().size!=rows.size)throw RouterException("Duplicate subscriber names")}
 
     suspend fun listActive(): List<JSONObject> = objects(call("GET", "/ppp/active"))
 
@@ -290,14 +295,14 @@ class RouterApi(
             if (SectorCodec.isSector(comment)) {
                 SectorCodec.parse(
                     o.optString(".id"), o.optString("host"), comment,
-                    o.optString("interval"), o.optString("status"), o.optString("since")
+                    o.optString("interval"), if(o.optBoolean("disabled"))"disabled" else o.optString("status"), o.optString("since")
                 )?.let { sectors += it }
             } else if (comment.startsWith("Dish |")) {
                 dishes += DishWatch(
                     id = o.optString(".id"),
                     host = o.optString("host"),
                     user = comment.substringAfter("|").trim(),
-                    status = o.optString("status"),
+                    status = if(o.optBoolean("disabled"))"disabled" else o.optString("status"),
                     since = o.optString("since")
                 )
             }
@@ -329,90 +334,63 @@ class RouterApi(
 
     suspend fun listPorts(): List<Port> = objects(call("GET", "/interface"))
         .filter { it.optString("dynamic") != "true" && it.optString("type") in portTypes }
-        .map {
-            Port(
-                name = it.optString("name"),
-                type = it.optString("type"),
-                running = it.optString("running") == "true",
-                disabled = it.optString("disabled") == "true",
-                comment = it.optString("comment")
-            )
-        }
+        .mapNotNull {
+            val running=routerBoolean(it.optString("running")) ?: return@mapNotNull null
+            val disabled=routerBoolean(it.optString("disabled")) ?: return@mapNotNull null
+            val name=it.optString("name").takeIf{n->n.isNotBlank()} ?: return@mapNotNull null
+            Port(name,it.optString("type"),running,disabled,it.optString("comment"))
+        }.groupBy{it.name}.values.mapNotNull{it.singleOrNull()}
 
     /** Link speed and duplex for ethernet ports. Returns name -> (rate, fullDuplex). */
     suspend fun ethernetStatus(names: List<String>): Map<String, Pair<String, Boolean?>> {
         if (names.isEmpty()) return emptyMap()
         val body = JSONObject().put("numbers", names.joinToString(",")).put("once", "")
-        val out = mutableMapOf<String, Pair<String, Boolean?>>()
-        for (o in objects(call("POST", "/interface/ethernet/monitor", body))) {
-            val fd = o.optString("full-duplex")
-            out[o.optString("name")] = o.optString("rate") to
-                (if (fd.isEmpty()) null else fd == "true")
-        }
-        return out
+        return objects(call("POST", "/interface/ethernet/monitor", body)).groupBy{it.optString("name")}
+            .mapNotNull{(name,rows)->
+                if(name !in names || rows.size!=1)return@mapNotNull null
+                val row=rows.single()
+                name to (row.optString("rate") to routerBoolean(row.optString("full-duplex")))
+            }.toMap()
     }
 
     /** Current rx/tx bits per second. Returns name -> (rx, tx). */
     suspend fun trafficNow(names: List<String>): Map<String, Pair<Long, Long>> {
         if (names.isEmpty()) return emptyMap()
         val body = JSONObject().put("interface", names.joinToString(",")).put("once", "")
-        val out = mutableMapOf<String, Pair<Long, Long>>()
-        for (o in objects(call("POST", "/interface/monitor-traffic", body))) {
-            out[o.optString("name")] = (o.optString("rx-bits-per-second").toLongOrNull() ?: 0L) to
-                (o.optString("tx-bits-per-second").toLongOrNull() ?: 0L)
-        }
-        return out
+        return trafficMeasurements(objects(call("POST", "/interface/monitor-traffic", body)),names)
     }
 
     // ---- Ping from the router -----------------------------------------------
-
     suspend fun ping(address: String, count: Int = 4): PingResult {
+        require(count in 1..100)
         val body = JSONObject().put("address", address).put("count", count.toString())
-        val rows = objects(call("POST", "/ping", body))
-        val last = rows.lastOrNull() ?: return PingResult(null, 100, count, 0)
-        val sent = last.optString("sent").toIntOrNull() ?: count
-        val received = last.optString("received").toIntOrNull() ?: 0
-        val loss = last.optString("packet-loss").toIntOrNull() ?: if (received == 0) 100 else 0
-        val avg = parseRtt(last.optString("avg-rtt"))
-        return PingResult(if (received == 0) null else (avg ?: 0.0), loss, sent, received)
-    }
-
-    /** RouterOS 7 writes durations like "2ms340us", "1s5ms" or "850us". Returns milliseconds. */
-    private fun parseRtt(text: String): Double? {
-        if (text.isBlank()) return null
-        text.toDoubleOrNull()?.let { return it }
-        var total = 0.0
-        var found = false
-        Regex("(\\d+(?:\\.\\d+)?)(ms|us|s)").findAll(text).forEach { m ->
-            found = true
-            val v = m.groupValues[1].toDouble()
-            total += when (m.groupValues[2]) { "s" -> v * 1000; "ms" -> v; else -> v / 1000 }
-        }
-        return if (found) total else null
+        return pingMeasurement(objects(call("POST", "/ping", body)),count)
     }
 
     // ---- Default gateway (for the connection checks on the main screen) ---------------------
 
-    private fun isIpv4(s: String) = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(s)
+    private fun isIpv4(s:String)=s.split('.').let{parts->parts.size==4 && parts.all{it.isNotBlank() && it.all(Char::isDigit) && it.toIntOrNull()?.let{n->n in 0..255}==true}}
 
     /**
      * The address of the next hop on the router's active default route, or null if it cannot be found.
      * A PPP connection has the interface name as its gateway, so then the address at the other end of the link is used.
      */
     private suspend fun activeDefaultRoutes(): List<JSONObject> =
-        objects(call("GET", "/ip/route?dst-address=" + enc("0.0.0.0/0") + "&.proplist=gateway,immediate-gw,distance,active,disabled"))
-            .filter { it.optString("active") == "true" && it.optString("disabled") != "true" }
-            .sortedBy { it.optString("distance").toIntOrNull() ?: 255 }
+        defaultRouteRows(objects(call("GET", "/ip/route?dst-address=" + enc("0.0.0.0/0") +
+            "&.proplist=dst-address,gateway,immediate-gw,distance,active,disabled,routing-table")))
 
     suspend fun defaultGateway(): String? {
-        for (r in activeDefaultRoutes()) {
-            for (field in listOf("immediate-gw", "gateway")) {
-                val g = r.optString(field).substringBefore('%').trim()
-                if (isIpv4(g)) return g
-                if (g.isNotBlank()) peerAddress(g)?.let { return it }
+        val candidates=activeDefaultRoutes().map { r ->
+            val immediate=r.optString("immediate-gw").substringBefore('%').trim()
+            val gateway=r.optString("gateway").substringBefore('%').trim()
+            when {
+                isIpv4(immediate)->immediate
+                isIpv4(gateway)->gateway
+                gateway.isNotBlank()->peerAddress(gateway)
+                else->null
             }
         }
-        return null
+        return agreedMeasurement(candidates)
     }
 
     /** The interface the active default route leaves through: the WAN port, or the connection's own name for PPPoE. */
@@ -420,11 +398,11 @@ class RouterApi(
 
     /** The address at the far end of a point-to-point interface (PPPoE, L2TP ...), taken from its address entry. */
     private suspend fun peerAddress(iface: String): String? =
-        objects(call("GET", "/ip/address?interface=" + enc(iface) + "&.proplist=address,network"))
-            .firstNotNullOfOrNull { o ->
+        objects(call("GET", "/ip/address?interface=" + enc(iface) + "&.proplist=interface,address,network"))
+            .filter{it.optString("interface")==iface}.mapNotNull { o ->
                 val own = o.optString("address").substringBefore('/')
                 o.optString("network").takeIf { isIpv4(it) && it != own }
-            }
+            }.distinct().singleOrNull()
 
     // ---- System --------------------------------------------------------------
 
@@ -476,9 +454,9 @@ class RouterApi(
 
     /** The interface the default route leaves through (normally the WAN port). Null if unknown. */
     suspend fun defaultRouteInterface(): String? {
-        return activeDefaultRoutes().firstNotNullOfOrNull {
+        return agreedMeasurement(activeDefaultRoutes().map {
             Addons.gatewayInterface(it.optString("immediate-gw"), it.optString("gateway"))
-        }
+        })
     }
 
     suspend fun createBackup(name: String) {
@@ -568,7 +546,9 @@ class RouterApi(
 
     /** Names in /ppp/active (one per session, so a repeated name means two sessions). */
     suspend fun activeNames(): List<String> =
-        objects(call("GET", "/ppp/active?.proplist=name")).map { it.optString("name") }
+        objects(call("GET", "/ppp/active?.proplist=name")).map {
+            it.optString("name").takeIf{n->n.isNotBlank()} ?: throw RouterException("PPP session name unreadable")
+        }
 
     /** Reads the router log and counts failed PPP logins and failed router logins. */
     suspend fun securityInfo(): SecurityInfo {
@@ -1641,8 +1621,8 @@ class RouterApi(
     }
 
     /** Unknown DHCP servers reported by the alerts that are on right now, with their ports. */
-    suspend fun rogueDhcp(): List<RogueDhcp> {
-        val guards = try { listDhcpGuards() } catch (e: RouterException) { return emptyList() }
+    suspend fun rogueDhcp(requireReadable:Boolean=false): List<RogueDhcp> {
+        val guards = try { listDhcpGuards() } catch (e: RouterException) { if(requireReadable)throw e else return emptyList() }
         val found = guards.filter { !it.disabled }.flatMap { g -> g.unknown.map { g.iface to it } }
         if (found.isEmpty()) return emptyList()
         val ports = bridgePorts()

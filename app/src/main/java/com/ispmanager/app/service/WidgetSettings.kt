@@ -15,7 +15,7 @@ class WidgetSettings:ComponentActivity(){
         if(id<0 || !session.hasActiveLicence()){finish();return}
         val p=widgetPrefs()
         val store=ConnectionStore(this)
-        val routers=store.loadAll()
+        val routers=store.loadAll().filter{session.permitsRouter(it) && it.useHttps && !it.certFingerprint.isNullOrBlank()}
         val current=routers.indexOfFirst{it.id==p.getString("router$id",store.loadActiveId())}
         val ar=AppPrefs(this).language==Lang.AR
         val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(40,90,40,60)}
@@ -31,44 +31,35 @@ class WidgetSettings:ComponentActivity(){
                 val key=router.id
                 if(!busy.add(account+key)){finish();return@launch}
                 try {
-                    val mode=getSharedPreferences("connection-mode",0).getInt("mode",0)
-                    val pin=router.certFingerprint.orEmpty()
-                    require(router.useHttps && pin.isNotBlank() && session.permitsRouter(router))
-                    val serial=session.knownBoard(pin)
-                    require(!serial.isNullOrBlank())
-                    val targets=mutableListOf<RouterConn>()
-                    if(mode!=2 && router.host.isNotBlank() && router.host!=router.tunnelHost)targets.add(router)
-                    if(mode!=1 && !router.tunnelHost.isNullOrBlank() && withContext(Dispatchers.IO){PhoneVpn.isUp(applicationContext)})
-                        targets.add(router.copy(host=router.tunnelHost.orEmpty()))
-                    var verified:RouterApi?=null
-                    for(target in targets){
-                        val candidate=RouterApi(target,5,2)
-                        try {
-                            require(serial.equals(candidate.identity().serial,true))
-                            verified=candidate
-                            break
-                        } catch(_:RouterUnreachable){continue}
-                    }
-                    val api=requireNotNull(verified)
-                    val secrets=api.listSecrets()
-                    val online=api.listActive().map{it.optString("name")}.toSet()
-                    val down=try{api.watchLists().first.count{it.isDown}}catch(_:RouterException){null}
-                    val speed=try{
-                        val port=AppPrefs(applicationContext).wanPort.takeIf{it.isNotBlank() && store.loadActiveId()==key}
-                            ?: api.defaultRouteInterface()
-                        port?.let{api.trafficNow(listOf(it))[it]}
-                    }catch(_:RouterException){null}
-                    ensureActive()
-                    if(account==accountFile("widget_v2") && session.hasActiveLicence() && router in store.loadAll()){
-                        StatusWidget.publish(applicationContext,key,secrets.count{it.optString("name") in online},secrets.size,
-                            secrets.count{!it.optBoolean("disabled") && it.optString("name") !in online},down,speed)
+                    withContext(Dispatchers.IO){
+                        val plan=MonitoringPlan.capture(applicationContext,session,store,router,false)
+                        val api=plan.open(5,3)
+                        val entries=api.secretComments()
+                        val active=optionalMonitoringRead{api.activeNames()}
+                        val watch=optionalMonitoringRead{api.watchLists()}?.first
+                        val down=watch?.let{sectors->sectors.count{it.isDown}.takeIf{sectors.all{it.isUp || it.isDown || it.status.equals("disabled",true)}}}
+                        val setting=AppPrefs(applicationContext).wanPortFor(key,store.loadAll().map{it.id})
+                        val speed=optionalMonitoringRead{
+                            val port=setting.ifBlank{api.defaultRouteInterface().orEmpty()}
+                            if(port.isBlank())emptyMap() else api.trafficNow(listOf(port))
+                        }?.values?.singleOrNull()
+                        ensureActive()
+                        if(!plan.current() || account!=accountFile("widget_v2"))throw CancellationException("Widget route changed")
+                        val (online,offline)=widgetTotals(entries.map{it.first}.toSet(),active.orEmpty(),active!=null,entries.filter{it.third}.map{it.first}.toSet())
+                        StatusWidget.publish(applicationContext,key,online,entries.size,offline,down,speed,
+                            scope=account,current=plan::current)
                     }
                     finish()
-                }catch(e:CancellationException){throw e}
-                catch(_:Exception){
-                    p.edit().putBoolean("failed$key",true).apply()
-                    StatusWidget.refresh(applicationContext)
-                    info.text=if(ar)"تعذر التحديث. افحص الاتصال من التطبيق." else "Refresh failed. Check the connection in the app."
+                }catch(e:CancellationException){
+                    ensureActive()
+                    if(account==accountFile("widget_v2"))info.text=if(ar)"تغير مسار الاتصال. أعد التحديث." else "Connection changed. Refresh again."
+                    else finish()
+                }
+                catch(e:Exception){
+                    if(account==accountFile("widget_v2") && store.loadAll().singleOrNull{it.id==key}==router){
+                        StatusWidget.unavailable(applicationContext,key,account,e is RouterUnreachable)
+                        info.text=if(ar)"تعذر التحديث. افحص الاتصال من التطبيق." else "Refresh failed. Check the connection in the app."
+                    }else finish()
                 }finally{busy.remove(account+key)}
             }
             return
@@ -89,7 +80,8 @@ class WidgetSettings:ComponentActivity(){
         box.addView(Button(this).apply{
             text=if(ar)"حفظ" else "Save"
             setOnClickListener{
-                if(order.isNotEmpty()){
+                if(order.isNotEmpty() && session.hasActiveLicence() &&
+                    routers.getOrNull(spinner.selectedItemPosition)?.let{session.permitsRouter(it) && it in store.loadAll()}==true){
                     p.edit().putString("router$id",routers[spinner.selectedItemPosition].id)
                         .putString("order$id",order.joinToString(",")).putInt("page$id",0).apply()
                     StatusWidget.refresh(applicationContext)
