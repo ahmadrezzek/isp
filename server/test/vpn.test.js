@@ -58,7 +58,7 @@ describe('RouterOS adapter against a pretend hub', () => {
   let hub, wg;
   before(async () => {
     hub = await fakeHub();
-    wg = new RouterOsAdapter({ wgRouterosUrl: hub.url, wgRouterosUser: 'api', wgRouterosPassword: 'pw', wgRouterosFingerprint: '', wgInterface: 'wg-isp' });
+    wg = new RouterOsAdapter({ wgRouterosUrl: hub.url, wgRouterosUser: 'api', wgRouterosPassword: 'pw', wgRouterosFingerprint: '', wgRouterosAllowHttp:true, wgInterface: 'wg-isp' });
   });
   after(() => new Promise((resolve) => hub.server.close(resolve)));
   beforeEach(() => { hub.state.peers.length = 0; hub.state.rules.length = 0; hub.state.log.length = 0; });

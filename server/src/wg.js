@@ -1,5 +1,7 @@
 // Adds and removes WireGuard peers on the MikroTik that sits in front of the server.
-import { request } from 'node:https';
+import { request, Agent } from 'node:https';
+import { connect as tlsConnect } from 'node:tls';
+import { isIP } from 'node:net';
 import { request as httpRequest } from 'node:http';
 
 /** "none": only remembers the calls. For development and tests. */
@@ -15,9 +17,54 @@ export class NoneAdapter {
 export const ACCESS_CHAIN = 'aramtek-vpn';
 export const ACCESS_TAG = 'aramtek-vpn:';
 
+const HUB_TIMEOUT=8000;
+const MAX_HUB_RESPONSE=16*1024*1024;
+const fingerprint = s => String(s??'').replace(/:/g,'').toLowerCase();
+function privateHost(host) {
+  if(isIP(host)!==4)return false;
+  const [a,b]=host.split('.').map(Number);
+  return a===10 || a===127 || (a===172 && b>=16 && b<=31) || (a===192 && b===168);
+}
+
+/** Hand the HTTP client a socket only AFTER the certificate has been verified. Node's
+ * checkServerIdentity callback is not called for a self-signed certificate that failed CA validation. */
+class PinnedAgent extends Agent {
+  constructor(pin) { super({keepAlive:false,maxCachedSessions:0}); this.pin=pin; }
+  createConnection(options, callback) {
+    const {path:_,...tlsOptions}=options;
+    const socket=tlsConnect({...tlsOptions,rejectUnauthorized:false});
+    let done=false;
+    const fail=err=>{
+      if(done)return;
+      done=true; clearTimeout(timer); socket.destroy(); callback(err);
+    };
+    const timer=setTimeout(()=>fail(new Error('RouterOS TLS timeout')),HUB_TIMEOUT);
+    socket.once('error',fail);
+    socket.once('secureConnect',()=>{
+      if(done)return;
+      const cert=socket.getPeerCertificate();
+      const now=Date.now();
+      if(fingerprint(cert?.fingerprint256)!==this.pin) return fail(new Error('RouterOS certificate fingerprint mismatch'));
+      if(!(Date.parse(cert.valid_from)<=now && now<=Date.parse(cert.valid_to))) return fail(new Error('RouterOS certificate expired or not yet valid'));
+      done=true; clearTimeout(timer); socket.removeListener('error',fail); callback(null,socket);
+    });
+    // Do not return the socket synchronously: Agent waits for our callback before HTTP writes.
+  }
+}
+
 /** RouterOS 7 REST: /interface/wireguard/peers. Uses a limited user, kept in the environment. */
 export class RouterOsAdapter {
-  constructor(cfg) { this.cfg = cfg; }
+  constructor(cfg) {
+    const endpoint=new URL(cfg.wgRouterosUrl);
+    if(endpoint.username || endpoint.password || endpoint.search || endpoint.hash || !['https:','http:'].includes(endpoint.protocol))
+      throw Error('Invalid RouterOS hub URL');
+    if(endpoint.protocol==='http:' && !(cfg.wgRouterosAllowHttp===true && privateHost(endpoint.hostname)))
+      throw Error('RouterOS HTTP requires explicit permission and a private IPv4 address');
+    const pin=fingerprint(cfg.wgRouterosFingerprint);
+    if(pin && !/^[0-9a-f]{64}$/.test(pin))throw Error('Invalid RouterOS SHA-256 certificate fingerprint');
+    if(pin && endpoint.protocol!=='https:')throw Error('RouterOS certificate fingerprint requires HTTPS');
+    this.cfg = cfg; this.pin=pin;
+  }
 
   #call(method, path, body) {
     const u = new URL(this.cfg.wgRouterosUrl + '/rest' + path);
@@ -30,23 +77,31 @@ export class RouterOsAdapter {
         ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
       },
     };
-    if (secure) {
-      // The MikroTik has a self-signed certificate. When its fingerprint is given, only that certificate is accepted.
-      opts.rejectUnauthorized = false;
-      const want = this.cfg.wgRouterosFingerprint.replace(/:/g, '').toLowerCase();
-      if (want) opts.checkServerIdentity = (_h, cert) => (cert.fingerprint256.replace(/:/g, '').toLowerCase() === want ? undefined : new Error('certificate fingerprint mismatch'));
-    }
+    const agent=secure && this.pin ? new PinnedAgent(this.pin) : undefined;
+    // Without a configured pin, normal CA + hostname verification remains mandatory.
+    if(agent)opts.agent=agent;
+    else if(secure)opts.rejectUnauthorized=true;
     return new Promise((resolve, reject) => {
+      let timer, settled=false;
+      const finish=(err,value)=>{if(settled)return;settled=true;clearTimeout(timer);agent?.destroy();err?reject(err):resolve(value);};
       const req = (secure ? request : httpRequest)(opts, (res) => {
-        let data = '';
-        res.on('data', (c) => (data += c));
+        const chunks=[]; let size=0;
+        res.on('data', c=>{
+          size+=c.length;
+          if(size>MAX_HUB_RESPONSE) {req.destroy(new Error('RouterOS response too large'));return;}
+          chunks.push(c);
+        });
+        res.on('error',e=>finish(e));
         res.on('end', () => {
-          if (res.statusCode >= 200 && res.statusCode < 300) resolve(data ? JSON.parse(data) : null);
-          else reject(new Error(`RouterOS ${res.statusCode}: ${data.slice(0, 200)}`));
+          const data=Buffer.concat(chunks).toString('utf8');
+          if(res.statusCode<200||res.statusCode>=300)return finish(new Error(`RouterOS ${res.statusCode}: ${data.slice(0,200)}`));
+          try {finish(null,data?JSON.parse(data):null);}
+          catch {finish(new Error('RouterOS returned invalid JSON'));}
         });
       });
+      timer=setTimeout(()=>req.destroy(new Error('RouterOS deadline exceeded')),2*HUB_TIMEOUT);
       req.on('timeout', () => req.destroy(new Error('RouterOS timeout')));
-      req.on('error', reject);
+      req.on('error', e=>finish(e));
       if (payload) req.write(payload);
       req.end();
     });

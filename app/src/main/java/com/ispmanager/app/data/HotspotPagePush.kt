@@ -46,7 +46,8 @@ object HotspotPush {
         conn: RouterConn,
         htmlDirectory: String,
         pages: Map<String, String>,
-        sshCreds: SshCreds?
+        sshCreds: SshCreds?,
+        sshSecrets:SectorSecrets?=null
     ): HotspotPushResult = withContext(Dispatchers.IO) {
         val previous = mutableMapOf<String, String?>()
         val backupId = newBackupId()
@@ -61,7 +62,7 @@ object HotspotPush {
                 // actually landed on the router first — the confirm dialog promises the old
                 // page "will be kept as a backup, not deleted", so a failed backup write is this
                 // file's failure too, and the live file is left untouched rather than clobbered.
-                if (!writeWithFallback(api, conn, sshCreds, "$path.$backupId.bak", old)) {
+                if (!writeWithFallback(api, conn, sshCreds,sshSecrets, "$path.$backupId.bak", old)) {
                     if (firstFailure == null) {
                         firstFailure = "Could not back up the existing $name before replacing it (tried REST${if (sshCreds != null) " and SSH" else ""})."
                     }
@@ -69,7 +70,7 @@ object HotspotPush {
                 }
                 anyBackedUp = true
             }
-            val wrote = writeWithFallback(api, conn, sshCreds, path, contents)
+            val wrote = writeWithFallback(api, conn, sshCreds,sshSecrets, path, contents)
             if (!wrote && firstFailure == null) {
                 firstFailure = "Could not write $name to the router (tried REST${if (sshCreds != null) " and SSH" else ""})."
             }
@@ -90,7 +91,8 @@ object HotspotPush {
         conn: RouterConn,
         htmlDirectory: String,
         backupId: String,
-        sshCreds: SshCreds?
+        sshCreds: SshCreds?,
+        sshSecrets:SectorSecrets?=null
     ): Set<String> = withContext(Dispatchers.IO) {
         val restored = mutableSetOf<String>()
         var anyBackupFound = false
@@ -98,7 +100,7 @@ object HotspotPush {
             val backupPath = "$htmlDirectory/$name.$backupId.bak"
             val contents = api.readFile(backupPath) ?: continue
             anyBackupFound = true
-            if (writeWithFallback(api, conn, sshCreds, "$htmlDirectory/$name", contents)) restored.add(name)
+            if (writeWithFallback(api, conn, sshCreds,sshSecrets, "$htmlDirectory/$name", contents)) restored.add(name)
         }
         if (!anyBackupFound) throw HotspotPushException("No backup found for this id.")
         if (restored.isEmpty()) throw HotspotPushException("A backup was found but could not be written back to the router (tried REST${if (sshCreds != null) " and SSH" else ""}).")
@@ -111,18 +113,21 @@ object HotspotPush {
     }
 
     /** Writes [contents] to [path] via REST, falling back to SSH/SFTP if REST fails and [sshCreds] is available. Returns whether either mechanism succeeded. */
-    private suspend fun writeWithFallback(api: RouterApi, conn: RouterConn, sshCreds: SshCreds?, path: String, contents: String): Boolean {
+    private suspend fun writeWithFallback(api: RouterApi, conn: RouterConn, sshCreds: SshCreds?,sshSecrets:SectorSecrets?, path: String, contents: String): Boolean {
         try {
             api.writeFile(path, contents)
             return true
         } catch (e: RouterException) {
             // Fall through to SSH/SFTP below.
         }
-        if (sshCreds != null) {
+        if (sshCreds != null && sshSecrets!=null) {
             try {
-                sftpWrite(conn.host, sshCreds, path, contents)
+                api.ensureCurrentRoute()
+                sftpWrite(api.connection().host, sshCreds,sshSecrets,path, contents)
                 return true
-            } catch (e: Exception) {
+            } catch(e:SshApprovalRequired){throw e}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch (e: Exception) {
                 // Both mechanisms failed for this file.
             }
         }
@@ -130,8 +135,8 @@ object HotspotPush {
     }
 
     /** Writes [contents] to [path] on the router over SFTP, since a RouterOS SSH shell has no POSIX filesystem to pipe bytes into directly. */
-    private fun sftpWrite(host: String, creds: SshCreds, path: String, contents: String) {
-        val session = SectorSsh.openSession(host, creds, null)
+    private fun sftpWrite(host: String, creds: SshCreds,secrets:SectorSecrets, path: String, contents: String) {
+        val session = SectorSsh.openSession(host, creds, secrets)
         try {
             val channel = session.openChannel("sftp") as ChannelSftp
             channel.connect(5000)

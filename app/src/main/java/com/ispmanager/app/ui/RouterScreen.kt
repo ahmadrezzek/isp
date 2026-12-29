@@ -137,6 +137,12 @@ private fun DraftForm(
     var fingerprint by remember { mutableStateOf(initial.certFingerprint) }
     var testing by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var pendingFingerprint by remember { mutableStateOf<String?>(null) }
+    var httpAccepted by remember { mutableStateOf(false) }
+    fun resetIdentity(){fingerprint=null;pendingFingerprint=null;httpAccepted=false;result=null}
+    val validPort=port.trim().toIntOrNull()?.let { it in 1..65535 }==true
+    val allowedHttp=!https && httpAccepted && com.ispmanager.app.data.privateSetupHost(host)
+    val endpointReady=host.isNotBlank() && user.isNotBlank() && validPort && (https || allowedHttp)
     val exists = vm.connections.value.any { it.id == initial.id }
 
     fun build() = RouterConn(
@@ -158,7 +164,8 @@ private fun DraftForm(
         SectionCard {
             OutlinedTextField(name, { name = it }, label = { Text("Name (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
-                host, { host = normalizeDigits(it) },
+                host, { val next=normalizeDigits(it); if(next!=host){host=next;resetIdentity()} },
+                enabled=!testing,
                 label = { Text("Router address (IP or name)") },
                 singleLine = true,
                 textStyle = numberStyle(),
@@ -166,16 +173,18 @@ private fun DraftForm(
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
-                port, { port = normalizeDigits(it) },
+                port, { val next=normalizeDigits(it); if(next!=port){port=next;resetIdentity()} },
+                enabled=!testing,
                 textStyle = numberStyle(),
                 label = { Text("Port") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth()
             )
-            OutlinedTextField(user, { user = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(user, { user = it }, enabled=!testing,label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
                 pass, { pass = it },
+                enabled=!testing,
                 label = { Text("Password") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
@@ -184,10 +193,26 @@ private fun DraftForm(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Use HTTPS (recommended)", fontSize = 15.sp)
-                    if (!https) Text("Without HTTPS the password travels unencrypted.", color = Ui.Bad, fontSize = 12.sp)
+                    if (!https) Text(phrase("يسمح بـ HTTP للاختبار المؤقت فقط. يلزم HTTPS لحفظ الاتصال.", "HTTP is for temporary testing only. HTTPS is required to save."), color = Ui.Bad, fontSize = 12.sp)
                 }
-                Switch(checked = https, onCheckedChange = { https = it; if (it && port == "80") port = "8443" })
+                Switch(checked = https, enabled=!testing,onCheckedChange = { https = it; resetIdentity(); if (it && port == "80") port = "8443" })
             }
+        }
+
+        if(!https) Row(verticalAlignment=Alignment.CenterVertically){
+            androidx.compose.material3.Checkbox(checked=httpAccepted,onCheckedChange={httpAccepted=it},enabled=!testing)
+            Text(phrase("أوافق على HTTP غير المشفر داخل شبكة خاصة موثوقة.","I approve unencrypted HTTP on a trusted private network."),color=Ui.Warn,fontSize=12.sp)
+        }
+        pendingFingerprint?.let { candidate ->
+            androidx.compose.material3.AlertDialog(onDismissRequest={pendingFingerprint=null},
+                title={Text(phrase("التحقق من شهادة HTTPS","Verify HTTPS certificate"))},
+                text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Text(host+":"+port)
+                    Text(candidate,fontSize=12.sp)
+                    fingerprint?.let{Text(phrase("البصمة السابقة: ","Previous pin: ")+it,color=Ui.Warn,fontSize=12.sp)}
+                    Text(phrase("طابق البصمة مع شهادة الراوتر من مصدر موثوق قبل الموافقة. لم تُرسل كلمة المرور.","Compare this pin with the router certificate using a trusted source before approving. No password was sent."))
+                }},confirmButton={TextButton(onClick={fingerprint=candidate;pendingFingerprint=null;result=null}){Text(phrase("تحققت من البصمة","I verified the pin"))}},
+                dismissButton={TextButton(onClick={pendingFingerprint=null}){Text("Cancel")}})
         }
 
         result?.let { (ok, text) ->
@@ -204,21 +229,22 @@ private fun DraftForm(
         }
 
         OutlinedButton(
-            enabled = !testing && host.isNotBlank() && user.isNotBlank(),
+            enabled = !testing && endpointReady && pendingFingerprint==null,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
                 testing = true
                 result = null
-                vm.testConnection(build()) { ok, text, fp ->
+                vm.testConnection(build(),allowedHttp) { ok, text, fp ->
                     testing = false
                     result = ok to text
-                    if (ok) fingerprint = fp
+                    if (ok && https) fingerprint = fp
+                    else if (!ok && https && fp!=null) pendingFingerprint=fp
                 }
             }
         ) { Text(if (testing) "Testing..." else "Test connection") }
 
         Button(
-            enabled = host.isNotBlank() && user.isNotBlank(),
+            enabled = !testing && endpointReady && pendingFingerprint==null && https && !fingerprint.isNullOrBlank(),
             modifier = Modifier.fillMaxWidth(),
             onClick = {
                 vm.saveConnection(build())

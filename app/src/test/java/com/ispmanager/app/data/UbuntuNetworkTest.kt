@@ -61,7 +61,7 @@ class UbuntuNetworkTest {
         }
         http.start(InetAddress.getByName("127.0.0.1"), 0)
         try {
-            val api=RouterApi(RouterConn("test","test","127.0.0.1",http.port,"u","p",false,null))
+            val api=RouterApi(RouterConn("test","test","127.0.0.1",http.port,"u","p",false,null),allowPlainHttp=true)
             val result=runCatching { runBlocking { api.placeCardQueuesLast() } }
             assertEquals(acceptChange,result.isSuccess)
             assertTrue(calls.none { it.contains("/ppp/") })

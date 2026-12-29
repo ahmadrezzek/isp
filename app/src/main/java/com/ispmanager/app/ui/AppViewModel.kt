@@ -152,6 +152,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val qualityStore = QualityStore(app)
     private var sectorData=com.ispmanager.app.data.SectorData(app,store.loadActiveId(),store.loadAll().map{it.id})
     private val sectorSecrets get()=sectorData.secrets
+    internal val sshApprovals=MutableStateFlow<List<com.ispmanager.app.data.SshApproval>>(emptyList())
+    private fun requestSshApproval(e:Throwable,scope:com.ispmanager.app.data.SectorData){
+        if(scope!==sectorData || e !is com.ispmanager.app.data.SshApprovalRequired)return
+        val candidate=e.approval
+        if(candidate !in sshApprovals.value)sshApprovals.value=(sshApprovals.value+candidate).take(64)
+    }
+    internal fun resolveSshApproval(candidate:com.ispmanager.app.data.SshApproval,approve:Boolean){
+        if(candidate !in sshApprovals.value)return
+        sshApprovals.value=sshApprovals.value.filterNot{it==candidate}
+        if(approve){
+            val saved=runCatching{sectorSecrets.approve(candidate)}.getOrDefault(false)
+            message.value=if(saved)phrase("حُفظت الموافقة. أعد العملية يدويًا.","Approval saved. Retry the operation manually.")
+            else phrase("تغيرت بيانات الثقة أو تعذر حفظها. أعد الفحص.","Trust state changed or could not be saved. Check again.")
+        }
+    }
+
     private val sectorStore get()=sectorData.reports
     val sectorReports = MutableStateFlow(sectorStore.all())
     /** Host of the sector being read over SSH, or null. */
@@ -703,7 +719,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (!quiet) message.value = tr("Sector report updated")
             } catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch (e: Exception) {
-                if (scope===sectorData && !quiet) message.value = e.message ?: tr("Cannot read the sector")
+                if (scope===sectorData && !quiet){requestSshApproval(e,scope);message.value=e.message ?: tr("Cannot read the sector")}
             } finally {
                 if(scope===sectorData)sectorBusy.value = null
             }
@@ -791,7 +807,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 }
                                 val r = if (t == null) DishRun(3, tr("No address or login for this radio."))
                                 else try { work(t.first, t.second, t.third) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                                catch (e: Exception) { DishRun(3, friendly(e)) }
+                                catch (e: Exception) { if(current())requestSshApproval(e,scope); DishRun(3, friendly(e)) }
                                 if(current()){
                                     if(r.state==2)onSuccess(k)
                                     setRun(k,r)
@@ -816,7 +832,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val radio = com.ispmanager.app.data.radioHost(key, radioPicked)?.takeIf { activeId.value == radioRouter && !outside.value }
         val host = radio ?: subscribers.value.singleOrNull { it.username == key }?.info?.dishIp?.takeIf { it.isNotBlank() } ?: return null
         val own = dishChanged[key]
-        return Triple(host, if (own != null) c.copy(password = own) else c, null)
+        return Triple(host, if (own != null) c.copy(password = own) else c, sectorSecrets)
     }
 
     /** Checks the login on every selected dish before anything is changed. */
@@ -1165,6 +1181,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "status.html" to com.ispmanager.app.data.buildStatusPage(skin, data),
             "logout.html" to com.ispmanager.app.data.buildLogoutPage(skin, data)
         )
+        val trustScope=sectorData
         viewModelScope.launch {
             runningOperations++
             loading.value = true
@@ -1172,7 +1189,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val directory = hotspotHtmlDirectoryOrDefault(a)
                 val result = com.ispmanager.app.data.HotspotPush.pushHotspotPages(
                     a, conn, directory, pages,
-                    com.ispmanager.app.data.SshCreds(conn.username, conn.password, 22)
+                    com.ispmanager.app.data.SshCreds(conn.username, conn.password, 22),trustScope.secrets
                 )
                 if (result.backupId != null) {
                     hotspotTemplateStore.lastBackupId = result.backupId
@@ -1181,6 +1198,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 logAct(tr("Hotspot pages pushed to the router"), "hotspot.pages_push", true)
                 onDone(Result.success(Unit))
             } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) {
+                requestSshApproval(e,trustScope)
                 onDone(Result.failure(e))
             } finally {
                 runningOperations--
@@ -1202,6 +1220,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             onDone(Result.failure(IllegalStateException(tr("No backup from this app is known yet."))))
             return
         }
+        val trustScope=sectorData
         viewModelScope.launch {
             runningOperations++
             loading.value = true
@@ -1209,11 +1228,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val directory = hotspotHtmlDirectoryOrDefault(a)
                 com.ispmanager.app.data.HotspotPush.restoreHotspotPages(
                     a, conn, directory, backupId,
-                    com.ispmanager.app.data.SshCreds(conn.username, conn.password, 22)
+                    com.ispmanager.app.data.SshCreds(conn.username, conn.password, 22),trustScope.secrets
                 )
                 logAct(tr("Hotspot pages restored"), "hotspot.pages_restore", true)
                 onDone(Result.success(Unit))
             } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) {
+                requestSshApproval(e,trustScope)
                 onDone(Result.failure(e))
             } finally {
                 runningOperations--
@@ -1515,17 +1535,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Logs in to one radio found on the phone's network and reads who it is. The login is reused for the next ones. */
     fun loginLan(ip: String, user: String, password: String) {
         if (lanLoginBusy.value != null) return
+        val trustScope=sectorData
         val creds = com.ispmanager.app.data.SshCreds(user.trim(), password, 22)
         lanLoginBusy.value = ip
         lanReadJob=viewModelScope.launch {
             try {
-                val who = com.ispmanager.app.data.DishSsh.identify(ip, creds)
+                val who = com.ispmanager.app.data.DishSsh.identify(ip, creds,trustScope.secrets)
                 lanCreds = creds
                 lanIdentity.value = lanIdentity.value + (ip to who)
                 lanErrors.value = lanErrors.value - ip
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                requestSshApproval(e,trustScope)
                 lanErrors.value = lanErrors.value + (ip to friendly(e))
             } finally {
                 lanLoginBusy.value = null
@@ -1536,19 +1558,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Same login on every radio found by the scan, one after the other. */
     fun loginLanAll(user: String, password: String) {
         if (lanLoginBusy.value != null) return
+        val trustScope=sectorData
         val creds = com.ispmanager.app.data.SshCreds(user.trim(), password, 22)
         val targets = lanHosts.value.filter { it.kind == com.ispmanager.app.data.RadioKind.UBIQUITI }.map { it.ip }
         lanReadJob=viewModelScope.launch {
             for (ip in targets) {
                 lanLoginBusy.value = ip
                 try {
-                    lanIdentity.value = lanIdentity.value + (ip to com.ispmanager.app.data.DishSsh.identify(ip, creds))
+                    lanIdentity.value = lanIdentity.value + (ip to com.ispmanager.app.data.DishSsh.identify(ip, creds,trustScope.secrets))
                     lanErrors.value = lanErrors.value - ip
                     lanCreds = creds
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    lanErrors.value = lanErrors.value + (ip to friendly(e))
+                    requestSshApproval(e,trustScope)
+                lanErrors.value = lanErrors.value + (ip to friendly(e))
                 }
             }
             lanLoginBusy.value = null
@@ -2132,14 +2156,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- router connections ------------------------------------------------
 
-    fun testConnection(draft: RouterConn, onResult: (ok: Boolean, text: String, fingerprint: String?) -> Unit) {
+    fun testConnection(draft: RouterConn, allowPlainHttp:Boolean=false, onResult: (ok: Boolean, text: String, fingerprint: String?) -> Unit) {
         viewModelScope.launch {
             try {
-                // Test always starts with no pinned certificate so a changed one can be re-trusted.
-                val api = RouterApi(draft.copy(certFingerprint = null))
+                // Keep the saved pin; first contact or a mismatch stops during TLS.
+                val api = RouterApi(draft,allowPlainHttp=allowPlainHttp)
                 val info = api.systemSummary()
                 onResult(true, info, api.seenFingerprint)
-            } catch (e: Exception) {
+            } catch(e:com.ispmanager.app.data.VerifyHttps) {
+                onResult(false,e.message.orEmpty(),e.fingerprint)
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch (e: Exception) {
                 onResult(false, e.message ?: tr("Connection failed"), null)
             }
         }
@@ -2170,6 +2197,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         dhcpGuards.value=emptyList()
         rogueNow.value=emptyList()
         bridgeNames.value=emptyList()
+        sshApprovals.value=emptyList()
         sectorData=com.ispmanager.app.data.SectorData(application,activeId.value,connections.value.map{it.id})
         sectorBusy.value=null
         sectorReports.value=sectorStore.all()

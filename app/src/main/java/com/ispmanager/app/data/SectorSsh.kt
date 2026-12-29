@@ -51,11 +51,15 @@ class SectorSecrets internal constructor(context: Context,suffix:String) {
     }
 
     fun put(host: String, c: SshCreds) {
-        prefs.edit().putString("u:$host", c.user).putString("p:$host", c.password).putInt("port:$host", c.port).apply()
+        val edit=prefs.edit().putString("u:$host", c.user).putString("p:$host", c.password).putInt("port:$host", c.port)
+        if(prefs.getInt("port:$host",22)!=c.port)edit.remove("fp:$host")
+        edit.apply()
     }
 
     fun remove(host: String) {
-        prefs.edit().remove("u:$host").remove("p:$host").remove("port:$host").remove("fp:$host").apply()
+        val editor=prefs.edit().remove("u:$host").remove("p:$host").remove("port:$host").remove("fp:$host")
+        for(k in prefs.all.keys)if(k.startsWith("ssh:pin:${host.lowercase()}:") || k.startsWith("ssh:legacy:${host.lowercase()}:"))editor.remove(k)
+        editor.apply()
     }
 
     internal fun radioPassword(host:String)=prefs.getString("radio:$host","").orEmpty()
@@ -63,8 +67,19 @@ class SectorSecrets internal constructor(context: Context,suffix:String) {
         prefs.edit().putString("radio:$host",value).apply()
     }
 
-    fun fingerprint(host: String): String? = prefs.getString("fp:$host", null)
-    fun setFingerprint(host: String, fp: String) = prefs.edit().putString("fp:$host", fp).apply()
+    private fun pinKey(host:String,port:Int)="ssh:pin:${host.lowercase()}:$port"
+    private fun legacyKey(host:String,port:Int)="ssh:legacy:${host.lowercase()}:$port"
+    internal fun fingerprint(host:String,port:Int):String? = prefs.getString(pinKey(host,port),null)
+        ?: prefs.getString("fp:$host",null)?.takeIf{prefs.getInt("port:$host",22)==port}
+    internal fun legacyAllowed(host:String,port:Int)=privateSetupHost(host) && prefs.getBoolean(legacyKey(host,port),false)
+    internal fun approve(challenge:SshApproval):Boolean {
+        if(challenge.port !in 1..65535 || challenge.host.isBlank())return false
+        if(challenge.legacy) return privateSetupHost(challenge.host) && prefs.edit().putBoolean(legacyKey(challenge.host,challenge.port),true).commit()
+        val pin=canonicalSshPin(challenge.fingerprint) ?: return false
+        if(fingerprint(challenge.host,challenge.port)!=challenge.previous)return false
+        return prefs.edit().putString(pinKey(challenge.host,challenge.port),pin).remove("fp:${challenge.host}").commit()
+    }
+
 }
 
 data class Station(
@@ -168,34 +183,37 @@ class SectorReportStore internal constructor(context: Context,suffix:String,priv
 
 /** Reads a sector radio over SSH. Ubiquiti airOS and MikroTik are supported; each has its own commands. */
 object SectorSsh {
-    /**
-     * Opens and connects a jsch [Session] to [host], with the cipher/kex setup old radios need
-     * and trust-on-first-use fingerprint pinning. Shared by [exec] and by [HotspotPagePush]'s
-     * SFTP fallback, so both speak to a device the same way. Caller disconnects the session.
-     */
+    /** Shared by sector, dish and SFTP operations. Unknown and changed keys fail during SSH
+     * key exchange; explicit approval is required before any retry sends a password. */
     internal fun openSession(host: String, c: SshCreds, secrets: SectorSecrets?, connectMs: Int? = null): Session {
-        val jsch = JSch()
+        require(c.port in 1..65535)
+        val store=requireNotNull(secrets){"SSH identity storage is required"}
+        val prior=store.fingerprint(host,c.port)
+        val repo=StrictSshRepository(prior)
+        val jsch = JSch().apply{setHostKeyRepository(repo)}
         val session = jsch.getSession(c.user, host, c.port)
         session.setPassword(c.password)
-        session.setConfig("StrictHostKeyChecking", "no")
-        // Old radios only speak older algorithms, so they are allowed on this local link.
-        session.setConfig("server_host_key", "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa,ssh-dss")
-        session.setConfig("kex", "curve25519-sha256,ecdh-sha2-nistp256,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha256,diffie-hellman-group-exchange-sha1,diffie-hellman-group1-sha1")
-        session.setConfig("cipher.s2c", "aes128-ctr,aes256-ctr,aes128-cbc,aes256-cbc,3des-cbc")
-        session.setConfig("cipher.c2s", "aes128-ctr,aes256-ctr,aes128-cbc,aes256-cbc,3des-cbc")
-        session.setConfig("mac.s2c", "hmac-sha2-256,hmac-sha1")
-        session.setConfig("mac.c2s", "hmac-sha2-256,hmac-sha1")
+        session.setConfig("StrictHostKeyChecking", "yes")
+        val legacy=store.legacyAllowed(host,c.port)
+        modernSsh(session)
+        if(legacy){
+            // Explicit compatibility for old radios on a private address only, never a silent fallback.
+            session.setConfig("server_host_key", "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa,ssh-dss")
+            session.setConfig("kex", "curve25519-sha256,ecdh-sha2-nistp256,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha256,diffie-hellman-group-exchange-sha1,diffie-hellman-group1-sha1")
+            session.setConfig("cipher.s2c", "aes128-ctr,aes256-ctr,aes128-cbc,aes256-cbc,3des-cbc")
+            session.setConfig("cipher.c2s", "aes128-ctr,aes256-ctr,aes128-cbc,aes256-cbc,3des-cbc")
+            session.setConfig("mac.s2c", "hmac-sha2-256,hmac-sha1")
+            session.setConfig("mac.c2s", "hmac-sha2-256,hmac-sha1")
+        }
         session.setConfig("PreferredAuthentications", "password,keyboard-interactive")
-        session.connect(connectMs ?: 8000)
-        // Trust on first use: the device's key is remembered and must not change.
-        val fp = session.hostKey.getFingerPrint(jsch)
-        if (secrets != null) {
-            val known = secrets.fingerprint(host)
-            if (known == null) secrets.setFingerprint(host, fp)
-            else if (known != fp) {
-                session.disconnect()
-                throw IllegalStateException("The radio's SSH key changed. Remove the saved login and set it again if this is expected.")
-            }
+        try { session.connect(connectMs ?: 8000) }
+        catch(e:Exception){
+            session.disconnect()
+            val seen=repo.seen
+            if(seen!=null && seen!=canonicalSshPin(prior))throw SshApprovalRequired(SshApproval(host,c.port,seen,prior))
+            if(!legacy && privateSetupHost(host) && (e.javaClass.simpleName=="JSchAlgoNegoFailException" || e.message.orEmpty().contains("Algorithm negotiation fail",true)))
+                throw SshApprovalRequired(SshApproval(host,c.port,null,prior,legacy=true))
+            throw e
         }
         return session
     }

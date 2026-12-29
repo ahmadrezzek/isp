@@ -30,33 +30,34 @@ class RouterUnreachable(message: String) : RouterException(message)
 /** What the router says about itself. [serial] is null on routers without a serial (for example a virtual one). */
 data class RouterIdentity(val serial: String?, val model: String, val version: String)
 
-/**
- * Router certificates are usually self-signed. We accept the certificate the
- * first time (trust on first use), remember its SHA-256 fingerprint, and reject
- * the connection later if the certificate changes.
- */
+/** A TLS identity must be verified out of band before any authenticated REST request is sent. */
+internal class RouterTlsFailure(message:String):RouterException(message)
+internal class VerifyHttps(val host:String,val port:Int,val fingerprint:String,val previous:String?) :
+    RouterException(tr("Verify the router HTTPS certificate fingerprint before retrying."))
+
+internal fun certificatePinMatches(expected:String?,actual:String?):Boolean {
+    val pin=expected?.replace(":", "")?.lowercase() ?: return false
+    return pin.matches(Regex("[a-f0-9]{64}")) && pin==actual?.replace(":", "")?.lowercase()
+}
+
+/** RouterOS often uses a self-signed certificate. An exact, explicitly approved SHA-256 pin
+ * identifies the device, including when the same router is reached through its WireGuard IP. */
 class PinningTrustManager(private val pinned: String?) : X509TrustManager {
-    @Volatile
-    var seen: String? = null
-
-    override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
-
+    @Volatile var seen: String? = null
+        private set
+    override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) { throw CertificateException("Client certificates not supported") }
     override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
-        val fp = fingerprint(chain[0])
-        seen = fp
-        if (pinned != null && !pinned.equals(fp, ignoreCase = true)) {
-            throw CertificateException(
-                tr("The router certificate changed. Test the connection again in the router settings to trust the new one.")
-            )
-        }
+        val cert=chain.firstOrNull() ?: throw CertificateException("No router certificate")
+        val fp=fingerprint(cert)
+        seen=fp
+        // Reject first contact and any changed certificate during TLS; no HTTP bytes can be sent.
+        if(!certificatePinMatches(pinned,fp)) throw CertificateException("Router certificate not verified")
+        cert.checkValidity()
     }
-
     override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-
     companion object {
         fun fingerprint(cert: X509Certificate): String =
-            MessageDigest.getInstance("SHA-256").digest(cert.encoded)
-                .joinToString(":") { "%02X".format(it) }
+            MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString(":") { "%02X".format(it) }
     }
 }
 
@@ -66,7 +67,8 @@ class RouterApi(
     /** Seconds to wait for an answer. The setup wizard waits longer: signing a certificate can take a while. */
     readSeconds: Long = 20,
     connectSeconds: Long = 8,
-    private val routeCurrent: () -> Boolean = { true }
+    private val routeCurrent: () -> Boolean = { true },
+    private val allowPlainHttp:Boolean=false
 ) {
     private val trust = PinningTrustManager(conn.certFingerprint)
     private val base = "${if (conn.useHttps) "https" else "http"}://${conn.host}:${conn.port}/rest"
@@ -75,6 +77,7 @@ class RouterApi(
 
     /** The connection this object was made with. */
     fun connection(): RouterConn = conn
+    internal fun ensureCurrentRoute(){if(!routeCurrent())throw kotlinx.coroutines.CancellationException("Router route changed")}
 
     private val client: OkHttpClient = OkHttpClient.Builder().apply {
         followRedirects(false)
@@ -96,7 +99,9 @@ class RouterApi(
     internal suspend fun call(method: String, path: String, body: JSONObject? = null): String =
         withContext(Dispatchers.IO) {
             // A route change invalidates this API instance; no subsequent writes may use it.
-            if (!routeCurrent()) throw kotlinx.coroutines.CancellationException("Router route changed")
+            ensureCurrentRoute()
+            if (!conn.useHttps && !(allowPlainHttp && (privateSetupHost(conn.host) || conn.host=="127.0.0.1")))
+                throw RouterException(tr("Unencrypted setup requires approval and a private network address."))
             val requestBody = when {
                 body != null -> body.toString().toRequestBody(json)
                 method == "GET" || method == "DELETE" -> null
@@ -116,6 +121,11 @@ class RouterApi(
             } catch (e: RouterException) {
                 throw e
             } catch (e: IOException) {
+                val fp=trust.seen
+                if(conn.useHttps && fp!=null && !certificatePinMatches(conn.certFingerprint,fp))
+                    throw VerifyHttps(conn.host,conn.port,fp,conn.certFingerprint)
+                if(conn.useHttps && e is javax.net.ssl.SSLException && (fp!=null || !conn.certFingerprint.isNullOrBlank()))
+                    throw RouterTlsFailure(tr("Router TLS verification failed. Check the certificate and device clock."))
                 throw RouterUnreachable(tr("Cannot reach the router: %s", e.message ?: e.javaClass.simpleName))
             }
         }

@@ -49,6 +49,7 @@ import com.ispmanager.app.data.ServerApi
 import com.ispmanager.app.data.SetupPolicy
 import com.ispmanager.app.data.SetupMethod
 import com.ispmanager.app.data.VerifySsh
+import com.ispmanager.app.data.VerifyHttps
 import com.ispmanager.app.data.setupReason
 import com.ispmanager.app.data.SetupFailure
 import com.ispmanager.app.data.SetupInput
@@ -105,6 +106,8 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
     val states = remember { mutableStateMapOf<SetupStep, StepState>() }
     val notes = remember { mutableStateMapOf<SetupStep, String>() }
 
+    var pendingHttps by remember { mutableStateOf<VerifyHttps?>(null) }
+    var approvedHttps by remember { mutableStateOf<VerifyHttps?>(null) }
     val mode=if(removal==null)0 else 2
     var policy by remember { mutableStateOf(SetupPolicy()) }
     var share by remember { mutableStateOf(false) }
@@ -195,7 +198,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                 var sequence=0
                 var previous:kotlinx.coroutines.Job?=null
                 val conn: RouterConn = RouterSetup.run(
-                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp,activePolicy,port,saved?.certFingerprint,saved?.port,method,trustedKey), session, repair=true, approveRest={
+                    SetupInput(host, adminUser, adminPass, routerName, serial, allowHttp,activePolicy,port,approvedHttps?.takeIf{it.host==host.trim()}?.fingerprint?:saved?.certFingerprint,approvedHttps?.takeIf{it.host==host.trim()}?.port?:saved?.port,method,trustedKey), session, repair=true, approveRest={
                         val answer=kotlinx.coroutines.CompletableDeferred<Boolean>()
                         restPrompt=answer
                         try { answer.await() } finally { restPrompt=null }
@@ -248,6 +251,9 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     else -> phrase("تم الربط. المزامنة معلّقة وستُعاد تلقائياً عند فتح التطبيق.","Linked. Sync pending. The app will retry on opening.")
                 }
                 finished = true
+            } catch(e:VerifyHttps) {
+                pendingHttps=e; approvedHttps=null
+                error=phrase("تحقق من بصمة شهادة الراوتر قبل إعادة المحاولة.","Verify the router HTTPS certificate fingerprint before retrying.")
             } catch(e:VerifySsh) {
                 pendingKey=e.fingerprint
                 error=tr("Verify the SSH fingerprint before retrying.")
@@ -281,7 +287,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
             if(mode!=2) Text("The policy permission includes user management. Keep this group exclusive to ispapp.", color = Ui.Warn, fontSize = 13.sp)
             SectionCard {
                 OutlinedTextField(
-                    host, { host = normalizeDigits(it).trim(); allowHttp=false; pendingKey=""; trustedKey=""; needsHttp=false }, label = { Text("Router address") },
+                    host, { host = normalizeDigits(it).trim(); pendingHttps=null;approvedHttps=null;allowHttp=false; pendingKey=""; trustedKey=""; needsHttp=false }, label = { Text("Router address") },
                     singleLine = true, enabled = !running && removal==null, textStyle = numberStyle(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth()
                 )
@@ -289,7 +295,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     for(group in SetupMethod.entries.chunked(3)) Row(Modifier.fillMaxWidth()) {
                         group.forEach { option ->
                             OutlinedButton(onClick={
-                                method=option; httpsPort=""; allowHttp=false; pendingKey=""; trustedKey=""; error=null
+                                method=option; httpsPort=""; pendingHttps=null;approvedHttps=null;allowHttp=false; pendingKey=""; trustedKey=""; error=null
                             },enabled=!running,modifier=Modifier.weight(1f)) {
                                 Text((if(option==method)"✓ " else "")+tr(option.name))
                             }
@@ -298,7 +304,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     if(method==SetupMethod.Auto) Text("HTTPS → HTTP → API → SSH",fontSize=13.sp)
                 }
                 OutlinedTextField(
-                    httpsPort, { httpsPort=normalizeDigits(it).trim(); allowHttp=false; pendingKey=""; trustedKey=""; needsHttp=false; plan=null },
+                    httpsPort, { httpsPort=normalizeDigits(it).trim(); pendingHttps=null;approvedHttps=null;allowHttp=false; pendingKey=""; trustedKey=""; needsHttp=false; plan=null },
                     label={Text(when(method) {
                         SetupMethod.Auto -> tr("HTTPS port (auto: 8443, 443)")
                         SetupMethod.HTTPS -> "HTTPS (8443, 443)"
@@ -321,6 +327,16 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     routerName, { routerName = it }, label = { Text("Router name (optional)") },
                     singleLine = true, enabled = !running, modifier = Modifier.fillMaxWidth()
                 )
+                pendingHttps?.let{candidate->
+                    Text(candidate.host+":"+candidate.port+" · SHA-256",fontSize=13.sp)
+                    Text(candidate.fingerprint,fontSize=12.sp)
+                    candidate.previous?.let{Text(phrase("البصمة السابقة: ","Previous pin: ")+it,color=Ui.Warn,fontSize=12.sp)}
+                    Text(phrase("طابق البصمة مع شهادة الراوتر من مصدر موثوق. لم تُرسل كلمة المرور.","Compare the pin with the router certificate using a trusted source. No password was sent."),fontSize=13.sp)
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Checkbox(checked=approvedHttps==candidate,onCheckedChange={approvedHttps=if(it)candidate else null},enabled=!running)
+                        Text(phrase("تحققت من بصمة HTTPS","I verified the HTTPS fingerprint"))
+                    }
+                }
                 if (needsSerial) {
                     OutlinedTextField(
                         serial, { serial = it }, label = { Text("Router serial") },

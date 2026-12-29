@@ -62,6 +62,7 @@ export function loadConfig(env = process.env, overrides = {}) {
     wgRouterosUser: env.WG_ROUTEROS_USER || '',
     wgRouterosPassword: env.WG_ROUTEROS_PASSWORD || '',
     wgRouterosFingerprint: env.WG_ROUTEROS_FINGERPRINT || '',
+    wgRouterosAllowHttp: env.WG_ROUTEROS_ALLOW_HTTP === '1',
     wgInterface: env.WG_INTERFACE || 'wg-isp',
     // Phone access control. Entitlement (active licence, account not disabled) is always enforced by adding and
     // removing the phone's WireGuard peer. With WG_FIREWALL=1 the server also keeps one accept rule per
