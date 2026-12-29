@@ -102,7 +102,8 @@ fun NetworkScreen(
     onOpenSector: (String) -> Unit,
     onOpenSub: (String) -> Unit,
     onAddSector: () -> Unit,
-    onOpenDishTools: () -> Unit
+    onOpenDishTools: () -> Unit,
+    onOpenSnmp: () -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
         var passwords by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
@@ -113,6 +114,7 @@ fun NetworkScreen(
             RadioInventoryScreen(vm)
             return@Column
         }
+        TextButton(onClick=onOpenSnmp){Text(phrase("قراءة الأجهزة عبر SNMP","SNMP device readings"))}
         SegmentTabs(listOf(tr("Sectors"), tr("Receivers"), tr("Discover"), tr("Ports")), tab, emptyMap(), onTab)
         when (tab) {
             0 -> SectorsScreen(vm, onOpen = onOpenSector, onAdd = onAddSector, embedded = true)
@@ -141,7 +143,8 @@ fun BroadbandScreen(
     onAdd: () -> Unit,
     onOpenSector: (String) -> Unit,
     onAddSector: () -> Unit,
-    onOpenDishTools: () -> Unit
+    onOpenDishTools: () -> Unit,
+    onOpenSnmp: () -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
         Bar(if(tab==4)"Network" else "Broadband")
@@ -154,7 +157,7 @@ fun BroadbandScreen(
             else -> NetworkScreen(
                 vm, netTab, onNetTab,
                 onOpenSector = onOpenSector, onOpenSub = onOpenSub,
-                onAddSector = onAddSector, onOpenDishTools = onOpenDishTools
+                onAddSector = onAddSector, onOpenDishTools = onOpenDishTools, onOpenSnmp = onOpenSnmp
             )
         }
     }

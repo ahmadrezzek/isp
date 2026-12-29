@@ -5,19 +5,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SnmpSessionTest {
-    private val report=SnmpReport(SnmpIdentity("radio","",null),emptyList(),false)
-    @Test fun rejectsEvidenceFromOldOrOtherLan(){
-        val a=DoctorSnmpEvidence(SnmpTarget("radio","10.0.0.1"),report,1000,true,7)
-        val b=a.copy(target=SnmpTarget("other","10.0.0.2"),networkHandle=8)
-        assertEquals(listOf(a),currentDoctorSnmp(listOf(a,b),2000,7))
-        assertTrue(currentDoctorSnmp(listOf(a,b),2000,null).isEmpty())
-        assertTrue(currentDoctorSnmp(listOf(a),122000,7).isEmpty())
+    @Test fun registeredTargetsNeverIncludeSessionAddressesOrPublicHosts(){
+        val sector=Sector("1","10.0.0.2",1,"AP","", "", "",null,0,"","up","","")
+        val subscriber=Subscriber("1","client","",false,"",PayInfo(name="Client",dishIp="10.0.0.3"),true,"10.90.0.99","")
+        val second=subscriber.copy(id="2",username="other",info=PayInfo(dishIp="192.168.0.9"))
+        val public=second.copy(id="3",username="public",info=PayInfo(dishIp="8.8.8.8"))
+        val watched=DishWatch("1","10.0.0.3","client","up","")
+        val targets=registeredSnmpTargets(SnmpTarget("Router","10.0.0.1"),listOf(sector),listOf(watched),listOf(subscriber,second,public))
+        assertEquals(listOf("10.0.0.1","10.0.0.2","10.0.0.3","192.168.0.9"),targets.map{it.host})
+        assertEquals("Client",targets[2].name)
+        assertFalse(snmpPrivateIp("010.0.0.1"))
+        assertFalse(snmpPrivateIp("10.0.0.256"))
     }
-    @Test fun conflictsMatchAddressNotName(){
-        val a=DoctorSnmpEvidence(SnmpTarget("radio","10.0.0.1"),report,1000,true,7)
-        assertEquals(setOf("rx"),doctorSnmpConflicts(mapOf("rx" to DoctorReach.DOWN,"tx" to DoctorReach.DOWN),
-            mapOf("rx" to "10.0.0.1","tx" to "10.0.0.2"),listOf(a)))
-    }
+
     @Test fun sharedCollectorUsesOnlyRequestedIdentityOids()=runBlocking {
         var calls=0
         val r=collectSnmpReport(false,false,false,{}, {oids,next->

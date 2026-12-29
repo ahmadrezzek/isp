@@ -29,7 +29,7 @@ private fun issueLabel(issue:SnmpWatchIssue):String=when(issue){
 private fun watchTime(time:Long)=java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.getDefault()).format(java.util.Date(time))
 
 @Composable
-internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,encrypted:Boolean,onBack:()->Unit,onEvidence:(DoctorSnmpEvidence)->Unit,allowed:()->Boolean) {
+internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,encrypted:Boolean,onBack:()->Unit,allowed:()->Boolean) {
     if(!enabled){
         Column(Modifier.fillMaxSize().padding(16.dp)){
             TextButton(onClick=onBack){Text(phrase("عودة إلى الفني","Back to technician"))}
@@ -82,7 +82,6 @@ internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,encryp
                         }catch(e:CancellationException){throw e}
                         catch(_:Exception){null}
                         if(!valid())throw CancellationException("LAN changed")
-                        if(report!=null)onEvidence(DoctorSnmpEvidence(device,report,android.os.SystemClock.elapsedRealtime(),encrypted,checkNotNull(sessionNetwork).networkHandle))
                         val reading=snmpWatchReading(report)
                         val step=snmpWatchStep(state[device.host]?:SnmpWatchState(),reading,limits)
                         state[device.host]=step.state
