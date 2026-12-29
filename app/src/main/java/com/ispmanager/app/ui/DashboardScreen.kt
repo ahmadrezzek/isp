@@ -74,8 +74,7 @@ fun DashboardScreen(
     onOpenAlerts: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenHotspot: () -> Unit = {},
-    onOpenSales: () -> Unit = {},
-    onOpenNetworkMap: () -> Unit = {}
+    onOpenSales: () -> Unit = {}
 ) {
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val sectors by vm.sectors.collectAsStateWithLifecycle()
@@ -215,9 +214,6 @@ fun DashboardScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
 
-            if (routerKey != null) OutlinedButton(onClick = onOpenNetworkMap, modifier = Modifier.fillMaxWidth()) {
-                Text(phrase("خريطة الشبكة", "Network map"))
-            }
             if (!connected && vm.activeConn()!=null) return@Column
             if (!connected) {
                 SectionCard {

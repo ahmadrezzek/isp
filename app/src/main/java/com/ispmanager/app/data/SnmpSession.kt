@@ -14,11 +14,15 @@ internal suspend fun readSnmpSession(context:Context,host:String,credentials:Loc
         is LocalSnmpCredentials.V3->readLocalSnmpV3Report(context,host,credentials.user,credentials.auth,credentials.privacy,credentials.algorithm,ports,neighbors,diagnostics,allowed)
     }
 
-internal data class DoctorSnmpEvidence(val target:SnmpTarget,val report:SnmpReport,val atMs:Long,val encrypted:Boolean,val networkHandle:Long)
-internal fun currentDoctorSnmp(rows:List<DoctorSnmpEvidence>,now:Long,networkHandle:Long?):List<DoctorSnmpEvidence> =
-    if(networkHandle==null)emptyList() else rows.filter{it.networkHandle==networkHandle && now-it.atMs in 0L..120_000L}.distinctBy{it.target.host}
-
-internal fun doctorSnmpConflicts(evidence:Map<String,DoctorReach>,nodeHosts:Map<String,String>,rows:List<DoctorSnmpEvidence>):Set<String> {
-    val hosts=rows.map{it.target.host}.toSet()
-    return evidence.filter{(id,reach)->reach==DoctorReach.DOWN && nodeHosts[id] in hosts}.keys
+/** Use only explicitly registered management addresses, not PPP session addresses or discovered hosts. */
+internal fun registeredSnmpTargets(router:SnmpTarget?,sectors:List<Sector>,watches:List<DishWatch>,subscribers:List<Subscriber>):List<SnmpTarget> {
+    val accounts=subscribers.associateBy{it.username}
+    return buildList {
+        router?.let{add(it)}
+        sectors.forEach { s -> add(SnmpTarget(s.name.trim().takeIf{it.isNotEmpty() && it!="-"} ?: "Sector ${s.num}",s.host)) }
+        watches.filter{it.user.isNotBlank()}.forEach { w ->
+            add(SnmpTarget(accounts[w.user]?.label ?: w.user,w.host))
+        }
+        subscribers.forEach { s -> add(SnmpTarget(s.label,s.info.dishIp)) }
+    }.filter{snmpPrivateIp(it.host)}.distinctBy{it.host}
 }

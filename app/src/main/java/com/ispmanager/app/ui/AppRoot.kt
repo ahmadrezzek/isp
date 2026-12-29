@@ -55,7 +55,7 @@ import com.ispmanager.app.data.tr
 
 sealed interface Screen {
     data object Home : Screen
-    data object NetworkMap : Screen
+    data object LocalSnmp : Screen
     /** Broadband: subscribers, speeds, payments, sales and the network, as tabs. */
     data object List : Screen
     data object Hotspot : Screen
@@ -203,7 +203,7 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                 is Screen.Form -> if (s.id != null) Screen.Detail(s.id) else Screen.List
                 is Screen.SectorForm -> if (s.id != null) Screen.SectorDetail(s.id) else Screen.List
                 is Screen.SectorDetail -> Screen.List
-                Screen.DishTools -> Screen.List
+                Screen.DishTools, Screen.LocalSnmp -> Screen.List
                 is Screen.Detail -> Screen.List
                 is Screen.RouterScript -> Screen.Routers
                 Screen.RouterSettings, Screen.Activity, Screen.ApiGuide, Screen.AddRouter, Screen.Routers, Screen.SetupWizard, Screen.ServerBackups -> Screen.Settings
@@ -253,17 +253,17 @@ private fun Content(vm: AppViewModel, screen: Screen, go: (Screen) -> Unit, bbTa
                     onOpenAlerts = { vm.refreshEvents(); go(Screen.Alerts) },
                     onOpenSettings = { go(Screen.Settings) },
                     onOpenHotspot = { go(Screen.Hotspot) },
-                    onOpenSales = { setBbTab(3); go(Screen.List) },
-                    onOpenNetworkMap = { go(Screen.NetworkMap) }
+                    onOpenSales = { setBbTab(3); go(Screen.List) }
                 )
-                Screen.NetworkMap -> NetworkMapScreen(vm, onBack = { go(Screen.Home) })
+                Screen.LocalSnmp -> LocalSnmpScreen(vm, onBack = { go(Screen.List) })
                 Screen.List -> BroadbandScreen(
                     vm, bbTab, setBbTab, netTab, setNetTab,
                     onOpenSub = { go(Screen.Detail(it)) },
                     onAdd = { go(Screen.Form(null)) },
                     onOpenSector = { go(Screen.SectorDetail(it)) },
                     onAddSector = { go(Screen.SectorForm(null)) },
-                    onOpenDishTools = { go(Screen.DishTools) }
+                    onOpenDishTools = { go(Screen.DishTools) },
+                    onOpenSnmp = { go(Screen.LocalSnmp) }
                 )
                 Screen.Hotspot -> HotspotScreen(vm)
                 Screen.Addons -> AddonsScreen(vm)

@@ -21,9 +21,9 @@ import java.nio.ByteBuffer
 internal data class SnmpTarget(val name: String, val host: String)
 internal data class SnmpIdentity(val name: String, val description: String, val uptimeTicks: Long?)
 internal data class SnmpPort(val index:Int,val name:String,val operational:Int?,val admin:Int?,val capacityBps:Long?,val rxBps:Double?=null,val txBps:Double?=null)
-internal data class SnmpNeighbor(val localPort:Int,val localLabel:String,val remoteName:String,val remotePort:String,val chassisId:String,val chassisKey:String?=null)
+internal data class SnmpNeighbor(val localPort:Int,val localLabel:String,val remoteName:String,val remotePort:String,val chassisId:String)
 internal data class SnmpReport(val identity:SnmpIdentity,val ports:List<SnmpPort>,val portsIncomplete:Boolean,
-    val neighbors:List<SnmpNeighbor> = emptyList(),val neighborsIncomplete:Boolean = false,val neighborsRequested:Boolean = false,val localChassisKey:String?=null,
+    val neighbors:List<SnmpNeighbor> = emptyList(),val neighborsIncomplete:Boolean = false,val neighborsRequested:Boolean = false,
     val diagnostics:SnmpDiagnostics?=null,val portsRequested:Boolean=false)
 internal val lldpChassisOid=snmpOid(1,0,8802,1,1,2,1,4,1,1,5)
 internal fun lldpRowIndex(oid:ByteArray):List<Long>? {
@@ -45,10 +45,6 @@ internal fun lldpRowIndex(oid:ByteArray):List<Long>? {
 }
 internal fun lldpRemoteOid(column:Int,index:ByteArray):ByteArray =
     snmpOid(1,0,8802,1,1,2,1,4,1,1,column)+index
-internal fun lldpChassisKey(subtype:Long?, value:SnmpValue):String? {
-    if(subtype==null || subtype !in 1L..7L || value.tag!=4 || value.body.size !in 1..255)return null
-    return subtype.toString()+":"+value.body.joinToString(""){"%02x".format(it.toInt() and 255)}
-}
 internal fun lldpIdentifier(v:SnmpValue,mac:Boolean):String {
     if(v.tag!=4 || v.body.isEmpty())return ""
     if(mac || v.body.any{(it.toInt() and 255)<32 || (it.toInt() and 255)==127})
@@ -108,8 +104,10 @@ internal fun snmpCapacity(low:Long?,high:Long?):Long? =
 
 
 internal fun snmpPrivateIp(host: String): Boolean {
-    if (!mapIpv4(host)) return false
-    val p=host.split('.').map(String::toInt)
+    val parts=host.split('.')
+    if(parts.size!=4 || parts.any{it.isEmpty() || it.length>3 || it.any{c->c !in '0'..'9'} ||
+            (it.length>1 && it.first()=='0') || (it.toIntOrNull()?:-1) !in 0..255})return false
+    val p=parts.map(String::toInt)
     return p[0]==10 || p[0]==172 && p[1] in 16..31 || p[0]==192 && p[1]==168
 }
 
@@ -261,7 +259,6 @@ internal suspend fun collectSnmpReport(includePorts:Boolean,includeNeighbors:Boo
     }
     val neighbors=mutableListOf<SnmpNeighbor>()
     var neighborsIncomplete=false
-    var localChassisKey:String?=null
     val ports=mutableListOf<SnmpPort>()
     var incomplete=false
     if(includePorts) {
@@ -373,9 +370,6 @@ internal suspend fun collectSnmpReport(includePorts:Boolean,includeNeighbors:Boo
         var cursor=lldpChassisOid
         val seen=mutableSetOf<List<Long>>()
         try {
-            val localIdentity=query(listOf(snmpOid(1,0,8802,1,1,2,1,3,1,0),snmpOid(1,0,8802,1,1,2,1,3,2,0)))
-            localChassisKey=lldpChassisKey(localIdentity[0].unsigned(2),localIdentity[1])
-            if(localChassisKey==null)neighborsIncomplete=true
             while(neighbors.size<16) {
                 val v=query(listOf(cursor),true).single()
                 if(v.tag==0x82)break
@@ -392,7 +386,7 @@ internal suspend fun collectSnmpReport(includePorts:Boolean,includeNeighbors:Boo
                 val chassis=lldpIdentifier(v,row[0].unsigned(2)==4L)
                 val remotePort=row[3].text().ifBlank{lldpIdentifier(row[2],row[1].unsigned(2)==3L)}
                 val localPort=row[6].text().ifBlank{lldpIdentifier(row[5],false)}.ifBlank{"LLDP #"+local}
-                neighbors+=SnmpNeighbor(local,localPort,row[4].text().ifBlank{chassis.ifBlank{"—"}},remotePort,chassis,lldpChassisKey(row[0].unsigned(2),v))
+                neighbors+=SnmpNeighbor(local,localPort,row[4].text().ifBlank{chassis.ifBlank{"—"}},remotePort,chassis)
                 cursor=v.oid
             }
             if(neighbors.size==16)neighborsIncomplete=true
@@ -400,5 +394,5 @@ internal suspend fun collectSnmpReport(includePorts:Boolean,includeNeighbors:Boo
         catch(_:Exception){neighborsIncomplete=true}
     }
     guard()
-    return SnmpReport(identity,ports,incomplete,neighbors,neighborsIncomplete,includeNeighbors,localChassisKey,diagnostics,includePorts)
+    return SnmpReport(identity,ports,incomplete,neighbors,neighborsIncomplete,includeNeighbors,diagnostics,includePorts)
 }
