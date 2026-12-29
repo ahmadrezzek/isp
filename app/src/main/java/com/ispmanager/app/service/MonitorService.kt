@@ -52,6 +52,7 @@ class MonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val overlay by lazy { WanOverlay(this) }
     private var speedJob: Job? = null
+    @Volatile private var lastWanNotice: String? = null
     private var job: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -69,6 +70,7 @@ class MonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastWanNotice = null
         val note = ongoing(tr("Starting..."))
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(ONGOING_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -294,6 +296,7 @@ class MonitorService : Service() {
             .setContentTitle("aram-tek")
             .setContentText(text)
             .setOngoing(true)
+            .setSilent(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(contentIntent())
             .build()
@@ -342,53 +345,27 @@ class MonitorService : Service() {
                     if(speedScope!=accountFile("widget_v2"))return
                     if(id!=store.loadActiveId() || selectedPort!=app.wanPort) {
                         widgetRate=null
+                        overlay.update(null)
                         delay(1000)
                         continue
                     }
                     widgetRate=rate?.let{WidgetRate(speedScope,conn.id,selectedPort,android.os.SystemClock.elapsedRealtime(),it)}
                     if (rate == null) ongoing(tr("WAN port unavailable"))
-                    else { visible=rate; speedNote(name, rate.first, rate.second) }
+                    else { visible=rate; ongoing(tr("WAN monitoring active")) }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (_: Exception) { expires = 0L; ongoing(tr("Cannot reach the router")) }
             if(visible==null)widgetRate=null
             if (kotlin.coroutines.coroutineContext.isActive && settings.liveWan) {
                 overlay.update(visible)
-                getSystemService(NotificationManager::class.java).notify(ONGOING_ID, note)
+                val status = note.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+                if (status != lastWanNotice) {
+                    getSystemService(NotificationManager::class.java).notify(ONGOING_ID, note)
+                    lastWanNotice = status
+                }
             }
             delay(if (power.isInteractive) 3000L else 15000L)
         }
-    }
-
-    private fun speedNote(port: String, rx: Long, tx: Long): Notification {
-        val down = wanRate(rx)
-        val bmp = android.graphics.Bitmap.createBitmap(96,96,android.graphics.Bitmap.Config.ARGB_8888)
-        val canvas = android.graphics.Canvas(bmp)
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
-            textAlign = android.graphics.Paint.Align.CENTER
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-        }
-        fun line(text: String, size: Float, y: Float) {
-            paint.textSize = size
-            paint.textSize = size * minOf(1f,94f / paint.measureText(text))
-            canvas.drawText(text,48f,y,paint)
-        }
-        line(down.substringBefore(' ').removeSuffix(".0"),58f,48f)
-        val unit=down.substringAfter(' ')
-        val iconUnit=if(I18n.current==com.ispmanager.app.data.Lang.AR) when(unit){
-            "Gb/s" -> "غيغا"
-            "Mb/s" -> "ميغا"
-            "Kb/s" -> "كيلو"
-            else -> "بت/ث"
-        } else unit
-        line(iconUnit,35f,87f)
-        return Notification.Builder(this, CHANNEL_MONITOR)
-            .setSmallIcon(android.graphics.drawable.Icon.createWithBitmap(bmp))
-            .setOngoing(true).setShowWhen(false).setOnlyAlertOnce(true)
-            .setContentTitle("WAN · $port").setContentText(TrafficText.rates(rx,tx).replace("\n"," · "))
-            .setStyle(Notification.BigTextStyle().bigText(TrafficText.rates(rx,tx)))
-            .setContentIntent(contentIntent()).build()
     }
 
     private fun updateOngoing(text: String) {

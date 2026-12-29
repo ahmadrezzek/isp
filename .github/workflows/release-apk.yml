@@ -111,6 +111,9 @@ jobs:
       - name: Build the release APK
         run: gradle assembleRelease --stacktrace -PversionCode=$((GITHUB_RUN_NUMBER + 100)) -PversionName="$VERSION_NAME"
 
+      - name: Verify universal APK and 16 KB support
+        run: python3 deploy/check-android-apk.py app/build/outputs/apk/release/app-release.apk
+
       - name: Verify the signature
         run: |
           apk=app/build/outputs/apk/release/app-release.apk
