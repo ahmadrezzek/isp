@@ -39,7 +39,8 @@
  * Files are stored gzipped and encrypted with MASTER_KEY, mode 600, one directory per router.
  */
 import * as slots from './slots.js';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, lstat } from 'node:fs/promises';
+import { mkdirSync, writeFileSync, readFileSync, linkSync, rmSync, lstatSync, openSync, fsyncSync, closeSync } from 'node:fs';
 import { randomBytes, createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { join } from 'node:path';
@@ -53,6 +54,24 @@ const PART_MAX_BYTES = 64 * 1024;
 const UPLOAD_TTL_MS = 15 * 60_000;
 /** Unfinished uploads one router may have open at the same time. */
 const MAX_OPEN_UPLOADS = 3;
+const MAX_GLOBAL_UPLOADS = 128;
+const MAX_PARTS = 100_000;
+const validHash = s => typeof s==='string' && /^[a-f0-9]{64}$/.test(s);
+const validVersion = s => typeof s==='string' && s.length<=80 && /^[0-9]+(?:\.[0-9]+){1,3}[a-zA-Z0-9.-]*(?: \([a-zA-Z0-9 -]+\))?$/.test(s);
+function uploadVersion(req) {
+  const v=req.headers['x-routeros-version'];
+  if(v===undefined)return null; // Older schedulers may still upload downloadable copies.
+  if(!validVersion(v))throw new BackupError('invalid RouterOS version');
+  return v;
+}
+function occupied(path){
+  try{lstatSync(path);return true}catch(e){if(e.code==='ENOENT')return false;throw e}
+}
+function syncDirectory(path){
+  const fd=openSync(path,'r');
+  try{fsyncSync(fd)}finally{closeSync(fd)}
+}
+
 
 class BackupError extends Error {
   constructor(message, status = 400, headers = {}) { super(message); this.status = status; this.headers = headers; }
@@ -85,12 +104,57 @@ const cleanNote = (v) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim()
 /** A name for a downloaded file that is safe on every system: letters, digits, dot, dash, underscore. */
 const safeName = (s) => String(s).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'router';
 
-export function createRouterBackups(db, cfg, { clientActions } = {}) {
+function decodedBackup(cfg,row,packed) {
+    const max=row.kind==='backup'?cfg.binBackupMaxBytes:cfg.rscMaxBytes;
+    if(!KINDS.has(row.kind)||!Number.isSafeInteger(row.size)||row.size<=0||row.size>max||
+        !Number.isSafeInteger(row.stored_size)||row.stored_size<=0||Buffer.byteLength(packed)!==row.stored_size)
+      throw new Error('invalid backup size');
+    const plain=gunzipSync(Buffer.from(decrypt(cfg.masterKey,packed),'base64'),{maxOutputLength:row.size});
+    if(plain.length!==row.size)throw new Error('incomplete backup');
+    const digest=sha256(plain);
+    if(row.content_hash!=null){
+      if(!validHash(row.content_hash)||digest!==row.content_hash)throw new Error('backup digest mismatch');
+    } else if(row.kind==='backup'){
+      if(digest!==row.full_hash)throw new Error('legacy binary digest mismatch');
+    } else {
+      const text=plain.toString('utf8');
+      if(!looksLikeRsc(text))throw new Error('invalid export');
+      const fp=fingerprints(parseRsc(text));
+      if(fp.full!==row.full_hash||fp.config!==row.config_hash)throw new Error('legacy export fingerprint mismatch');
+    }
+    return plain;
+  }
+
+export async function readVerifiedRouterBackup(cfg,row) {
+    try {
+      if(!Number.isSafeInteger(row.id)||row.id<=0||!Number.isSafeInteger(row.router_id)||row.router_id<=0)
+        throw new Error('invalid backup identity');
+      const path=join(cfg.routerBackupDir,String(row.router_id),`${row.id}.enc`);
+      const meta=await lstat(path);
+      const max=row.kind==='backup'?cfg.binBackupMaxBytes:cfg.rscMaxBytes;
+      // Avoid reading a substituted huge file or expanding a gzip bomb.
+      if(!meta.isFile()||meta.size!==row.stored_size||meta.size>max*2+65536)throw new Error('invalid stored file');
+      return decodedBackup(cfg,row,await readFile(path,'utf8'));
+    } catch {
+      throw new BackupError('backup content could not be verified',409);
+    }
+  }
+
+
+export function createRouterBackups(db, cfg, { clientActions, changingRouters = new Set() } = {}) {
   /**
    * One file is judged and stored at a time per router. A second upload that finishes while the first is still being
    * stored waits its turn (and then finds the same file already there), instead of being refused.
    */
   const queues = new Map();
+  const memoryBudget=Math.max(64*1024*1024,Math.max(cfg.rscMaxBytes,cfg.binBackupMaxBytes)*2);
+  let inFlight=0,partReaders=0;
+  const reservedUploads=()=>[...uploads.values()].reduce((sum,v)=>sum+v.total,0);
+  function reserve(bytes){
+    if(inFlight+reservedUploads()+bytes>memoryBudget)throw new BackupError('backup service busy; retry later',429);
+    inFlight+=bytes;
+    return ()=>{inFlight-=bytes};
+  }
   const oneAtATime = async (routerId, fn) => {
     const before = queues.get(routerId) ?? Promise.resolve();
     let done;
@@ -109,12 +173,14 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
   const fileOf = (row) => join(dirOf(row.router_id), `${row.id}.enc`);
 
   function requireUploader(router){
+    if(changingRouters.has(router.id))throw new BackupError('router change in progress',409);
     const current=db.prepare('SELECT * FROM routers WHERE id=? AND account_id=? AND serial IS ? AND router_token_hash=?')
       .get(router.id,router.account_id,router.serial,router.router_token_hash);
     if(!current)throw new BackupError('invalid router token',401);
     if(slots.eligible(db,current)?.status!=='active')throw new BackupError('router access unavailable',403);
   }
   function requireTicket(t){
+    if(changingRouters.has(t.router))throw new BackupError('router change in progress',409);
     const device=db.prepare(`SELECT 1 FROM devices d JOIN accounts a ON a.id=d.account_id
       WHERE d.id=? AND d.account_id=? AND d.token_hash=? AND a.disabled=0 AND a.activated_at IS NOT NULL`)
       .get(t.device,t.owner,t.session);
@@ -126,45 +192,82 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
 
   // ---- storage ----------------------------------------------------------------------
 
-  async function readPlain(row) {
-    const packed = await readFile(fileOf(row), 'utf8');
-    return gunzipSync(Buffer.from(decrypt(cfg.masterKey, packed), 'base64'));
-  }
+  const readPlain=row=>readVerifiedRouterBackup(cfg,row);
 
   const lastOf = (routerId, kind) => db.prepare('SELECT * FROM router_backups WHERE router_id = ? AND kind = ? ORDER BY id DESC LIMIT 1').get(routerId, kind);
 
-  async function prune(routerId, kind) {
-    const old = db.prepare('SELECT * FROM router_backups WHERE router_id = ? AND kind = ? ORDER BY id DESC LIMIT -1 OFFSET ?').all(routerId, kind, kind === 'backup' ? cfg.routerBackupKeepBinary : cfg.routerBackupKeep);
-    for (const row of old) {
-      db.prepare('DELETE FROM router_backups WHERE id = ?').run(row.id);
-      await rm(fileOf(row), { force: true });
+  async function prune(router, kind) {
+    const keep=kind==='backup'?cfg.routerBackupKeepBinary:cfg.routerBackupKeep;
+    if(!Number.isSafeInteger(keep)||keep<1)return;
+    const rows=db.prepare('SELECT * FROM router_backups WHERE router_id=? AND kind=? ORDER BY id DESC').all(router.id,kind);
+    if(rows.length<=keep)return;
+    // Do not evict potentially good recovery points when the retained set is damaged.
+    try {for(const row of rows.slice(0,keep))await readPlain(row);requireUploader(router)}
+    catch{return}
+    for(const row of rows.slice(keep)){
+      requireUploader(router);
+      if(db.prepare('DELETE FROM router_backups WHERE id=? AND router_id=?').run(row.id,router.id).changes){
+        try{await rm(fileOf(row),{force:true})}catch{ /* encrypted orphan; do not fail a committed upload */ }
+      }
     }
   }
 
-  async function store(router, { kind, reason, note, summary, fullHash, configHash, plain }) {
+  async function store(router, { kind, reason, note, summary, fullHash, configHash, plain, version }) {
     requireUploader(router);
-    const gz = gzipSync(plain);
-    const packed = encrypt(cfg.masterKey, gz.toString('base64'));
-    const id = Number(db.prepare(`INSERT INTO router_backups
-      (router_id, kind, reason, note, summary, full_hash, config_hash, size, stored_size, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(router.id, kind, reason, note, summary ? JSON.stringify(summary) : null, fullHash, configHash ?? null, plain.length, packed.length, nowIso()).lastInsertRowid);
+    const packed=encrypt(cfg.masterKey,gzipSync(plain).toString('base64'));
+    const digest=sha256(plain);
+    const dir=dirOf(router.id);
+    mkdirSync(dir,{recursive:true,mode:0o700});
+    // Sync the parent's entry for the per-router directory before committing any index entry.
+    syncDirectory(cfg.routerBackupDir);
+    const pending=join(dir,'.pending-'+randomBytes(16).toString('hex'));
+    let linked=null,id,committed=false,inTransaction=false;
     try {
-      if(kind==='backup'&&router.serial) db.prepare('INSERT INTO backup_origin VALUES(?,?)').run(id,router.serial);
-      await mkdir(dirOf(router.id), { recursive: true });
-      await writeFile(join(dirOf(router.id), `${id}.enc`), packed, { mode: 0o600 });
-    } catch (e) {
-      db.prepare('DELETE FROM router_backups WHERE id = ?').run(id);
+      writeFileSync(pending,packed,{mode:0o600,flag:'wx',flush:true});
+      // Exercise decryption and exact byte verification before publishing the DB row.
+      decodedBackup(cfg,{kind,size:plain.length,stored_size:packed.length,content_hash:digest},readFileSync(pending,'utf8'));
+      requireUploader(router);
+      // No awaits within the transaction: readers never observe an incomplete row. Link only
+      // after the encrypted bytes are durable. If a prior crash left an orphan, skip its ID.
+      db.exec('BEGIN IMMEDIATE');inTransaction=true;
+      const insert=db.prepare(`INSERT INTO router_backups
+        (router_id,kind,reason,note,summary,full_hash,config_hash,size,stored_size,content_hash,ros_version,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+      for(;;){
+        id=Number(insert.run(router.id,kind,reason,note,summary?JSON.stringify(summary):null,fullHash,
+          configHash??null,plain.length,packed.length,digest,version??null,nowIso()).lastInsertRowid);
+        const path=join(dir,`${id}.enc`);
+        if(occupied(path)){db.prepare('DELETE FROM router_backups WHERE id=?').run(id);continue}
+        if(kind==='backup'&&router.serial)db.prepare('INSERT INTO backup_origin VALUES(?,?)').run(id,router.serial);
+        linkSync(pending,path);
+        linked=path;
+        syncDirectory(dir);
+        db.exec('COMMIT');inTransaction=false;committed=true;
+        break;
+      }
+    }catch(e){
+      if(inTransaction)try{db.exec('ROLLBACK')}catch{}
+      // Never delete a published good file if COMMIT succeeded.
+      if(linked&&!committed)try{rmSync(linked,{force:true})}catch{}
       throw e;
-    }
-    await prune(router.id, kind);
-    return db.prepare('SELECT * FROM router_backups WHERE id = ?').get(id);
+    }finally{try{rmSync(pending,{force:true})}catch{}}
+    // Retention is secondary to the newly committed copy. A cleanup problem is not an upload failure.
+    try{await prune(router,kind)}catch{}
+    requireUploader(router);
+    const row=db.prepare('SELECT * FROM router_backups WHERE id=? AND router_id=?').get(id,router.id);
+    if(!row)throw new BackupError('router backup no longer available',409);
+    return row;
   }
 
-  /** Delete every backup of a router (rows and files). Call it when the router is removed. */
+  /** The caller holds the router lifecycle lock, blocking new uploads during deletion. */
   async function removeAll(routerId) {
-    await rm(dirOf(routerId), { recursive: true, force: true });
-    db.prepare('DELETE FROM router_backups WHERE router_id = ?').run(routerId);
+    for(const key of uploads.keys())if(key.startsWith(`${routerId}:`))uploads.delete(key);
+    for(const key of completed.keys())if(key.startsWith(`${routerId}:`))completed.delete(key);
+    for(const [key,t] of tickets)if(t.router===routerId)tickets.delete(key);
+    await oneAtATime(routerId,async()=>{
+      await rm(dirOf(routerId),{recursive:true,force:true});
+      db.prepare('DELETE FROM router_backups WHERE router_id=?').run(routerId);
+    });
   }
 
   // ---- what the list and the API show -----------------------------------------------
@@ -188,6 +291,7 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
     size: r.size,
     created_at: r.created_at,
     summary: r.summary ? JSON.parse(r.summary) : null,
+    ros_version: r.ros_version ?? null,
   });
 
   /** Counts only, small enough to keep in the list: no line-level items. */
@@ -226,42 +330,48 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
     if (Number.isFinite(declared) && declared > max) {
       throw new BackupError(`the file is larger than the ${Math.round(max / 1048576)} MB limit`, 413, { Connection: 'close' });
     }
-    const body = await readRaw(req, max);
-    return oneAtATime(router.id, () => acceptFile(router, body, kind, trigger, note, res));
+    const version=uploadVersion(req);
+    sweepUploads();
+    const release=reserve(max);
+    try{
+      const body=await readRaw(req,max);
+      return await oneAtATime(router.id,()=>acceptFile(router,body,kind,trigger,note,res,version));
+    }finally{release()}
+
   }
 
   /** What the server does with a complete file, however it arrived: keep it or not, and answer. */
-  async function acceptFile(router, body, kind, trigger, note, res) {
+  async function acceptFile(router, body, kind, trigger, note, res, version=null) {
     requireUploader(router);
-    if (body.length === 0) throw new BackupError('the upload was empty');
-    const last = lastOf(router.id, kind);
-
-    if (kind === 'backup') {
-      markChecked(router);
-      const fullHash = createHash('sha256').update(body).digest('hex');
-      if (last && last.full_hash === fullHash && db.prepare("SELECT 1 FROM backup_origin WHERE copy=? AND serial=?").get(last.id,router.serial)) return send(res, 200, { stored: false, id: last.id, why: 'unchanged' });
-      if (trigger === 'auto' && last && subscribersOnlyWait(last)) return send(res, 200, { stored: false, id: last.id, why: 'waiting' });
-      const row = await store(router, { kind, reason: last ? (trigger === 'manual' ? 'manual' : 'scheduled') : 'first', note: noteFor(router, last, note), summary: null, fullHash, plain: body });
-      return send(res, 201, { stored: true, id: row.id, reason: row.reason });
+    if(!body.length)throw new BackupError('the upload was empty');
+    const latest=lastOf(router.id,kind);
+    let last=latest, lastBytes=null;
+    if(last)try{lastBytes=await readPlain(last)}catch(e){if(!(e instanceof BackupError))throw e;last=null}
+    requireUploader(router);
+    const checked=(status,answer)=>{requireUploader(router);markChecked(router);send(res,status,answer);return {status,answer}};
+    if(kind==='backup'){
+      const fullHash=sha256(body);
+      const matchingOrigin=last&&db.prepare('SELECT 1 FROM backup_origin WHERE copy=? AND serial=?').get(last.id,router.serial);
+      const matchingVersion=last&&(!version||last.ros_version===version);
+      if(matchingOrigin&&matchingVersion&&last.full_hash===fullHash)return checked(200,{stored:false,id:last.id,why:'unchanged'});
+      if(trigger==='auto'&&matchingOrigin&&matchingVersion&&subscribersOnlyWait(last))return checked(200,{stored:false,id:last.id,why:'waiting'});
+      const row=await store(router,{kind,reason:last?(trigger==='manual'?'manual':'scheduled'):'first',
+        note:noteFor(router,last,note),summary:null,fullHash,plain:body,version});
+      return checked(201,{stored:true,id:row.id,reason:row.reason});
     }
-
-    const text = body.toString('utf8');
-    if (!looksLikeRsc(text)) throw new BackupError('this does not look like a RouterOS export (.rsc)');
-    const fp = fingerprints(parseRsc(text));
-    markChecked(router);
-
+    const text=body.toString('utf8');
+    if(!Buffer.from(text,'utf8').equals(body)||!looksLikeRsc(text))throw new BackupError('this does not look like a RouterOS export (.rsc)');
+    const fp=fingerprints(parseRsc(text));
     let reason;
-    if (!last) reason = 'first';
-    else if (last.full_hash === fp.full) return send(res, 200, { stored: false, id: last.id, why: 'unchanged' });
-    else if (trigger === 'manual') reason = 'manual';
-    else if (last.config_hash !== fp.config) reason = 'config_change';
-    else if (!subscribersOnlyWait(last)) reason = 'scheduled';
-    else return send(res, 200, { stored: false, id: last.id, why: 'subscribers_only' });
-
-    let summary = null;
-    if (last) summary = lightSummary(diffRsc((await readPlain(last)).toString('utf8'), text));
-    const row = await store(router, { kind, reason, note: noteFor(router, last, note), summary, fullHash: fp.full, configHash: fp.config, plain: body });
-    return send(res, 201, { stored: true, id: row.id, reason });
+    if(!last)reason='first';
+    else if(last.full_hash===fp.full)return checked(200,{stored:false,id:last.id,why:'unchanged'});
+    else if(trigger==='manual')reason='manual';
+    else if(last.config_hash!==fp.config)reason='config_change';
+    else if(!subscribersOnlyWait(last))reason='scheduled';
+    else return checked(200,{stored:false,id:last.id,why:'subscribers_only'});
+    const summary=last?lightSummary(diffRsc(lastBytes.toString('utf8'),text)):null;
+    const row=await store(router,{kind,reason,note:noteFor(router,last,note),summary,fullHash:fp.full,configHash:fp.config,plain:body,version});
+    return checked(201,{stored:true,id:row.id,reason:row.reason});
   }
 
   // ---- receiving a file in pieces ---------------------------------------------------
@@ -273,9 +383,11 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
    * { up, parts, bytes, total, at, lastSeq, lastSig }
    */
   const uploads = new Map();
+  const completed = new Map();
   const sweepUploads = () => {
     const now = Date.now();
     for (const [key, u] of uploads) if (now - u.at > UPLOAD_TTL_MS) uploads.delete(key);
+    for (const [key,u] of completed) if(now-u.at>UPLOAD_TTL_MS)completed.delete(key);
   };
   const makeRoom = (routerId) => {
     const mine = [...uploads].filter(([key]) => key.startsWith(`${routerId}:`));
@@ -290,28 +402,52 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
     if (trigger !== 'auto' && trigger !== 'manual') throw new BackupError('trigger must be auto or manual');
     const up = String(query.get('up') ?? '');
     if (!/^[A-Za-z0-9]{1,40}$/.test(up)) throw new BackupError('up must be 1 to 40 letters or digits');
-    const seq = Number(query.get('seq'));
-    const total = Number(query.get('total'));
-    if (!Number.isInteger(seq) || seq < 0 || seq > 200_000) throw new BackupError('seq must be a whole number from 0');
-    if (!Number.isInteger(total) || total < 1) throw new BackupError('total must be the file size in bytes');
+    const seqText=query.get('seq'),totalText=query.get('total'),last=query.get('last');
+    if(!/^(0|[1-9][0-9]*)$/.test(seqText??'')||!/^[1-9][0-9]*$/.test(totalText??'')||!['0','1'].includes(last))
+      throw new BackupError('invalid piece metadata');
+    const seq = Number(seqText);
+    const total = Number(totalText);
+    if (!Number.isSafeInteger(seq) || seq < 0 || seq >= MAX_PARTS) throw new BackupError('seq must be a whole number from 0');
+    if (!Number.isSafeInteger(total) || total < 1) throw new BackupError('total must be the file size in bytes');
     const enc = query.get('enc') || 'raw';
     if (enc !== 'raw' && enc !== 'base64') throw new BackupError('enc must be raw or base64');
     const max = kind === 'rsc' ? cfg.rscMaxBytes : cfg.binBackupMaxBytes;
     if (total > max) throw new BackupError(`the file is larger than the ${Math.round(max / 1048576)} MB limit`, 413);
 
-    const body = await readRaw(req, PART_MAX_BYTES);
+    const version=uploadVersion(req);
+    const note=cleanNote(query.get('note'));
+    sweepUploads();
+    if(partReaders>=128)throw new BackupError('backup service busy; retry later',429);
+    partReaders++;
+    let body;
+    try{body=await readRaw(req,PART_MAX_BYTES)}finally{partReaders--}
     requireUploader(router);
     sweepUploads();
     const key = `${router.id}:${kind}:${up}:${router.router_token_hash}`;
-    const sig = createHash('sha256').update(body).digest('hex');
+    const sig = createHash('sha256').update(last).update(body).digest('hex');
+    const receipt=completed.get(key);
+    if(receipt&&last==='1'&&receipt.seq===seq&&receipt.sig===sig&&receipt.total===total&&
+      receipt.trigger===trigger&&receipt.note===note&&receipt.version===version&&receipt.enc===enc){
+      const row=find(router.id,receipt.id);
+      await readPlain(row);requireUploader(router);
+      return send(res,200,{stored:false,id:receipt.id,why:receipt.why||'already_received'});
+    }
     let u = uploads.get(key);
     if (seq === 0) {
-      if (!u) makeRoom(router.id);
-      u = { up, parts: [], bytes: 0, total, at: Date.now(), lastSeq: -1, lastSig: '' };
+      if(u)uploads.delete(key);
+      makeRoom(router.id);
+      completed.delete(key);
+      const reserved=reservedUploads();
+      if(uploads.size>=MAX_GLOBAL_UPLOADS||inFlight+reserved+total>memoryBudget)
+        throw new BackupError('too many unfinished uploads; retry later',429);
+      u = { up, parts: [], bytes: 0, total, enc, trigger, note, version, at: Date.now(), lastSeq: -1, lastSig: '' };
       uploads.set(key, u);
     } else if (!u) {
       // 410, not 409: the router log shows only the status text, and this one means "the server has no such upload".
       throw new BackupError('this upload was not started, expired, or was dropped: send it again from the first piece', 410);
+    }
+    if(u.total!==total||u.enc!==enc||u.trigger!==trigger||u.note!==note||u.version!==version){
+      uploads.delete(key);throw new BackupError('upload metadata changed',409);
     }
     // The same piece again (a retry whose answer was lost) is taken once.
     if (seq > 0 && seq === u.lastSeq && sig === u.lastSig && total === u.total) {
@@ -331,7 +467,9 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
         throw new BackupError('a piece is not valid base64');
       }
       piece = Buffer.from(text, 'base64');
+      if(piece.toString('base64')!==text){uploads.delete(key);throw new BackupError('a piece is not canonical base64')}
     }
+    if(!piece.length){uploads.delete(key);throw new BackupError('empty piece')}
     u.bytes += piece.length;
     if (u.bytes > total || u.bytes > max) {
       uploads.delete(key);
@@ -342,11 +480,22 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
     u.lastSig = sig;
     u.at = Date.now();
 
-    if (query.get('last') !== '1') return send(res, 202, { received: u.bytes, of: total });
+    if(last!=='1'){
+      if(u.bytes===total){uploads.delete(key);throw new BackupError('missing final piece marker',422)}
+      return send(res,202,{received:u.bytes,of:total});
+    }
 
     uploads.delete(key);
     if (u.bytes !== total) throw new BackupError(`the file arrived incomplete: ${u.bytes} of ${total} bytes`, 422);
-    return oneAtATime(router.id, () => acceptFile(router, Buffer.concat(u.parts), kind, trigger, cleanNote(query.get('note')), res));
+    const release=reserve(total);
+    try{
+      const result=await oneAtATime(router.id,()=>acceptFile(router,Buffer.concat(u.parts),kind,trigger,note,res,version));
+      if(result?.answer?.id){
+        while(completed.size>=512)completed.delete(completed.keys().next().value);
+        completed.set(key,{id:result.answer.id,why:result.answer.why,seq,sig,total,trigger,note,version,enc,at:Date.now()});
+      }
+      return result;
+    }finally{release()}
   }
 
   // ---- reading ----------------------------------------------------------------------
@@ -405,7 +554,7 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
   async function download(res, router, id, actor, audit, authorize) {
     const row = find(router.id, id);
     const data = await readPlain(row);
-    authorize();
+    authorize(row,data);
     const stamp = row.created_at.replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-');
     const ext = row.kind === 'rsc' ? 'rsc' : 'backup';
     audit(router.account_id, actor, 'backup.download', `#${row.id} ${row.kind}`);
@@ -452,20 +601,39 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
   async function handleRouterPath(req, res, parts, method, { authenticate, audit }) {
     const routerId = Number(parts[1]);
     return guard(res, async () => {
-      if(parts.length===5&&parts[4]==='prepare'&&method==='POST'){
+      if(parts.length===5&&['prepare','validate'].includes(parts[4])&&method==='POST'){
         if(!authenticate())throw new BackupError('unauthorised',401);
-        const r=db.prepare('SELECT * FROM routers WHERE id=? AND account_id=?').get(routerId,req.account.id);
+        const owner=req.account.id,device=req.device.id,session=req.device.token_hash;
+        const raw=await readRaw(req,2048);
+        let body;
+        try{body=JSON.parse(raw.toString('utf8'))}catch{throw new BackupError('live RouterOS version required',400)}
+        if(!validVersion(body?.version))throw new BackupError('live RouterOS version required',400);
+        if(!authenticate()||req.account.id!==owner||req.device.id!==device||req.device.token_hash!==session)throw new BackupError('unauthorised',401);
+        const r=db.prepare('SELECT * FROM routers WHERE id=? AND account_id=?').get(routerId,owner);
         if(!r)throw new BackupError('not found',404);
-        if(!r.public_key||slots.eligible(db,r)?.status!=='active')throw new BackupError('router access unavailable',403);
+        if(changingRouters.has(routerId)||!r.public_key||slots.eligible(db,r)?.status!=='active')throw new BackupError('router access unavailable',403);
         const row=find(routerId,Number(parts[3]));
         if(row.kind!=='backup'||!r.serial)throw new BackupError('binary only',400);
         const origin=db.prepare('SELECT serial FROM backup_origin WHERE copy=?').get(row.id);
         if(!origin||origin.serial!==r.serial)throw new BackupError('original serial unverified',409);
+        if(!validVersion(row.ros_version)||row.ros_version!==body.version)throw new BackupError('backup RouterOS version not confirmed or does not match',409);
+        const plain=await readPlain(row);
+        const t={router:routerId,id:row.id,until:Date.now()+90000,serial:r.serial,owner,pub:r.public_key,routerToken:r.router_token_hash,
+          device,session,version:row.ros_version,size:plain.length,digest:sha256(plain)};
+        requireTicket(t);
+        const liveRow=find(routerId,row.id);
+        if(liveRow.ros_version!==t.version||liveRow.content_hash!==t.digest||
+          !db.prepare('SELECT 1 FROM backup_origin WHERE copy=? AND serial=?').get(row.id,r.serial))throw new BackupError('backup identity changed',409);
+        if(parts[4]==='validate'){
+          if(body.sha256!==t.digest||body.size!==t.size)throw new BackupError('backup manifest changed',409);
+          audit(r.account_id,req.account.email,'backup.validate','#'+row.id);
+          return send(res,200,{serial:t.serial,version:t.version,size:t.size,sha256:t.digest,router_id:routerId,copy_id:row.id});
+        }
         const key=randomBytes(32).toString('hex');
-        for(const [k,v] of tickets)if(v.until<Date.now()||v.router===routerId)tickets.delete(k);
-        tickets.set(key,{router:routerId,id:row.id,until:Date.now()+90000,serial:r.serial,owner:r.account_id,pub:r.public_key,routerToken:r.router_token_hash,device:req.device.id,session:req.device.token_hash});
+        for(const [k,v] of tickets)if(v.until<=Date.now()||v.router===routerId)tickets.delete(k);
+        tickets.set(key,t);
         audit(r.account_id,req.account.email,'backup.prepare','#'+row.id);
-        return send(res,200,{ticket:key,serial:r.serial});
+        return send(res,200,{ticket:key,serial:r.serial,router_id:routerId,copy_id:row.id,version:t.version,size:t.size,sha256:t.digest});
       }
       if(parts.length===5&&parts[4]==='restore'&&method==='GET'){
         const key=req.headers['x-restore'];
@@ -476,7 +644,12 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
         const r=db.prepare('SELECT r.* FROM routers r JOIN accounts a ON a.id=r.account_id WHERE a.disabled=0 AND r.id=? AND r.serial=? AND r.account_id=? AND r.tunnel_ip=? AND r.public_key IS NOT NULL').get(routerId,t.serial,t.owner,remote);
         if(!r)throw new BackupError('forbidden',403);
         requireTicket(t);tickets.delete(key);
-        return download(res,r,t.id,'restore',audit,()=>requireTicket(t));
+        return download(res,r,t.id,'restore',audit,(row,data)=>{
+          requireTicket(t);
+          if(t.until<=Date.now()||row.ros_version!==t.version||data.length!==t.size||sha256(data)!==t.digest||
+            !db.prepare('SELECT 1 FROM backup_origin WHERE copy=? AND serial=?').get(t.id,t.serial))
+            throw new BackupError('backup identity changed',409);
+        });
       }
       if (method === 'PUT' || method === 'POST') {
         const piecewise = parts.length === 4 && parts[3] === 'part';
@@ -494,7 +667,8 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
       if (!authenticate()) throw new BackupError('unauthorised', 401);
       const router = db.prepare('SELECT * FROM routers WHERE id = ? AND account_id = ?').get(routerId, req.account.id);
       if (!router) throw new BackupError('not found', 404);
-      return readRoutes(req, res, method, router, parts.slice(3), req.account.email, audit,()=>{if(!authenticate())throw new BackupError('unauthorised',401);});
+      return readRoutes(req, res, method, router, parts.slice(3), req.account.email, audit,()=>{if(!authenticate())throw new BackupError('unauthorised',401);
+        if(!db.prepare('SELECT 1 FROM routers WHERE id=? AND account_id=?').get(routerId,req.account.id))throw new BackupError('not found',404);});
     });
   }
 

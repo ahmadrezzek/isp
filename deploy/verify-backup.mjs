@@ -9,7 +9,9 @@ const dir=process.argv[2] || '/opt/isp/backups';
 const files=readdirSync(dir,{withFileTypes:true}).filter(e=>e.isFile()&&/^server-.*\.db\.enc$/.test(e.name)).map(e=>e.name);
 for (const name of files) assert(/^server-\d{8}-\d{6}\.db\.enc$/.test(name), `Noncanonical backup filename: ${name}`);
 const publish=process.argv[3]==='--restore-new';
-assert(process.argv.length<=3 || (publish && process.argv.length===5),'Expected DIRECTORY --restore-new FILENAME');
+const verifyRouterFiles=process.argv[3]==='--verify-router-files';
+assert(process.argv.length<=3 || (publish && process.argv.length===5) || (verifyRouterFiles && process.argv.length===4),
+ 'Expected DIRECTORY [--restore-new FILENAME | --verify-router-files]');
 const file=publish ? process.argv[4] : files.sort().at(-1);
 if (publish) {
  assert(files.includes(file),'Select an existing canonical backup');
@@ -32,6 +34,18 @@ try {
   assert(db.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='sync_reset'").get());
   assert(db.prepare("PRAGMA table_info(accounts)").all().some(c=>c.name==='device_limit'));
   console.log('Sync trigger and device_limit OK');
+  if(verifyRouterFiles){
+   const {loadConfig}=await import(pathToFileURL(resolve('src/config.js')));
+   const {readVerifiedRouterBackup}=await import(pathToFileURL(resolve('src/router-backups.js')));
+   const cfg=loadConfig();
+   let checked=0;
+   for(const row of db.prepare('SELECT * FROM router_backups ORDER BY id').iterate()){
+    try{await readVerifiedRouterBackup(cfg,row)}
+    catch{throw Error('Unverified router backup #'+row.id+' (router #'+row.router_id+')')}
+    checked++;
+   }
+   console.log('Referenced router backup contents verified:',checked);
+  }
  } finally {db.close()}
  if (publish) {
   const dest=process.env.DB_PATH;

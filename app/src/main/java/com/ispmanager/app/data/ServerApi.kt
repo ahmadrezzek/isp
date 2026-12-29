@@ -132,7 +132,9 @@ object ServerApi {
     }
 
     fun support(token:String,chat:Boolean,body:String?=null)=call(if(body==null)"GET" else "POST","/support?chat="+(if(chat)"1" else "0"),body?.let{JSONObject().put("body",it)},token)
-    fun prepareRestore(token:String,id:Int,copy:Long)=call("POST","/routers/$id/backups/$copy/prepare",JSONObject(),token)
+    fun prepareRestore(token:String,id:Int,copy:Long,version:String)=call("POST","/routers/$id/backups/$copy/prepare",JSONObject().put("version",version),token)
+    internal fun validateRestore(token:String,plan:RestorePlan)=call("POST","/routers/${plan.router}/backups/${plan.copy}/validate",
+        JSONObject().put("version",plan.version).put("size",plan.size).put("sha256",plan.digest),token)
     fun pushDevice(session:String,registration:String?,binding:String) {
         if(registration==null)call("DELETE","/push-device",token=session)
         else call("POST","/push-device",JSONObject().put("token",registration).put("binding",binding).put("build",BuildConfig.VERSION_CODE),session)

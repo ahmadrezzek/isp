@@ -459,22 +459,80 @@ class RouterApi(
         })
     }
 
-    suspend fun createBackup(name: String) {
-        call("POST", "/system/backup/save", JSONObject().put("name", name))
-        call("POST", "/export", JSONObject().put("file", name))
+    private val backupFileFields=".id,name,size,creation-time,last-modified"
+    private suspend fun backupFileByName(name:String):RouterFile? {
+        val rows=objects(call("GET","/file?name="+enc(name)+"&.proplist="+backupFileFields))
+            .filter{it.optString("name")==name}
+        require(rows.size<=1){"Duplicate router file name"}
+        return rows.singleOrNull()?.let(::backupFile)
     }
 
-    suspend fun listBackupFiles(): List<RouterFile> = objects(call("GET", "/file"))
-        .filter { val n = it.optString("name"); n.endsWith(".backup") || n.endsWith(".rsc") }
-        .map {
-            RouterFile(
-                it.optString("name"),
-                it.optString("size").toLongOrNull() ?: 0L,
-                it.optString("creation-time"),
-                it.optString(".id")
-            )
+    /** Save a new binary and text export. Never overwrite a previous file or report an unconfirmed pair. */
+    suspend fun createBackup(name: String):List<RouterFile> {
+        require(validBackupBase(name))
+        require(backupFileByName("$name.backup")==null && backupFileByName("$name.rsc")==null){"Backup name already exists"}
+        call("POST", "/system/backup/save", JSONObject().put("name", name))
+        val binary=backupFileByName("$name.backup")
+        require(binary!=null && binary.sizeBytes>0 && validBackupId(binary.id)){"Binary backup not confirmed"}
+        require(backupFileByName("$name.rsc")==null){"Export filename changed"}
+        call("POST", "/export", JSONObject().put("file", name))
+        val files=listBackupFiles()
+        val pair=exactBackupPair(files,name)
+        require(pair!=null && pair.first()==binary){"Backup pair not confirmed"}
+        return files
+    }
+
+    suspend fun listBackupFiles(): List<RouterFile> = objects(call("GET", "/file?.proplist="+backupFileFields))
+        .filter { val n=it.optString("name");n.endsWith(".backup") || n.endsWith(".rsc") }
+        .map(::backupFile).sortedByDescending{it.created}
+
+    internal suspend fun deleteOwnedAutoBackup(pair:List<RouterFile>) {
+        require(pair.size==2)
+        val name=pair.first().name.substringBeforeLast('.')
+        require(exactBackupPair(pair,name)==pair && name.matches(Regex("isp-auto-[0-9]{8}-[0-9]{6}"))){"Not an owned automatic backup"}
+        val current=listBackupFiles()
+        require(exactBackupPair(current,name)==pair){"Backup pair changed"}
+        for(f in pair){
+            require(backupFileByName(f.name)==f && validBackupId(f.id)){"Backup file changed"}
+            call("DELETE","/file/"+f.id)
         }
-        .sortedByDescending { it.created }
+    }
+
+    /** Transfer once, then stream bytes from RouterOS in base64 pieces to verify SHA-256 on the phone.
+     * No binary bytes are saved to phone storage or logged, and an unsupported read command blocks restore.
+     */
+    internal suspend fun stageRestoreFile(name:String,plan:RestorePlan,current:()->Boolean,progress:(Long)->Unit):VerifiedRestoreFile {
+        require(name.matches(Regex("aram-restore-[0-9]+-[a-f0-9]{16}[.]backup")) && current())
+        require(backupFileByName(name)==null){"Restore filename already exists"}
+        val url="http://10.99.0.1:8080/routers/${plan.router}/backups/${plan.copy}/restore"
+        try {
+            call("POST","/tool/fetch",JSONObject().put("url",url).put("http-header-field","X-Restore: "+plan.ticket)
+                .put("dst-path",name).put("http-max-redirect-count","0"))
+        } catch(e:VerifyHttps){throw e}
+        catch(e:RouterTlsFailure){throw e}
+        catch(e:RouterException){if(e.code in listOf(401,403))throw e /* ambiguous response: read only */}
+        check(current())
+        val before=backupFileByName(name)
+        require(before!=null && before.sizeBytes==plan.size && validBackupId(before.id)){"Transfer size not confirmed"}
+        val valid=verifyBackupDigest(plan.size,plan.digest,current,{offset,count->
+            val script=":local d [/file/read file=\"$name\" offset=$offset chunk-size=$count as-value]; :put [:convert (\$d->\"data\") from=raw to=base64]"
+            call("POST","/execute",JSONObject().put("script",script).put("as-string",""))
+        },progress)
+        require(valid && current() && backupFileByName(name)==before){"Transfer SHA-256 not confirmed"}
+        return VerifiedRestoreFile(before,plan)
+    }
+
+    internal suspend fun loadVerifiedBackup(staged:VerifiedRestoreFile,current:()->Boolean):RestoreOutcome {
+        val file=staged.file
+        val plan=staged.plan
+        require(file.sizeBytes==plan.size && backupHash(plan.digest))
+        require(file.name.matches(Regex("aram-restore-[0-9]+-[a-f0-9]{16}[.]backup")) && validBackupId(file.id))
+        require(current()){"Restore target changed"}
+        val live=identity()
+        require(live.serial==plan.serial && live.version==plan.version && current()){"Restore identity changed"}
+        require(backupFileByName(file.name)==file && current()){"Staged backup changed"}
+        return requestRestore(current){call("POST","/system/backup/load",JSONObject().put("name",file.name).put("password",""))}
+    }
 
     suspend fun deleteFile(id: String) {
         call("DELETE", "/file/" + enc(id))

@@ -115,6 +115,8 @@ CREATE TABLE IF NOT EXISTS router_backups (
   config_hash TEXT,
   size INTEGER NOT NULL,
   stored_size INTEGER NOT NULL,
+  content_hash TEXT,
+  ros_version TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS router_backups_router ON router_backups(router_id, kind, id);
@@ -169,6 +171,9 @@ export function openDb(path) {
 
 function migrate(db) {
   db.exec(SCHEMA);
+  const backupCols=db.prepare('PRAGMA table_info(router_backups)').all().map(c=>c.name);
+  if(!backupCols.includes('content_hash'))db.exec('ALTER TABLE router_backups ADD COLUMN content_hash TEXT');
+  if(!backupCols.includes('ros_version'))db.exec('ALTER TABLE router_backups ADD COLUMN ros_version TEXT');
   // Databases created before these columns existed get them added in place.
   const cols = db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name);
   if (!cols.includes('device_limit')) db.exec('ALTER TABLE accounts ADD COLUMN device_limit INTEGER');

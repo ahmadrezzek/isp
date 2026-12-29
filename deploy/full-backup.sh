@@ -43,7 +43,7 @@ for(const [key,name] of Object.entries({dbPath:"server.db",licenceKeyPath:"licen
  if(resolve(cfg[key])!=="/opt/isp/data/"+name) throw Error("Nonstandard path: "+key);
 }'
 "${run[@]}" src/backup.js backup "$dbdir"
-"${run[@]}" verify-backup.mjs "$dbdir"
+"${run[@]}" verify-backup.mjs "$dbdir" --verify-router-files
 inventory > "$work/end"
 cmp "$work/start" "$work/end"
 cp -P "$dbdir"/server-*.db.enc "$snap/opt/isp/backups/"

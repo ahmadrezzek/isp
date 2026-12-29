@@ -2297,9 +2297,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun createBackup() = exec(tr("Backup saved on the router")) { a ->
         val started=com.ispmanager.app.data.BackupGate.exclusive {
             val name="isp-app-"+LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))+"-"+java.util.UUID.randomUUID().toString().take(6)
-            a.createBackup(name)
+            val files=a.createBackup(name)
             if(apiCache?.second!==a)return@exclusive
-            val files=a.listBackupFiles()
             if(apiCache?.second!==a)return@exclusive
             backups.value=files
             check(com.ispmanager.app.data.backupPairExists(files,name)){
@@ -2307,6 +2306,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         check(started){phrase("توجد عملية نسخ أو استعادة قيد التنفيذ.","A backup or restore is already running.")}
+    }
+
+    internal suspend fun withRouterRestore(a:RouterApi,work:suspend ()->Unit):Boolean {
+        operationLock.lock()
+        try {
+            check(apiCache?.second===a){"Router changed"}
+            return com.ispmanager.app.data.BackupGate.exclusive {
+                check(apiCache?.second===a)
+                work()
+            }
+        } finally {operationLock.unlock()}
     }
 
     fun loadBackups() = exec { a -> backups.readFor(a){a.listBackupFiles()} }

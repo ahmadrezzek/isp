@@ -298,24 +298,32 @@ class MonitorService : Service() {
         val prefs = AppPrefs(this)
         if (!prefs.autoBackup) return
         val times=getSharedPreferences(accountFile("report_times_"+api.connection().id),0)
-        if (System.currentTimeMillis() - times.getLong("backup",0L) < 23 * 3600_000L) return
+        if (System.currentTimeMillis() - times.getLong("backup",0L) in 0L until 23 * 3600_000L) return
         if(System.currentTimeMillis()-times.getLong("backupAttempt",0L) in 0L until 900000L)return
         try {
             com.ispmanager.app.data.BackupGate.exclusive {
                 if(!current())return@exclusive
                 times.edit().putLong("backupAttempt",System.currentTimeMillis()).apply()
-                val name="isp-auto-"+LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
-                api.createBackup(name)
+                val serial=api.identity().serial
                 if(!current())return@exclusive
-                val files=api.listBackupFiles()
-                if(!current() || !com.ispmanager.app.data.backupPairExists(files,name))return@exclusive
-                times.edit().putLong("backup",System.currentTimeMillis()).apply()
-                val old=com.ispmanager.app.data.expiredAutoBackups(files)
+                val name="isp-auto-"+LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
+                val files=api.createBackup(name)
+                if(!current())return@exclusive
+                val pair=com.ispmanager.app.data.exactBackupPair(files,name) ?: return@exclusive
+                // Save the completed timestamp only after both files exist.
+                if(!times.edit().putLong("backup",System.currentTimeMillis()).commit())return@exclusive
+                if(serial.isNullOrBlank() || api.identity().serial!=serial || !current())return@exclusive
+                val index=com.ispmanager.app.data.AutoBackupIndex(times,serial)
+                val known=com.ispmanager.app.data.ownedAutoBackups(files,index.read())+pair
+                // If ownership storage fails, never prune anything.
+                index.save(known)
+                val old=com.ispmanager.app.data.expiredOwnedBackups(files,known)
                 if(old.any{it.name.startsWith(name+".")})return@exclusive
-                for(file in old){
-                    if(!current())return@exclusive
-                    api.deleteFile(file.id)
+                for(group in old.groupBy{it.name.substringBeforeLast('.')}.values){
+                    if(!current() || api.identity().serial!=serial)return@exclusive
+                    api.deleteOwnedAutoBackup(group.sortedBy{it.name})
                 }
+                if(current())index.save(com.ispmanager.app.data.ownedAutoBackups(api.listBackupFiles(),known))
             }
         } catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(_:Exception){ /* Never prune if backup or listing failed. */ }

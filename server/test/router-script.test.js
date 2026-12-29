@@ -385,7 +385,7 @@ describe('enrollment and heartbeat over HTTP', () => {
   function pieces(stored, file, { base64 }) {
     const chunk = Number(stored.match(/chunk-size=(\d+)/)[1]);
     const urlBase = stored.match(/url=\("([^"]+)&total=" \. \$size \. "&up=" \. \$up \. "&seq=" \. \$seq \. "&last=" \. \$last\)/)[1];
-    const header = stored.match(/http-header-field=\("([^"]*)" \. "([^"]*)" \. "([^"]*)"\)/).slice(1).join('');
+    const header = stored.match(/http-header-field=\("([^"]*)" \. "([^"]*)" \. "([^"]*)" \. \$ver\)/).slice(1).join('') + "7.24.1 (stable)";
     const headers = Object.fromEntries(header.split(',').map((h) => { const k = h.indexOf(':'); return [h.slice(0, k).trim(), h.slice(k + 1).trim()]; }));
     const method = stored.match(/http-method=(\w+)/)[1].toUpperCase();
     const out = [];
@@ -441,7 +441,9 @@ describe('enrollment and heartbeat over HTTP', () => {
       const r = await fetch(base + reqs[i].path, { method: reqs[i].method, headers: reqs[i].headers, body: reqs[i].body });
       assert.equal(r.status, i === reqs.length - 1 ? 201 : 202, `${i}: ${await r.text()}`);
     }
-    const row = db.prepare("SELECT id FROM router_backups WHERE router_id = ? AND kind = 'backup'").get(routerId);
+    const row = db.prepare("SELECT id,ros_version,content_hash FROM router_backups WHERE router_id = ? AND kind = 'backup'").get(routerId);
+    assert.equal(row.ros_version,'7.24.1 (stable)');
+    assert.match(row.content_hash,/^[a-f0-9]{64}$/);
     const dl = await fetch(`${base}/routers/${routerId}/backups/${row.id}`, { headers: { Authorization: `Bearer ${clientToken}` } });
     assert.ok(Buffer.from(await dl.arrayBuffer()).equals(file));
   });

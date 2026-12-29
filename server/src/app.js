@@ -156,7 +156,7 @@ export function createApp(db, cfg, wgAdapter) {
   const analytics = createAnalytics(db);
   const releases = createReleases(db, cfg, analytics);
   const clientActions = createClientActions(db, cfg);
-  const routerBackups = createRouterBackups(db, cfg, { clientActions });
+  const routerBackups = createRouterBackups(db, cfg, { clientActions, changingRouters });
   const vpnAccess = createVpnAccess(db, cfg, wgAdapter);
   const removal = removals(db);
   const push=pushService(db,cfg,releases.active);

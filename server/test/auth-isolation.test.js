@@ -154,7 +154,7 @@ test('backup uploads are blocked after token change or account disable, includin
   const raw=token(),next=token();
   const id=Number(f.db.prepare("INSERT INTO routers(account_id,name,serial,tunnel_index,tunnel_ip,public_key,router_token_hash,created_at) VALUES(?,'r','BACKUP07',2,'10.99.0.2',?,?,'now')").run(a.id,key(13),sha256(raw)).lastInsertRowid);
   const path='/routers/'+id+'/backups/part?kind=backup&up=test&total=4&seq=';
-  assert.equal((await f.call('POST',path+'0&last=0',undefined,{Authorization:'Bearer '+raw})).status,202); // empty first part
+  assert.equal((await f.call('POST',path+'0&last=0',{}, {Authorization:'Bearer '+raw})).status,202); // nonempty first part
   f.db.prepare('UPDATE routers SET router_token_hash=? WHERE id=?').run(sha256(next),id);
   assert.equal((await f.call('POST',path+'1&last=1',undefined,{Authorization:'Bearer '+raw})).status,401);
   assert.equal((await f.call('POST',path+'1&last=1',undefined,{Authorization:'Bearer '+next})).status,410);
