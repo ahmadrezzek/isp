@@ -19,6 +19,12 @@ import kotlinx.coroutines.*
 
 @Composable
 internal fun LocalSnmpV3Panel(targets:List<SnmpTarget>,enabled:Boolean,onLegacy:()->Unit,allowed:()->Boolean) {
+    if(!enabled){
+        Column(Modifier.fillMaxSize().padding(16.dp)){
+            Text(phrase("متاح داخل الشبكة المحلية فقط، وليس VPN أو بيانات الهاتف.","Available only on the local network, not VPN or mobile data."),color=Ui.Muted)
+        }
+        return
+    }
     val context=LocalContext.current
     val owner=LocalLifecycleOwner.current
     val currentAllowed by rememberUpdatedState(allowed)
@@ -52,10 +58,6 @@ internal fun LocalSnmpV3Panel(targets:List<SnmpTarget>,enabled:Boolean,onLegacy:
     }
     Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
         Text(phrase("SNMPv3 المشفر","Encrypted SNMPv3"),fontSize=20.sp)
-        if(!enabled){
-            Text(phrase("متاح داخل الشبكة المحلية فقط، وليس VPN أو بيانات الهاتف.","Available only on the local network, not VPN or mobile data."),color=Ui.Muted)
-            return@Column
-        }
         Text(phrase("مصادقة وتشفير authPriv • AES-128 • قراءة فقط","Authenticated and encrypted authPriv • AES-128 • read only"),color=Ui.Muted,fontSize=13.sp)
         TextButton(onClick=onLegacy,enabled=!busy){Text(phrase("الأجهزة القديمة: اختيار SNMPv2c غير المشفر","Legacy devices: choose unencrypted SNMPv2c"))}
         Box{

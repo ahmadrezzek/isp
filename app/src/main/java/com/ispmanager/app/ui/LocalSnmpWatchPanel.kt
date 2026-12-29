@@ -30,6 +30,13 @@ private fun watchTime(time:Long)=java.text.SimpleDateFormat("HH:mm:ss",java.util
 
 @Composable
 internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,onBack:()->Unit,allowed:()->Boolean) {
+    if(!enabled){
+        Column(Modifier.fillMaxSize().padding(16.dp)){
+            TextButton(onClick=onBack){Text(phrase("عودة إلى الفني","Back to technician"))}
+            Text(phrase("الاتصال المحلي غير متاح","Local network unavailable"),color=Ui.Bad)
+        }
+        return
+    }
     val context=LocalContext.current
     val owner=LocalLifecycleOwner.current
     val currentAllowed by rememberUpdatedState(allowed)
@@ -91,7 +98,6 @@ internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,onBack
         Text(phrase("مراقبة SNMP المحلية","Local SNMP monitoring"),fontSize=20.sp)
         Text(phrase("تعمل أثناء فتح هذه الشاشة داخل LAN فقط. التنبيه بعد قراءتين متتاليتين؛ الحدود قابلة للتعديل حسب نوع الجهاز.",
             "Runs only while this screen is open on the LAN. Alerts require two consecutive samples; adjust thresholds for the device."),fontSize=13.sp,color=Ui.Muted)
-        if(!enabled){Text(phrase("الاتصال المحلي غير متاح","Local network unavailable"),color=Ui.Bad);return@Column}
         if(!running){
             Text(phrase("اختر حتى 4 أجهزة تستخدم Community واحدة","Select up to 4 devices sharing one community"))
             Column(Modifier.heightIn(max=200.dp).verticalScroll(rememberScrollState())){
