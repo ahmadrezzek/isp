@@ -251,16 +251,6 @@ internal fun mobileMapRows(items:List<MobileMapItem>,openFolders:Set<String> = e
     return rows
 }
 
-/** The canvas overview may need scrolling, never sub-readable text. */
-internal data class MapZoomBounds(val fit:Float,val minimum:Float,val maximum:Float,val needsPan:Boolean)
-internal fun mapZoomBounds(viewWidth:Float,viewHeight:Float,layoutWidth:Float,layoutHeight:Float,
-    density:Float,fontScale:Float=1f):MapZoomBounds{
-    val minimum=density.coerceAtLeast(.1f)*maxOf(1f,fontScale)
-    val raw=minOf((viewWidth-24*density).coerceAtLeast(1f)/layoutWidth.coerceAtLeast(1f),
-        (viewHeight-24*density).coerceAtLeast(1f)/layoutHeight.coerceAtLeast(1f),minimum*1.4f)
-    return MapZoomBounds(maxOf(raw,minimum),minimum,minimum*5f,raw<minimum)
-}
-
 internal fun mapNodeHosts(rootHost: String?, towers: List<MapTower>, sectors: List<MapSector>, receivers: List<MapReceiver>): Map<String,String> = buildMap {
     rootHost?.takeIf { mapIpv4(it) }?.let { put(MAP_ROOT, it) }
     towers.forEach { t ->

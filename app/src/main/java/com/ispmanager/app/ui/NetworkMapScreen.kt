@@ -1,14 +1,7 @@
 package com.ispmanager.app.ui
 
-import android.graphics.Paint
-import android.text.Layout
-import android.text.StaticLayout
-import android.text.TextPaint
-import android.text.TextUtils
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -21,27 +14,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -76,12 +55,10 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
         var refresh by remember { mutableIntStateOf(0) }
         var live by remember { mutableStateOf(MapLive()) }
         var editMode by rememberSaveable { mutableStateOf(false) }
-        var full by rememberSaveable { mutableStateOf(false) }
         var technician by rememberSaveable { mutableStateOf(false) }
         var readHost by remember { mutableStateOf<String?>(null) }
         var selectedNodeId by remember { mutableStateOf<String?>(null) }
-        // Open in the vertically scrolling tree, not the wide canvas overview.
-        var diagramMode by remember { mutableStateOf(false) }
+        // Always render a vertically scrollable tree; no horizontal overview.
         var treeQuery by rememberSaveable { mutableStateOf("") }
         var openFolders by remember { mutableStateOf(setOf<String>()) }
         var closedDevices by remember { mutableStateOf(setOf<String>()) }
@@ -209,7 +186,7 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
             return listOfNotNull(nodeHosts[node.id],signal?.let{"$it dBm"}).joinToString(" · ").ifBlank { mapReachLabel(reach(node)) }
         }
         Column(Modifier.fillMaxSize()) {
-            if (!full || editMode) Bar(
+            Bar(
                 when {
                     editMode -> phrase("إعداد الخريطة","Map setup")
                     doctor -> phrase("تشخيص الشبكة","Network doctor")
@@ -220,12 +197,12 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                     if (doctor) doctor = false else if (technician) { technician = false; readHost=null } else if (editMode) editMode = false else onBack()
                 }
             )
-            if(!full && !editMode && !technician && !doctor) {
+            if(!editMode && !technician && !doctor) {
                 Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)){
                     TextButton(onClick={refresh++},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=2.dp)){Text(phrase("تحديث","Refresh"))}
-                    TextButton(onClick={doctor=true;full=false},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=2.dp)){Text(phrase("تشخيص","Doctor"))}
-                    TextButton(onClick={technician=true;readHost=null;full=false},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=2.dp)){Text(phrase("الفني","Tech"))}
-                    TextButton(onClick={editMode=true;full=false},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=2.dp)){Text(phrase("إعداد","Edit"))}
+                    TextButton(onClick={doctor=true},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=2.dp)){Text(phrase("تشخيص","Doctor"))}
+                    TextButton(onClick={technician=true;readHost=null},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=2.dp)){Text(phrase("الفني","Tech"))}
+                    TextButton(onClick={editMode=true},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=2.dp)){Text(phrase("إعداد","Edit"))}
                 }
             }
             if (doctor) {
@@ -257,30 +234,23 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                     }
                 }
             } else {
-                if(!full) Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Text(if(diagramMode)phrase("المخطط الأفقي","Horizontal diagram") else phrase("شجرة الشبكة","Network tree"),
-                        modifier=Modifier.weight(1f),fontSize=17.sp,fontWeight=FontWeight.SemiBold)
-                    TextButton(onClick={diagramMode=!diagramMode}){Text(if(diagramMode)phrase("شجرة عمودية","Tree") else phrase("مخطط أفقي","Diagram"))}
+                Text(phrase("شجرة الشبكة العمودية","Vertical network tree"),modifier=Modifier.padding(horizontal=14.dp,vertical=4.dp),
+                    fontSize=17.sp,fontWeight=FontWeight.SemiBold)
+                MapMobileTree(layout,::reach,::subtitle,nodeHosts,treeQuery,{q->
+                    treeQuery=q
+                    treeScope.launch{treeScroll.scrollToItem(0)}
+                },openFolders,closedDevices,{entry->
+                    if(entry.node==null)openFolders=if(entry.id in openFolders)openFolders-entry.id else openFolders+entry.id
+                    else closedDevices=if(entry.id in closedDevices)closedDevices-entry.id else closedDevices+entry.id
+                },{openFolders=emptySet();closedDevices=emptySet();treeQuery="";treeScope.launch{treeScroll.scrollToItem(0)}},
+                {selectedNodeId=it.id},treeScroll,Modifier.weight(1f))
+                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
+                    Text("● "+phrase("متصل","Up"),color=Ui.Good,fontSize=12.sp)
+                    Text("● "+phrase("لا يستجيب","No reply"),color=Ui.Bad,fontSize=12.sp)
+                    Text("● "+phrase("غير مؤكد","Unknown"),color=Ui.Muted,fontSize=12.sp)
                 }
-                if(!diagramMode && !full) {
-                    MapMobileTree(layout,::reach,::subtitle,nodeHosts,treeQuery,{q->
-                        treeQuery=q
-                        treeScope.launch{treeScroll.scrollToItem(0)}
-                    },openFolders,closedDevices,{entry->
-                        if(entry.node==null)openFolders=if(entry.id in openFolders)openFolders-entry.id else openFolders+entry.id
-                        else closedDevices=if(entry.id in closedDevices)closedDevices-entry.id else closedDevices+entry.id
-                    },{openFolders=emptySet();closedDevices=emptySet();treeQuery="";treeScope.launch{treeScroll.scrollToItem(0)}},
-                    {selectedNodeId=it.id},treeScroll,Modifier.weight(1f))
-                }else MapViewport(layout,{reach(it)==DoctorReach.UP},full,onFull={full=!full},modifier=Modifier.weight(1f),
-                    nodeTint=::tint,nodeSubtitle=::subtitle,onNode={selectedNodeId=it.id})
-                if (!full) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
-                        Text("● "+phrase("متصل","Up"),color=Ui.Good,fontSize=12.sp)
-                        Text("● "+phrase("لا يستجيب","No reply"),color=Ui.Bad,fontSize=12.sp)
-                        Text("● "+phrase("غير مؤكد","Unknown"),color=Ui.Muted,fontSize=12.sp)
-                    }
-                    Text(if(diagramMode)phrase("اسحب المخطط للتنقل، أو عد إلى الشجرة العمودية","Pan the diagram or return to the vertical tree") else phrase("اضغط على اسم الجهاز لقراءة بياناته، وعلى + لفتح الفرع","Tap a device for readings, + to open a branch"),color=Ui.Muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
-                }
+                Text(phrase("اضغط على اسم الجهاز لقراءة بياناته، وعلى + لفتح الفرع","Tap a device for readings, + to open a branch"),
+                    color=Ui.Muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
                 val node=layout.nodes.firstOrNull{it.id==selectedNodeId}
                 if(node!=null){
                     val host=nodeHosts[node.id]
@@ -304,7 +274,7 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                             }
                         },
                         confirmButton={TextButton(enabled=host!=null && localSnmp && snmpPrivateIp(host),onClick={
-                            readHost=host;selectedNodeId=null;full=false;technician=true
+                            readHost=host;selectedNodeId=null;technician=true
                         }){Text(phrase("قراءة SNMP","Read SNMP"))}},
                         dismissButton={TextButton(onClick={selectedNodeId=null}){Text(phrase("إغلاق","Close"))}})
                 }else if(selectedNodeId!=null){ LaunchedEffect(selectedNodeId){selectedNodeId=null} }
@@ -362,9 +332,10 @@ private fun TreeBranchRails(row:MobileMapRow){
 }
 
 @Composable
-private fun MapMobileTree(layout:MapLayout,reach:(MapNode)->DoctorReach,subtitle:(MapNode)->String,hosts:Map<String,String>,
+internal fun MapMobileTree(layout:MapLayout,reach:(MapNode)->DoctorReach,subtitle:(MapNode)->String,hosts:Map<String,String>,
     query:String,onQuery:(String)->Unit,openFolders:Set<String>,closedDevices:Set<String>,onToggle:(MobileMapItem)->Unit,onReset:()->Unit,
-    onNode:(MapNode)->Unit,scroll:LazyListState,modifier:Modifier=Modifier){
+    onNode:(MapNode)->Unit,scroll:LazyListState,modifier:Modifier=Modifier,
+    nodeKindLabel:(MapNode)->String={mapKindLabel(it.kind)},nodeStatusLabel:(MapNode)->String={mapReachLabel(reach(it))}){
     val entries=remember(layout){mobileMapItems(layout)}
     val rows=remember(entries,openFolders,closedDevices,query,hosts){mobileMapRows(entries,openFolders,closedDevices,query,hosts)}
     val members=remember(entries){entries.groupBy{it.displayParent}}
@@ -404,7 +375,7 @@ private fun MapMobileTree(layout:MapLayout,reach:(MapNode)->DoctorReach,subtitle
                                         modifier=Modifier.weight(1f))
                                 }
                                 if(node!=null){
-                                    Text(mapKindLabel(node.kind)+" · "+mapReachLabel(reach(node)),color=tint,fontSize=12.sp,maxLines=2)
+                                    Text(nodeKindLabel(node)+" · "+nodeStatusLabel(node),color=tint,fontSize=12.sp,maxLines=2)
                                     if(hosts[node.id]!=null)Text(subtitle(node),fontSize=13.sp,color=Ui.Muted,maxLines=2)
                                     if(entry.depth>5)Text(phrase("المستوى ","Level ")+entry.depth,fontSize=11.sp,color=Ui.Muted)
                                 }else {
@@ -431,124 +402,6 @@ private fun MapMobileTree(layout:MapLayout,reach:(MapNode)->DoctorReach,subtitle
                 }
             }
         }
-    }
-}
-
-@Composable
-internal fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boolean, onFull: () -> Unit, modifier: Modifier = Modifier,
-    graphEdges: List<Pair<String,String>> = emptyList(), nodeTint: ((MapNode)->Color)? = null, graphMode:Boolean=false,
-    nodeSubtitle:((MapNode)->String)?=null,onNode:((MapNode)->Unit)?=null) {
-    var viewport by remember { mutableStateOf(IntSize.Zero) }
-    var manualScale by remember { mutableFloatStateOf(0f) }
-    var px by remember { mutableFloatStateOf(0f) }
-    var py by remember { mutableFloatStateOf(0f) }
-    val localDensity=LocalDensity.current
-    val density=localDensity.density
-    val bounds=mapZoomBounds(viewport.width.toFloat(),viewport.height.toFloat(),layout.width,layout.height,density,localDensity.fontScale)
-    val fit=bounds.fit
-    val scale=if(manualScale==0f)fit else manualScale.coerceIn(bounds.minimum,bounds.maximum)
-    val center=Offset(viewport.width/2f,viewport.height/2f)
-    val root=layout.nodes.firstOrNull{it.id==MAP_ROOT} ?: layout.nodes.firstOrNull{it.parent==null}
-    fun placeTop(next:Float,focusRoot:Boolean=false){
-        px=if(root!=null && (focusRoot || layout.width*next>viewport.width)) (layout.width/2f-root.x)*next else 0f
-        // Align the root to the top, not the middle of an empty viewport.
-        py=12*density+layout.height*next/2f-viewport.height/2f
-    }
-    LaunchedEffect(layout,viewport,density,localDensity.fontScale){
-        if(viewport.width>0 && viewport.height>0 && manualScale==0f)placeTop(fit)
-    }
-    fun zoom(factor:Float,anchor:Offset=center,pan:Offset=Offset.Zero){
-        val next=(scale*factor).coerceIn(bounds.minimum,bounds.maximum)
-        val ratio=next/scale
-        px=(px+center.x-anchor.x)*ratio+anchor.x-center.x+pan.x
-        py=(py+center.y-anchor.y)*ratio+anchor.y-center.y+pan.y
-        manualScale=next
-    }
-    // Pointer coroutines read fresh transform state without restarting mid-pinch.
-    val zoomAction by rememberUpdatedState<(Float, Offset, Offset) -> Unit>({ z, a, p -> zoom(z, a, p) })
-    val tapAction by rememberUpdatedState<(Offset)->Unit>({ point ->
-        val x=(point.x-center.x-px)/scale+layout.width/2f
-        val y=(point.y-center.y-py)/scale+layout.height/2f
-        layout.nodes.firstOrNull{kotlin.math.abs(it.x-x)<=78f && kotlin.math.abs(it.y-y)<=44f}?.let{onNode?.invoke(it)}
-    })
-    val nodes = remember(layout) { layout.nodes.associateBy { it.id } }
-    val line = Ui.Off.copy(alpha = .65f)
-    val ink = Ui.Text
-    val good = Ui.Good
-    val bad = Ui.Bad
-    Box(modifier.fillMaxWidth().clipToBounds().onSizeChanged { viewport = it }) {
-        Canvas(Modifier.fillMaxSize()
-            .pointerInput(Unit) { detectTransformGestures { centroid, pan, z, _ -> zoomAction(z, centroid, pan) } }
-            .pointerInput(Unit) { detectTapGestures(onTap={tapAction(it)},onDoubleTap = { zoomAction(1.5f, it, Offset.Zero) }) }) {
-            withTransform({
-                translate(center.x - layout.width * scale / 2f + px, center.y - layout.height * scale / 2f + py)
-                scale(scale, scale, pivot = Offset.Zero)
-            }) {
-                graphEdges.forEach { (from,to) ->
-                    val a=nodes[from]
-                    val b=nodes[to]
-                    if(a!=null && b!=null)drawLine(line,Offset(a.x,a.y),Offset(b.x,b.y),2f,pathEffect=PathEffect.dashPathEffect(floatArrayOf(5f,5f)))
-                }
-                layout.nodes.forEach { n ->
-                    val p = nodes[n.parent] ?: return@forEach
-                    val start = Offset(p.x, p.y + 44f)
-                    val end = Offset(n.x, n.y - 44f)
-                    val path = Path().apply {
-                        moveTo(start.x, start.y); lineTo(start.x, (start.y + end.y) / 2f)
-                        lineTo(end.x, (start.y + end.y) / 2f); lineTo(end.x, end.y)
-                    }
-                    drawPath(path, line, style = Stroke(1.6f, pathEffect = if (n.kind == MapKind.RX || n.kind == MapKind.RECEIVER && p.kind == MapKind.SECTOR) PathEffect.dashPathEffect(floatArrayOf(5f, 5f)) else null))
-                }
-                val left=(0f-center.x-px)/scale+layout.width/2f
-                val right=(viewport.width-center.x-px)/scale+layout.width/2f
-                val top=(0f-center.y-py)/scale+layout.height/2f
-                val bottom=(viewport.height-center.y-py)/scale+layout.height/2f
-                layout.nodes.forEach { n ->
-                    // Skip offscreen card text allocations when a wide topology is being panned.
-                    if(n.x+78f<left || n.x-78f>right || n.y+44f<top || n.y-44f>bottom)return@forEach
-                    val tint = nodeTint?.invoke(n) ?: if (up(n)) good else bad
-                    val topLeft=Offset(n.x-78f,n.y-44f)
-                    val corner=androidx.compose.ui.geometry.CornerRadius(9f)
-                    drawRoundRect(Ui.Card,topLeft,Size(156f,88f),corner)
-                    drawRoundRect(tint,topLeft,Size(156f,88f),corner,style=Stroke(1.8f))
-                    drawCircle(tint,4.5f,Offset(n.x-66f,n.y-30f))
-                    drawIntoCanvas { canvas ->
-                        val native=canvas.nativeCanvas
-                        fun label(value:String,size:Float,color:Color,y:Float,lines:Int){
-                            val paint=TextPaint(Paint.ANTI_ALIAS_FLAG).apply{this.color=color.toArgb();textSize=size}
-                            val text=StaticLayout.Builder.obtain(value,0,value.length,paint,140)
-                                .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(lines)
-                                .setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).build()
-                            native.save();native.translate(n.x-70f,y);text.draw(native);native.restore()
-                        }
-                        label(if(graphMode)phrase("جهاز","Device") else mapKindLabel(n.kind),11f,tint,n.y-37f,1)
-                        label(n.name,14f,ink,n.y-19f,2)
-                        nodeSubtitle?.invoke(n)?.let{label(it,10f,Ui.Muted,n.y+25f,1)}
-                    }
-
-                }
-            }
-        }
-        Column(Modifier.align(Alignment.BottomCenter).padding(6.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-            if(bounds.needsPan)Surface(shape=MaterialTheme.shapes.small,color=Ui.Card){
-                Text(phrase("اسحب للتنقل؛ التصغير محدود لوضوح الأسماء","Pan to navigate; zoom is limited for readability"),
-                    fontSize=11.sp,color=Ui.Muted,modifier=Modifier.padding(horizontal=8.dp,vertical=4.dp))
-            }
-            Surface(shape=MaterialTheme.shapes.medium,color=Ui.Card,border=androidx.compose.foundation.BorderStroke(1.dp,Ui.Muted.copy(alpha=.3f))){
-                Row(Modifier.padding(horizontal=2.dp),horizontalArrangement=Arrangement.spacedBy(0.dp),verticalAlignment=Alignment.CenterVertically){
-                    IconButton(onClick={zoom(1.25f)},enabled=scale<bounds.maximum){Text("+",fontSize=22.sp)}
-                    IconButton(onClick={zoom(.8f)},enabled=scale>bounds.minimum){Text("−",fontSize=22.sp)}
-                    TextButton(onClick={manualScale=fit;placeTop(fit)},contentPadding=PaddingValues(horizontal=8.dp)){
-                        Text(phrase("ملاءمة","Fit"),fontSize=12.sp)
-                    }
-                    TextButton(onClick={manualScale=maxOf(scale,bounds.minimum);placeTop(manualScale,true)},contentPadding=PaddingValues(horizontal=8.dp)){
-                        Text(phrase("المركز","Center"),fontSize=12.sp)
-                    }
-                    if(!graphMode)IconButton(onClick=onFull){Text(if(full)"×" else "⛶",fontSize=20.sp)}
-                }
-            }
-        }
-
     }
 }
 

@@ -113,16 +113,4 @@ class NetworkMapTest {
         assertTrue(closed.any{it.item.id=="tx:b"})
     }
 
-    @Test fun veryWideOverviewNeverShrinksBelowReadableSize() {
-        val bounds=mapZoomBounds(360f,650f,90_000f,108f,1f)
-        assertTrue(bounds.needsPan)
-        assertEquals(1f,bounds.fit,0.001f)
-        assertEquals(1f,bounds.minimum,0.001f)
-        val largeFont=mapZoomBounds(720f,1300f,90_000f,108f,2f,1.5f)
-        assertEquals(3f,largeFont.fit,0.001f)
-        assertEquals(3f,largeFont.minimum,0.001f)
-        val small=mapZoomBounds(360f,650f,180f,108f,1f)
-        assertFalse(small.needsPan)
-        assertTrue(small.fit>=small.minimum)
-    }
 }
