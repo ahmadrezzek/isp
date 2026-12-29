@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import java.math.BigInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import android.os.SystemClock
@@ -18,10 +20,11 @@ import java.nio.ByteBuffer
 
 internal data class SnmpTarget(val name: String, val host: String)
 internal data class SnmpIdentity(val name: String, val description: String, val uptimeTicks: Long?)
-internal data class SnmpPort(val index:Int,val name:String,val operational:Int?,val admin:Int?,val capacityBps:Long?)
+internal data class SnmpPort(val index:Int,val name:String,val operational:Int?,val admin:Int?,val capacityBps:Long?,val rxBps:Double?=null,val txBps:Double?=null)
 internal data class SnmpNeighbor(val localPort:Int,val localLabel:String,val remoteName:String,val remotePort:String,val chassisId:String,val chassisKey:String?=null)
 internal data class SnmpReport(val identity:SnmpIdentity,val ports:List<SnmpPort>,val portsIncomplete:Boolean,
-    val neighbors:List<SnmpNeighbor> = emptyList(),val neighborsIncomplete:Boolean = false,val neighborsRequested:Boolean = false,val localChassisKey:String?=null)
+    val neighbors:List<SnmpNeighbor> = emptyList(),val neighborsIncomplete:Boolean = false,val neighborsRequested:Boolean = false,val localChassisKey:String?=null,
+    val diagnostics:SnmpDiagnostics?=null)
 internal val lldpChassisOid=snmpOid(1,0,8802,1,1,2,1,4,1,1,5)
 internal fun lldpRowIndex(oid:ByteArray):List<Long>? {
     val base=lldpChassisOid
@@ -52,7 +55,22 @@ internal fun lldpIdentifier(v:SnmpValue,mac:Boolean):String {
         return v.body.take(64).joinToString(":"){ "%02X".format(it.toInt() and 255) }
     return v.text()
 }
+internal data class SnmpRadioReading(val vendor:String,val index:Int,val ssid:String,val signalDbm:Int?,val noiseDbm:Int?)
+internal data class SnmpDiagnostics(val temperatureC:Double?,val voltageV:Double?,val radios:List<SnmpRadioReading>,val partial:Boolean,val trafficRequested:Boolean)
+internal data class SnmpCounterSample(val rx:BigInteger?,val tx:BigInteger?,val discontinuity:Long?,val uptime:Long?,val atMs:Long)
+internal fun snmpRate(before:SnmpCounterSample,after:SnmpCounterSample,rx:Boolean):Double? {
+    val elapsed=after.atMs-before.atMs
+    if(elapsed !in 1000L..15000L || before.uptime==null || after.uptime==null || after.uptime<=before.uptime ||
+        before.discontinuity==null || before.discontinuity!=after.discontinuity)return null
+    val first=if(rx)before.rx else before.tx
+    val second=if(rx)after.rx else after.tx
+    if(first==null || second==null || second<first)return null
+    return (second-first).toDouble()*8000.0/elapsed
+}
 internal data class SnmpValue(val oid:ByteArray,val tag:Int,val body:ByteArray) {
+    fun signed():Int?=if(tag==2 && body.size in 1..4)BigInteger(body).toInt() else null
+    fun counter64():BigInteger?=if(tag==0x46 && body.size in 1..9 && body[0]>=0)
+        BigInteger(body).takeIf{it.signum()>=0 && it.bitLength()<=64} else null
     fun text():String=if(tag==4) body.toString(Charsets.UTF_8).filter{!it.isISOControl()}.take(512) else ""
     fun unsigned(expectedTag:Int):Long? =
         if(tag==expectedTag && body.size in 1..5 && body[0]>=0)
@@ -187,16 +205,16 @@ private fun portOids(index:Int)=listOf(
 )
 
 internal suspend fun readLocalSnmp(context:Context, host:String, community:String, allowed:()->Boolean):SnmpIdentity =
-    readLocalSnmpReport(context,host,community,false,false,allowed).identity
+    readLocalSnmpReport(context,host,community,false,false,allowed=allowed).identity
 
-internal suspend fun readLocalSnmpReport(context:Context,host:String,community:String,includePorts:Boolean,includeNeighbors:Boolean,allowed:()->Boolean):SnmpReport =
+internal suspend fun readLocalSnmpReport(context:Context,host:String,community:String,includePorts:Boolean,includeNeighbors:Boolean,includeDiagnostics:Boolean=false,allowed:()->Boolean):SnmpReport =
     withContext(Dispatchers.IO) {
         require(snmpPrivateIp(host) && community.isNotBlank() && community.toByteArray().size<=128)
         check(allowed())
         val network=checkNotNull(localSnmpNetwork(context))
         val random=SecureRandom()
         val secret=community.toByteArray(Charsets.UTF_8)
-        val deadline=SystemClock.elapsedRealtime()+if(includeNeighbors && includePorts) 25_000L else 15_000L
+        val deadline=SystemClock.elapsedRealtime()+if(includeDiagnostics) 40_000L else if(includeNeighbors && includePorts) 25_000L else 15_000L
         suspend fun guard() {
             coroutineContext.ensureActive()
             if(!allowed() || localSnmpNetwork(context)!=network)throw CancellationException("Local route changed")
@@ -277,8 +295,71 @@ internal suspend fun readLocalSnmpReport(context:Context,host:String,community:S
                     } catch(e:CancellationException){throw e}
                     catch(_:Exception){incomplete=true}
                 }
+                var diagnostics:SnmpDiagnostics?=null
+                if(includeDiagnostics) {
+                    var partial=false
+                    suspend fun optional(oids:List<ByteArray>,next:Boolean=false):List<SnmpValue>? =
+                        try { query(oids,next) }
+                        catch(e:CancellationException){throw e}
+                        catch(_:Exception){partial=true;null}
+                    val health=optional(listOf(
+                        snmpOid(1,3,6,1,4,1,14988,1,1,3,10,0),
+                        snmpOid(1,3,6,1,4,1,14988,1,1,3,8,0),
+                        snmpOid(1,3,6,1,4,1,41112,1,4,8,4,0)))
+                    val temperature=health?.get(0)?.signed()?.let{it/10.0}?.takeIf{it in -80.0..180.0}
+                        ?: health?.get(2)?.signed()?.takeIf{it in 0..180}?.toDouble()
+                    val voltage=health?.get(1)?.signed()?.let{it/10.0}?.takeIf{it>0 && it<=1000}
+                    val radios=mutableListOf<SnmpRadioReading>()
+                    suspend fun radioRows(vendor:String,base:ByteArray,ssidBase:ByteArray,noiseBase:ByteArray?) {
+                        var cursor=base
+                        var previous=0
+                        repeat(8) {
+                            val signal=optional(listOf(cursor),true)?.singleOrNull() ?: return
+                            if(signal.tag==0x82)return
+                            val idx=snmpPortIndex(base,signal.oid) ?: return
+                            if(idx<=previous){partial=true;return}
+                            val suffix=signal.oid.copyOfRange(base.size,signal.oid.size)
+                            val row=optional(listOf(ssidBase+suffix)+listOfNotNull(noiseBase?.let{it+suffix}))
+                            val strength=signal.signed()?.takeIf{it in -150..-1}
+                            val noise=row?.getOrNull(1)?.signed()?.takeIf{it in -150..-1}
+                            radios+=SnmpRadioReading(vendor,idx,row?.getOrNull(0)?.text().orEmpty(),strength,noise)
+                            previous=idx;cursor=signal.oid
+                        }
+                        partial=true
+                    }
+                    radioRows("Ubiquiti",snmpOid(1,3,6,1,4,1,41112,1,4,5,1,5),
+                        snmpOid(1,3,6,1,4,1,41112,1,4,5,1,2),snmpOid(1,3,6,1,4,1,41112,1,4,5,1,8))
+                    radioRows("MikroTik",snmpOid(1,3,6,1,4,1,14988,1,1,1,1,1,4),
+                        snmpOid(1,3,6,1,4,1,14988,1,1,1,1,1,5),null)
+                    // Sample a small bounded set of active interfaces, using 64-bit octet counters.
+                    suspend fun sample(index:Int):SnmpCounterSample? {
+                        val row=optional(listOf(snmpOid(1,3,6,1,2,1,31,1,1,1,6,index),
+                            snmpOid(1,3,6,1,2,1,31,1,1,1,10,index),
+                            snmpOid(1,3,6,1,2,1,31,1,1,1,19,index),snmpOid(1,3,6,1,2,1,1,3,0))) ?: return null
+                        return SnmpCounterSample(row[0].counter64(),row[1].counter64(),row[2].unsigned(0x43),row[3].unsigned(0x43),SystemClock.elapsedRealtime())
+                    }
+                    if(includePorts) {
+                        val active=ports.filter{it.operational==1}
+                        if(active.size>8)partial=true
+                        val selected=active.take(8)
+                        val first=mutableMapOf<Int,SnmpCounterSample>()
+                        for(port in selected)sample(port.index)?.let{first[port.index]=it}
+                        if(first.isNotEmpty()){
+                            delay(2000)
+                            for(port in selected){
+                                val a=first[port.index] ?: continue
+                                val b=sample(port.index) ?: continue
+                                val rx=snmpRate(a,b,true)
+                                val tx=snmpRate(a,b,false)
+                                val at=ports.indexOfFirst{it.index==port.index}
+                                ports[at]=ports[at].copy(rxBps=rx,txBps=tx)
+                            }
+                        }
+                    }
+                    diagnostics=SnmpDiagnostics(temperature,voltage,radios,partial,includePorts)
+                }
                 guard()
-                SnmpReport(identity,ports,incomplete,neighbors,neighborsIncomplete,includeNeighbors,localChassisKey)
+                SnmpReport(identity,ports,incomplete,neighbors,neighborsIncomplete,includeNeighbors,localChassisKey,diagnostics)
             }
         } finally { secret.fill(0) }
     }

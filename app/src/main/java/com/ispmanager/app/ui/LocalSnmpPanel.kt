@@ -39,6 +39,7 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
         var result by remember { mutableStateOf<SnmpReport?>(null) }
         var includePorts by remember { mutableStateOf(true) }
         var includeNeighbors by remember { mutableStateOf(true) }
+        var includeDiagnostics by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf(false) }
         var batch by remember { mutableStateOf(false) }
         var picked by remember { mutableStateOf(setOf<String>()) }
@@ -61,7 +62,7 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
                         for(device in snapshot){
                             ensureActive()
                             if(!validRoute())throw CancellationException("Local route changed")
-                            val report=try { readLocalSnmpReport(context,device.host,community,false,true,::validRoute) }
+                            val report=try { readLocalSnmpReport(context,device.host,community,false,true,allowed=::validRoute) }
                                 catch(e:CancellationException){throw e}
                                 catch(_:Exception){null}
                             rows+=SnmpObservation(device,report)
@@ -71,7 +72,7 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
                         observations=rows.toList()
                     }else{
                         val device=checkNotNull(selected)
-                        result=readLocalSnmpReport(context,device.host,community,includePorts,includeNeighbors,::validRoute)
+                        result=readLocalSnmpReport(context,device.host,community,includePorts,includeNeighbors,includeDiagnostics,::validRoute)
                     }
                     error=false
                 } catch(e:CancellationException){throw e}
@@ -126,6 +127,10 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
                 Checkbox(includeNeighbors,{includeNeighbors=it},enabled=!busy)
                 Text(phrase("اكتشاف الأجهزة المجاورة LLDP","Discover LLDP neighbors"))
             }
+            if(!batch) Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                Checkbox(includeDiagnostics,{includeDiagnostics=it},enabled=!busy)
+                Text(phrase("الإشارة والحرارة والفولت وحركة المنافذ","Signal, temperature, voltage and interface traffic"))
+            }
             Button(onClick={busy=true;result=null;observations=emptyList();progress=0;error=false;trigger++},
                 enabled=(if(batch)targets.any{it.host in picked} else selected!=null) && community.isNotBlank() && consent && !busy,
                 modifier=Modifier.fillMaxWidth()){Text(if(batch)phrase("اكتشاف الخريطة","Discover topology") else phrase("قراءة الجهاز","Read device"))}
@@ -157,6 +162,19 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
                 Text(phrase("اسم الجهاز","Device name")+": "+it.name.ifBlank{"—"})
                 Text(phrase("الوصف","Description")+": "+it.description.ifBlank{"—"})
                 Text(phrase("مدة التشغيل","Uptime")+": "+(it.uptimeTicks?.let{t->"${t/100/3600}h ${t/100/60%60}m"}?:"—"))
+                report.diagnostics?.let{diag->
+                    HorizontalDivider()
+                    Text(phrase("صحة الجهاز والربط","Device and link health"),fontSize=18.sp)
+                    Text(phrase("الحرارة","Temperature")+": "+(diag.temperatureC?.let{"$it °C"}?:"—"))
+                    Text(phrase("الفولت","Voltage")+": "+(diag.voltageV?.let{"$it V"}?:"—"))
+                    diag.radios.forEach{radio->
+                        Text(radio.vendor+" #"+radio.index+" "+radio.ssid,fontSize=15.sp)
+                        Text(phrase("الإشارة","Signal")+": "+(radio.signalDbm?.let{"$it dBm"}?:"—")+
+                            " · "+phrase("الضجيج","Noise")+": "+(radio.noiseDbm?.let{"$it dBm"}?:"—"),fontSize=13.sp)
+                    }
+                    if(diag.radios.isEmpty())Text(phrase("لا توجد بيانات لاسلكية مدعومة.","No supported wireless readings."),color=Ui.Muted)
+                    if(diag.partial)Text(phrase("بعض القياسات جزئية أو غير متاحة.","Some readings are partial or unavailable."),color=Ui.Muted)
+                }
                 if(report.neighborsRequested) {
                     HorizontalDivider()
                     Text(phrase("خريطة الربط المكتشف","Discovered links"),fontSize=18.sp)
@@ -184,7 +202,11 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
                         Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
                             Column(Modifier.weight(1f)){
                                 Text(port.name)
-                                Text(port.capacityBps?.let{(it/1_000_000.0).toString()+" Mbps"}?:"—",fontSize=12.sp,color=Ui.Muted)
+                                Text(phrase("السعة: ","Capacity: ")+(port.capacityBps?.let{(it/1_000_000.0).toString()+" Mbps"}?:"—"),fontSize=12.sp,color=Ui.Muted)
+                                if(report.diagnostics?.trafficRequested==true){
+                                    fun rate(v:Double?)=v?.let{String.format(java.util.Locale.US,"%.2f Mbps",it/1_000_000.0)}?:"—"
+                                    Text("RX "+rate(port.rxBps)+" · TX "+rate(port.txBps),fontSize=12.sp,color=Ui.Muted)
+                                }
                             }
                             Text(label,color=when{
                                 port.admin==2 -> Ui.Muted
@@ -195,7 +217,7 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
                         }
                         HorizontalDivider()
                     }
-                    Text(phrase("السرعة المعروضة سعة الواجهة وليست الاستهلاك اللحظي.","Displayed speed is interface capacity, not current traffic."),fontSize=12.sp,color=Ui.Muted)
+                    Text(phrase("السعة منفصلة عن RX/TX المحسوبين بين قراءتين.","Capacity is separate from RX/TX measured between two samples."),fontSize=12.sp,color=Ui.Muted)
                 }
             }
         }

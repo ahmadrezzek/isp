@@ -54,6 +54,18 @@ class LocalSnmpTest {
         val mac=SnmpValue(full,4,byteArrayOf(0,1,2,3,4,0xff.toByte()))
         assertEquals("00:01:02:03:04:FF",lldpIdentifier(mac,true))
     }
+    @Test fun signedValuesAndCounter64Rates() {
+        assertEquals(-65,SnmpValue(byteArrayOf(),2,byteArrayOf((-65).toByte())).signed())
+        assertEquals(java.math.BigInteger("18446744073709551615"),SnmpValue(byteArrayOf(),0x46,byteArrayOf(0)+ByteArray(8){(-1).toByte()}).counter64())
+        val a=SnmpCounterSample(java.math.BigInteger("1000"),java.math.BigInteger("2000"),0,100,1000)
+        val b=SnmpCounterSample(java.math.BigInteger("251000"),java.math.BigInteger("127000"),0,300,3000)
+        assertEquals(1_000_000.0,snmpRate(a,b,true)!!,0.01)
+        assertEquals(500_000.0,snmpRate(a,b,false)!!,0.01)
+        assertNull(snmpRate(a,b.copy(discontinuity=1),true))
+        assertNull(snmpRate(a,b.copy(uptime=1),true))
+        assertNull(snmpRate(a,b.copy(rx=java.math.BigInteger.ZERO),true))
+        assertNull(snmpRate(a,b.copy(discontinuity=null),true))
+    }
     @Test fun rejectsWrongOrMalformedReply() {
         assertThrows(IllegalArgumentException::class.java){SnmpGet.parse(byteArrayOf(0x30,0x7f),1,byteArrayOf(1))}
         assertThrows(IllegalArgumentException::class.java){SnmpGet.parse(SnmpGet.request(5,byteArrayOf(1)),5,byteArrayOf(1))}
