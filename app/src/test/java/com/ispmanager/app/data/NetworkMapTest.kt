@@ -65,4 +65,52 @@ class NetworkMapTest {
         assertEquals(DoctorReach.UNKNOWN,mapNodeReach("tx:a",mapOf("tx:a" to DoctorReach.DOWN),emptySet(),hosts,listOf(read)))
         assertEquals(DoctorReach.DOWN,mapNodeReach("tower:a",mapOf("rx:a" to DoctorReach.DOWN),setOf("tower:a"),hosts,emptyList()))
     }
+    @Test fun mobileTreeFoldsHundredsOfSameLevelReceiversWithoutLosingDevices() {
+        val receivers=(1..500).map{n->MapReceiver("r"+n,"Dish "+n,"10.9.${n/250}.${n%250+1}",null)}
+        val layout=networkMapLayout("router",emptyList(),emptyList(),receivers)
+        val items=mobileMapItems(layout)
+        val folder=items.single{it.folderKind==MapKind.RECEIVER}
+        assertEquals(500,folder.folderCount)
+        assertEquals(MAP_ROOT,folder.displayParent)
+        assertEquals(501,layout.nodes.size)
+        assertEquals(listOf(MAP_ROOT,folder.id),mobileMapRows(items).map{it.item.id})
+        val rows=mobileMapRows(items,openFolders=setOf(folder.id))
+        assertEquals(502,rows.size)
+        assertEquals(500,rows.count{it.item.node?.kind==MapKind.RECEIVER})
+        assertTrue(layout.nodes.filter{it.kind==MapKind.RECEIVER}.all{it.parent==MAP_ROOT})
+        assertTrue(rows.last().lastSibling)
+    }
+
+    @Test fun searchOpensFoldedAncestorsByNameOrAddress() {
+        val sectors=(1..8).map{MapSector("$it|10.0.0.$it","AP $it")}
+        val receivers=(1..20).map{MapReceiver("d"+it,"Dish "+it,"192.168.1.$it",sectors.first().key)}
+        val layout=networkMapLayout("router",emptyList(),sectors,receivers)
+        val items=mobileMapItems(layout)
+        val targetId="receiver:d20"
+        val hosts=mapNodeHosts("10.0.1.1",emptyList(),sectors,receivers)
+        val path=mobileMapRows(items,closedDevices=setOf(MAP_ROOT),query="192.168.1.20",hosts=hosts)
+        assertEquals(MAP_ROOT,path.first().item.id)
+        assertEquals(targetId,path.last().item.id)
+        assertEquals(listOf(MapKind.SECTOR,MapKind.RECEIVER),path.mapNotNull{it.item.folderKind})
+        assertEquals("sector:"+sectors.first().key,path.last().item.node?.parent)
+        assertEquals(path.map{it.item.id},mobileMapRows(items,query="Dish 20",hosts=hosts).map{it.item.id})
+        assertTrue(mobileMapRows(items,query="no such device",hosts=hosts).isEmpty())
+    }
+
+    @Test fun mobileTreeRetainsBranchContinuationAndCollapse() {
+        val ts=listOf(tower("a"),tower("b"),tower("c","a"))
+        val layout=networkMapLayout("router",ts,emptyList())
+        val entries=mobileMapItems(layout)
+        val rows=mobileMapRows(entries)
+        val first=rows.single{it.item.id=="tx:a"}
+        val rx=rows.single{it.item.id=="rx:a"}
+        assertFalse(first.lastSibling)
+        assertEquals(listOf(true),rx.ancestorContinues)
+        assertEquals(1,first.depth)
+        assertEquals(2,rx.depth)
+        val closed=mobileMapRows(entries,closedDevices=setOf("tx:a"))
+        assertFalse(closed.any{it.item.id=="rx:a" || it.item.id=="tx:c"})
+        assertTrue(closed.any{it.item.id=="tx:b"})
+    }
+
 }

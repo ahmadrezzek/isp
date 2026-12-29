@@ -182,6 +182,75 @@ internal fun mapTreeRows(layout: MapLayout, collapsed: Set<String>): List<MapTre
     return rows
 }
 
+/** Display-only folders prevent hundreds of sibling devices from stretching the mobile tree.
+ * The original MapNode.parent stays unchanged; folders are never diagnostic/network nodes. */
+internal data class MobileMapItem(
+    val id:String,val displayParent:String?,val node:MapNode?,
+    val folderKind:MapKind?=null,val folderCount:Int=0
+)
+internal data class MobileMapRow(
+    val item:MobileMapItem,val depth:Int,val ancestorContinues:List<Boolean>,
+    val lastSibling:Boolean,val childCount:Int,val expanded:Boolean
+)
+
+internal fun mobileMapItems(layout:MapLayout):List<MobileMapItem> {
+    val nodes=layout.nodes.distinctBy{it.id}
+    val byParent=nodes.groupBy{it.parent}
+    val folderFor=mutableMapOf<String,String>()
+    val folders=mutableListOf<MobileMapItem>()
+    nodes.forEach{parent->
+        val kids=byParent[parent.id].orEmpty()
+        for(kind in listOf(MapKind.SECTOR,MapKind.RECEIVER)){
+            val matching=kids.filter{it.kind==kind}
+            // Keep small branches visible. Large sibling sets are folded into a display folder.
+            val threshold=if(kind==MapKind.RECEIVER)4 else 7
+            if(matching.size>=threshold){
+                val id="mobile-folder:"+parent.id+":"+kind.name
+                folders+=MobileMapItem(id,parent.id,null,kind,matching.size)
+                matching.forEach{folderFor[it.id]=id}
+            }
+        }
+    }
+    return nodes.map{MobileMapItem(it.id,folderFor[it.id] ?: it.parent,it)}+folders
+}
+
+/** Vertical preorder, with branch continuation metadata and on-demand folder expansion.
+ * A search exposes matching nodes and their ancestors even if the path was folded. */
+internal fun mobileMapRows(items:List<MobileMapItem>,openFolders:Set<String> = emptySet(),
+    closedDevices:Set<String> = emptySet(),query:String="",hosts:Map<String,String> = emptyMap()):List<MobileMapRow> {
+    val byId=items.associateBy{it.id}
+    val byParent=items.groupBy{it.displayParent}
+    val term=query.trim()
+    val searching=term.isNotEmpty()
+    val included=if(searching){
+        val ids=mutableSetOf<String>()
+        items.filter{e->e.node?.name?.contains(term,ignoreCase=true)==true || hosts[e.id]?.contains(term,ignoreCase=true)==true}.forEach{e->
+            var at:String?=e.id
+            while(at!=null && ids.add(at))at=byId[at]?.displayParent
+        }
+        ids
+    }else null
+    val seen=mutableSetOf<String>()
+    val rows=mutableListOf<MobileMapRow>()
+    fun visit(e:MobileMapItem,depth:Int,continuations:List<Boolean>,last:Boolean){
+        if(!seen.add(e.id))return
+        val children=byParent[e.id].orEmpty()
+        val visible=children.filter{included==null || it.id in included}
+        val open=when{
+            searching->true
+            e.node==null->e.id in openFolders
+            else->e.id !in closedDevices
+        }
+        rows+=MobileMapRow(e,depth,continuations,last,children.size,open && visible.isNotEmpty())
+        if(open)visible.forEachIndexed{i,child->
+            visit(child,depth+1,if(depth==0)emptyList() else continuations+!last,i==visible.lastIndex)
+        }
+    }
+    val roots=items.filter{(it.displayParent==null || it.displayParent !in byId) && (included==null || it.id in included)}
+    roots.forEachIndexed{i,root->visit(root,0,emptyList(),i==roots.lastIndex)}
+    return rows
+}
+
 internal fun mapNodeHosts(rootHost: String?, towers: List<MapTower>, sectors: List<MapSector>, receivers: List<MapReceiver>): Map<String,String> = buildMap {
     rootHost?.takeIf { mapIpv4(it) }?.let { put(MAP_ROOT, it) }
     towers.forEach { t ->

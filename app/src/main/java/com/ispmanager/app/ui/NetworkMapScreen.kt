@@ -1,16 +1,11 @@
 package com.ispmanager.app.ui
 
-import android.graphics.Paint
-import android.text.Layout
-import android.text.StaticLayout
-import android.text.TextPaint
-import android.text.TextUtils
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -19,22 +14,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -69,11 +55,15 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
         var refresh by remember { mutableIntStateOf(0) }
         var live by remember { mutableStateOf(MapLive()) }
         var editMode by rememberSaveable { mutableStateOf(false) }
-        var full by rememberSaveable { mutableStateOf(false) }
         var technician by rememberSaveable { mutableStateOf(false) }
         var readHost by remember { mutableStateOf<String?>(null) }
         var selectedNodeId by remember { mutableStateOf<String?>(null) }
-        var treeList by rememberSaveable { mutableStateOf(false) }
+        // Always render a vertically scrollable tree; no horizontal overview.
+        var treeQuery by rememberSaveable { mutableStateOf("") }
+        var openFolders by remember { mutableStateOf(setOf<String>()) }
+        var closedDevices by remember { mutableStateOf(setOf<String>()) }
+        val treeScroll=rememberLazyListState()
+        val treeScope=rememberCoroutineScope()
         var snmpNow by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
         var doctor by rememberSaveable { mutableStateOf(false) }
         var snmpEvidence by remember { mutableStateOf<List<DoctorSnmpEvidence>>(emptyList()) }
@@ -196,20 +186,25 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
             return listOfNotNull(nodeHosts[node.id],signal?.let{"$it dBm"}).joinToString(" · ").ifBlank { mapReachLabel(reach(node)) }
         }
         Column(Modifier.fillMaxSize()) {
-            if (!full || editMode) Bar(phrase("خريطة الشبكة", "Network map"), onBack = {
-                if (doctor) doctor = false else if (technician) { technician = false; readHost=null } else if (editMode) editMode = false else onBack()
-            }, actions = {
-                if (!editMode && !technician && !doctor) TextButton(onClick = { refresh++ }) { Text(phrase("تحديث", "Refresh")) }
-                if (!editMode && !technician) TextButton(onClick = { doctor = !doctor; full = false }) {
-                    Text(if(doctor)phrase("الخريطة","Map") else phrase("تشخيص","Doctor"))
+            Bar(
+                when {
+                    editMode -> phrase("إعداد الخريطة","Map setup")
+                    doctor -> phrase("تشخيص الشبكة","Network doctor")
+                    technician -> phrase("قراءة الأجهزة","Device readings")
+                    else -> phrase("خريطة الشبكة","Network map")
+                },
+                onBack = {
+                    if (doctor) doctor = false else if (technician) { technician = false; readHost=null } else if (editMode) editMode = false else onBack()
                 }
-                if (!editMode && !doctor) TextButton(onClick = { technician = !technician; readHost=null; full = false }) {
-                    Text(if (technician) phrase("الخريطة","Map") else phrase("الفني","Tech"))
+            )
+            if(!editMode && !technician && !doctor) {
+                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)){
+                    TextButton(onClick={refresh++},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=2.dp)){Text(phrase("تحديث","Refresh"))}
+                    TextButton(onClick={doctor=true},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=2.dp)){Text(phrase("تشخيص","Doctor"))}
+                    TextButton(onClick={technician=true;readHost=null},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=2.dp)){Text(phrase("الفني","Tech"))}
+                    TextButton(onClick={editMode=true},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=2.dp)){Text(phrase("إعداد","Edit"))}
                 }
-                TextButton(onClick = { editMode = !editMode; technician = false; doctor = false; full = false }) {
-                    Text(if (editMode) phrase("الخريطة", "Map") else phrase("إعداد", "Edit"))
-                }
-            })
+            }
             if (doctor) {
                 val allDevices = remember(rootLabel,towers,sectors,receivers) { networkMapLayout(rootLabel,towers,sectors,receivers) }
                 NetworkDoctorPanel(allDevices,status.evidence,groups,status.completedAt,status.checkFailed,connected,{refresh++},
@@ -239,21 +234,23 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                     }
                 }
             } else {
-                if(!full) Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Text(phrase("شجرة الشبكة","Network tree"),modifier=Modifier.weight(1f),fontSize=18.sp)
-                    TextButton(onClick={treeList=!treeList}){Text(if(treeList)phrase("رسم","Diagram") else phrase("قائمة","List"))}
+                Text(phrase("شجرة الشبكة العمودية","Vertical network tree"),modifier=Modifier.padding(horizontal=14.dp,vertical=4.dp),
+                    fontSize=17.sp,fontWeight=FontWeight.SemiBold)
+                MapMobileTree(layout,::reach,::subtitle,nodeHosts,treeQuery,{q->
+                    treeQuery=q
+                    treeScope.launch{treeScroll.scrollToItem(0)}
+                },openFolders,closedDevices,{entry->
+                    if(entry.node==null)openFolders=if(entry.id in openFolders)openFolders-entry.id else openFolders+entry.id
+                    else closedDevices=if(entry.id in closedDevices)closedDevices-entry.id else closedDevices+entry.id
+                },{openFolders=emptySet();closedDevices=emptySet();treeQuery="";treeScope.launch{treeScroll.scrollToItem(0)}},
+                {selectedNodeId=it.id},treeScroll,Modifier.weight(1f))
+                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
+                    Text("● "+phrase("متصل","Up"),color=Ui.Good,fontSize=12.sp)
+                    Text("● "+phrase("لا يستجيب","No reply"),color=Ui.Bad,fontSize=12.sp)
+                    Text("● "+phrase("غير مؤكد","Unknown"),color=Ui.Muted,fontSize=12.sp)
                 }
-                if(treeList && !full) MapTreeList(layout,::reach,::subtitle,{selectedNodeId=it.id},Modifier.weight(1f))
-                else MapViewport(layout,{reach(it)==DoctorReach.UP},full,onFull={full=!full},modifier=Modifier.weight(1f),
-                    nodeTint=::tint,nodeSubtitle=::subtitle,onNode={selectedNodeId=it.id})
-                if (!full) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
-                        Text("● "+phrase("متصل","Up"),color=Ui.Good,fontSize=12.sp)
-                        Text("● "+phrase("لا يستجيب","No reply"),color=Ui.Bad,fontSize=12.sp)
-                        Text("● "+phrase("غير مؤكد","Unknown"),color=Ui.Muted,fontSize=12.sp)
-                    }
-                    Text(phrase("اضغط على جهاز لعرض حالته وقراءة بياناته","Tap a device for status and internal readings"),color=Ui.Muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
-                }
+                Text(phrase("اضغط على اسم الجهاز لقراءة بياناته، وعلى + لفتح الفرع","Tap a device for readings, + to open a branch"),
+                    color=Ui.Muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
                 val node=layout.nodes.firstOrNull{it.id==selectedNodeId}
                 if(node!=null){
                     val host=nodeHosts[node.id]
@@ -277,7 +274,7 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                             }
                         },
                         confirmButton={TextButton(enabled=host!=null && localSnmp && snmpPrivateIp(host),onClick={
-                            readHost=host;selectedNodeId=null;full=false;technician=true
+                            readHost=host;selectedNodeId=null;technician=true
                         }){Text(phrase("قراءة SNMP","Read SNMP"))}},
                         dismissButton={TextButton(onClick={selectedNodeId=null}){Text(phrase("إغلاق","Close"))}})
                 }else if(selectedNodeId!=null){ LaunchedEffect(selectedNodeId){selectedNodeId=null} }
@@ -302,131 +299,108 @@ private fun mapKindLabel(kind:MapKind)=when(kind){
     MapKind.RECEIVER->phrase("صحن مشترك","Receiver")
 }
 
+private fun mobileFolderLabel(item:MobileMapItem)=when(item.folderKind){
+    MapKind.SECTOR->phrase("السكترات","Sectors")
+    MapKind.RECEIVER->if(item.displayParent==MAP_ROOT)phrase("صحون غير معيّنة لسكتر","Unassigned receivers") else phrase("صحون المشتركين","Subscriber receivers")
+    else->phrase("الأجهزة","Devices")
+}
+
+/** Draw the branch rails at the start edge in both LTR and RTL. Only indentation is capped,
+ * never labels or actual depth; a vertical scroller handles hundreds of devices. */
 @Composable
-private fun MapTreeList(layout:MapLayout,reach:(MapNode)->DoctorReach,subtitle:(MapNode)->String,onNode:(MapNode)->Unit,modifier:Modifier=Modifier){
-    var collapsed by remember { mutableStateOf(setOf<String>()) }
-    val rows=remember(layout,collapsed){mapTreeRows(layout,collapsed)}
-    LazyColumn(modifier.fillMaxWidth().padding(horizontal=8.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
-        items(rows,key={it.node.id}){entry->
-            val n=entry.node
-            Row(Modifier.fillMaxWidth().padding(start=(entry.depth.coerceAtMost(6)*14).dp),verticalAlignment=Alignment.CenterVertically){
-                if(entry.childCount>0) TextButton(onClick={collapsed=if(n.id in collapsed)collapsed-n.id else collapsed+n.id},
-                    contentPadding=PaddingValues(0.dp),modifier=Modifier.width(38.dp)){
-                    Text(if(n.id in collapsed)"▸" else "▾",fontSize=22.sp)
-                }else Spacer(Modifier.width(24.dp))
-                Surface(Modifier.weight(1f).clickable{onNode(n)},shape=MaterialTheme.shapes.medium,color=Ui.Card){
-                    Row(Modifier.padding(9.dp),verticalAlignment=Alignment.CenterVertically){
-                        Text("●",color=mapReachColor(reach(n)),fontSize=15.sp)
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f)){
-                            Text(n.name,fontSize=14.sp,maxLines=2)
-                            Text(mapKindLabel(n.kind)+" · "+subtitle(n),fontSize=12.sp,color=Ui.Muted,maxLines=2)
-                        }
-                        if(entry.childCount>0)Text(entry.childCount.toString(),color=Ui.Muted,fontSize=12.sp)
-                    }
-                }
+private fun TreeBranchRails(row:MobileMapRow){
+    val depth=row.depth.coerceAtMost(5)
+    if(depth>0){
+        val rtl=LocalLayoutDirection.current==LayoutDirection.Rtl
+        val railColor=Ui.Muted.copy(alpha=.55f)
+        Canvas(Modifier.width((depth*16).dp).fillMaxHeight()){
+            val step=16.dp.toPx()
+            fun railX(level:Int):Float {
+                val x=step*level+step*.5f
+                return if(rtl)size.width-x else x
             }
+            val continuations=row.ancestorContinues.takeLast(depth-1)
+            continuations.forEachIndexed{i,continues->
+                if(continues)drawLine(railColor,Offset(railX(i),0f),Offset(railX(i),size.height),strokeWidth=1.3.dp.toPx())
+            }
+            val x=railX(depth-1)
+            val mid=size.height/2f
+            drawLine(railColor,Offset(x,0f),Offset(x,if(row.lastSibling)mid else size.height),strokeWidth=1.5.dp.toPx())
+            drawLine(railColor,Offset(x,mid),Offset(if(rtl)0f else size.width,mid),strokeWidth=1.5.dp.toPx())
         }
     }
 }
 
 @Composable
-internal fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boolean, onFull: () -> Unit, modifier: Modifier = Modifier,
-    graphEdges: List<Pair<String,String>> = emptyList(), nodeTint: ((MapNode)->Color)? = null, graphMode:Boolean=false,
-    nodeSubtitle:((MapNode)->String)?=null,onNode:((MapNode)->Unit)?=null) {
-    var viewport by remember { mutableStateOf(IntSize.Zero) }
-    var manualScale by rememberSaveable { mutableFloatStateOf(0f) }
-    var px by rememberSaveable { mutableFloatStateOf(0f) }
-    var py by rememberSaveable { mutableFloatStateOf(0f) }
-    val density = LocalDensity.current.density
-    val fit = minOf((viewport.width - 24 * density).coerceAtLeast(1f) / layout.width,
-        (viewport.height - 24 * density).coerceAtLeast(1f) / layout.height, density * 1.4f).coerceAtLeast(0.0001f)
-    val scale = if (manualScale == 0f) maxOf(fit, density * .7f) else manualScale
-    val center = Offset(viewport.width / 2f, viewport.height / 2f)
-    LaunchedEffect(layout, viewport) {
-        if (manualScale == 0f && viewport.height > 0) {
-            val root=layout.nodes.firstOrNull{it.id==MAP_ROOT} ?: layout.nodes.firstOrNull{it.parent==null}
-            px = if(root!=null && layout.width*scale>viewport.width) (layout.width/2f-root.x)*scale else 0f
-            py = ((layout.height * scale - viewport.height) / 2f + 12f * density).coerceAtLeast(0f)
+internal fun MapMobileTree(layout:MapLayout,reach:(MapNode)->DoctorReach,subtitle:(MapNode)->String,hosts:Map<String,String>,
+    query:String,onQuery:(String)->Unit,openFolders:Set<String>,closedDevices:Set<String>,onToggle:(MobileMapItem)->Unit,onReset:()->Unit,
+    onNode:(MapNode)->Unit,scroll:LazyListState,modifier:Modifier=Modifier,
+    nodeKindLabel:(MapNode)->String={mapKindLabel(it.kind)},nodeStatusLabel:(MapNode)->String={mapReachLabel(reach(it))}){
+    val entries=remember(layout){mobileMapItems(layout)}
+    val rows=remember(entries,openFolders,closedDevices,query,hosts){mobileMapRows(entries,openFolders,closedDevices,query,hosts)}
+    val members=remember(entries){entries.groupBy{it.displayParent}}
+    val searching=query.isNotBlank()
+    Column(modifier.fillMaxWidth()){
+        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+            OutlinedTextField(query,{onQuery(it.take(100))},modifier=Modifier.weight(1f),
+                placeholder={Text(phrase("بحث بالاسم أو IP","Search name or IP"),fontSize=14.sp)},singleLine=true,
+                trailingIcon={if(searching)IconButton(onClick={onQuery("")}){Text("×",fontSize=22.sp)}})
+            TextButton(onClick=onReset,contentPadding=PaddingValues(horizontal=8.dp)){Text(phrase("المركز","Center"))}
         }
-    }
-    fun zoom(factor: Float, anchor: Offset = center, pan: Offset = Offset.Zero) {
-        val next = (scale * factor).coerceIn(fit * .25f, maxOf(fit * 5f, density * 5f))
-        val ratio = next / scale
-        px = (px + center.x - anchor.x) * ratio + anchor.x - center.x + pan.x
-        py = (py + center.y - anchor.y) * ratio + anchor.y - center.y + pan.y
-        manualScale = next
-    }
-    // Pointer coroutines read fresh transform state without restarting mid-pinch.
-    val zoomAction by rememberUpdatedState<(Float, Offset, Offset) -> Unit>({ z, a, p -> zoom(z, a, p) })
-    val tapAction by rememberUpdatedState<(Offset)->Unit>({ point ->
-        val x=(point.x-center.x-px)/scale+layout.width/2f
-        val y=(point.y-center.y-py)/scale+layout.height/2f
-        layout.nodes.firstOrNull{kotlin.math.abs(it.x-x)<=78f && kotlin.math.abs(it.y-y)<=44f}?.let{onNode?.invoke(it)}
-    })
-    val nodes = remember(layout) { layout.nodes.associateBy { it.id } }
-    val line = Ui.Off.copy(alpha = .65f)
-    val ink = Ui.Text
-    val good = Ui.Good
-    val bad = Ui.Bad
-    Box(modifier.fillMaxWidth().clipToBounds().onSizeChanged { viewport = it }) {
-        Canvas(Modifier.fillMaxSize()
-            .pointerInput(Unit) { detectTransformGestures { centroid, pan, z, _ -> zoomAction(z, centroid, pan) } }
-            .pointerInput(Unit) { detectTapGestures(onTap={tapAction(it)},onDoubleTap = { zoomAction(1.5f, it, Offset.Zero) }) }) {
-            withTransform({
-                translate(center.x - layout.width * scale / 2f + px, center.y - layout.height * scale / 2f + py)
-                scale(scale, scale, pivot = Offset.Zero)
-            }) {
-                graphEdges.forEach { (from,to) ->
-                    val a=nodes[from]
-                    val b=nodes[to]
-                    if(a!=null && b!=null)drawLine(line,Offset(a.x,a.y),Offset(b.x,b.y),2f,pathEffect=PathEffect.dashPathEffect(floatArrayOf(5f,5f)))
-                }
-                layout.nodes.forEach { n ->
-                    val p = nodes[n.parent] ?: return@forEach
-                    val start = Offset(p.x, p.y + 44f)
-                    val end = Offset(n.x, n.y - 44f)
-                    val path = Path().apply {
-                        moveTo(start.x, start.y); lineTo(start.x, (start.y + end.y) / 2f)
-                        lineTo(end.x, (start.y + end.y) / 2f); lineTo(end.x, end.y)
-                    }
-                    drawPath(path, line, style = Stroke(1.6f, pathEffect = if (n.kind == MapKind.RX || n.kind == MapKind.RECEIVER && p.kind == MapKind.SECTOR) PathEffect.dashPathEffect(floatArrayOf(5f, 5f)) else null))
-                }
-                layout.nodes.forEach { n ->
-                    val tint = nodeTint?.invoke(n) ?: if (up(n)) good else bad
-                    val topLeft=Offset(n.x-78f,n.y-44f)
-                    val corner=androidx.compose.ui.geometry.CornerRadius(9f)
-                    drawRoundRect(Ui.Card,topLeft,Size(156f,88f),corner)
-                    drawRoundRect(tint,topLeft,Size(156f,88f),corner,style=Stroke(1.8f))
-                    drawCircle(tint,4.5f,Offset(n.x-66f,n.y-30f))
-                    drawIntoCanvas { canvas ->
-                        val native=canvas.nativeCanvas
-                        fun label(value:String,size:Float,color:Color,y:Float,lines:Int){
-                            val paint=TextPaint(Paint.ANTI_ALIAS_FLAG).apply{this.color=color.toArgb();textSize=size}
-                            val text=StaticLayout.Builder.obtain(value,0,value.length,paint,140)
-                                .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(lines)
-                                .setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).build()
-                            native.save();native.translate(n.x-70f,y);text.draw(native);native.restore()
+        if(rows.isEmpty()){
+            Text(phrase("لا توجد أجهزة مطابقة","No matching devices"),modifier=Modifier.padding(16.dp),color=Ui.Muted)
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=scroll,contentPadding=PaddingValues(start=10.dp,end=10.dp,top=2.dp,bottom=8.dp)){
+            items(rows,key={it.item.id}){entry->
+                val item=entry.item
+                val node=item.node
+                val folder=node==null
+                val tint=if(node==null)Ui.Muted else mapReachColor(reach(node))
+                val label=node?.name?.replace('\n',' ') ?: mobileFolderLabel(item)
+                val isRoot=entry.depth==0 && node!=null
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),verticalAlignment=Alignment.CenterVertically){
+                    TreeBranchRails(entry)
+                    Surface(modifier=Modifier.weight(1f).padding(vertical=3.dp),
+                        shape=MaterialTheme.shapes.medium,color=Ui.Card,
+                        border=androidx.compose.foundation.BorderStroke(if(isRoot)1.8.dp else 1.dp,if(folder)Ui.Muted.copy(alpha=.4f) else tint.copy(alpha=.65f))){
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                            Column(Modifier.weight(1f).clickable{
+                                if(node!=null)onNode(node) else if(!searching)onToggle(item)
+                            }.padding(horizontal=10.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                                Row(verticalAlignment=Alignment.CenterVertically){
+                                    Text(if(folder)"▤" else "●",color=tint,fontSize=14.sp)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(label,fontSize=16.sp,fontWeight=if(isRoot || folder)FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier=Modifier.weight(1f))
+                                }
+                                if(node!=null){
+                                    Text(nodeKindLabel(node)+" · "+nodeStatusLabel(node),color=tint,fontSize=12.sp,maxLines=2)
+                                    if(hosts[node.id]!=null)Text(subtitle(node),fontSize=13.sp,color=Ui.Muted,maxLines=2)
+                                    if(entry.depth>5)Text(phrase("المستوى ","Level ")+entry.depth,fontSize=11.sp,color=Ui.Muted)
+                                }else {
+                                    Text(item.folderCount.toString()+" "+phrase("جهاز في هذا الفرع","devices in this branch"),fontSize=13.sp,color=Ui.Muted)
+                                    val counts=members[item.id].orEmpty().mapNotNull{it.node}.groupingBy{reach(it)}.eachCount()
+                                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                        Text("● "+(counts[DoctorReach.UP]?:0),color=Ui.Good,fontSize=12.sp)
+                                        Text("● "+(counts[DoctorReach.DOWN]?:0),color=Ui.Bad,fontSize=12.sp)
+                                        Text("● "+(counts[DoctorReach.UNKNOWN]?:0),color=Ui.Muted,fontSize=12.sp)
+                                    }
+                                }
+                            }
+                            if(entry.childCount>0 && !searching){
+                                val hint=if(entry.expanded)phrase("طي الفرع","Collapse branch") else phrase("فتح الفرع","Expand branch")
+                                IconButton(onClick={onToggle(item)},modifier=Modifier.size(48.dp).semantics{contentDescription=hint}){
+                                    Column(horizontalAlignment=Alignment.CenterHorizontally){
+                                        Text(if(entry.expanded)"−" else "+",fontSize=22.sp,color=Ui.Text)
+                                        Text(entry.childCount.toString(),fontSize=11.sp,color=Ui.Muted)
+                                    }
+                                }
+                            }
                         }
-                        label(if(graphMode)phrase("جهاز","Device") else mapKindLabel(n.kind),11f,tint,n.y-37f,1)
-                        label(n.name,14f,ink,n.y-19f,2)
-                        nodeSubtitle?.invoke(n)?.let{label(it,10f,Ui.Muted,n.y+25f,1)}
                     }
-
                 }
             }
-        }
-        Column(Modifier.align(Alignment.BottomEnd).padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            FilledTonalButton(onClick = { zoom(1.25f) }, contentPadding = PaddingValues(8.dp)) { Text("+") }
-            FilledTonalButton(onClick = { zoom(.8f) }, contentPadding = PaddingValues(8.dp)) { Text("−") }
-            FilledTonalButton(onClick = { manualScale = fit; px = 0f; py = 0f }) { Text(phrase("الكل","Fit")) }
-            if(!graphMode) FilledTonalButton(onClick = {
-                val root = nodes[MAP_ROOT] ?: return@FilledTonalButton
-                manualScale = maxOf(scale, density)
-                px = (layout.width/2f-root.x)*manualScale
-                py = (layout.height/2f-root.y)*manualScale
-            }) { Text(phrase("المركز","Center")) }
-            if(!graphMode) FilledTonalButton(onClick = onFull) { Text(if(full) phrase("رجوع","Exit") else "⛶") }
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.ispmanager.app.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -175,19 +176,41 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
             val graph=remember(observations){snmpTopology(observations)}
             val layout=remember(graph){snmpTopologyLayout(graph)}
             val byId=remember(graph){graph.nodes.associateBy{it.id}}
-            val lines=remember(graph,layout){snmpCrossLinks(graph,layout)}
+            val crossLinks=remember(graph,layout){snmpCrossLinks(graph,layout).toSet()}
+            val hosts=remember(graph){graph.nodes.mapNotNull{n->n.host?.let{n.id to it}}.toMap()}
+            var query by remember(graph){mutableStateOf("")}
+            var folders by remember(graph){mutableStateOf(setOf<String>())}
+            var folded by remember(graph){mutableStateOf(setOf<String>())}
+            val scroll=rememberLazyListState()
+            val scope=rememberCoroutineScope()
+            fun graphReach(n:MapNode)=when(byId[n.id]?.responded){
+                true->DoctorReach.UP
+                false->DoctorReach.DOWN
+                null->DoctorReach.UNKNOWN
+            }
             Text(phrase("شجرة الربط المكتشفة","Discovered link tree"),fontSize=18.sp)
-            MapViewport(layout,{byId[it.id]?.responded==true},false,{},Modifier.height(420.dp),lines,{n->
-                when(byId[n.id]?.responded){true->Ui.Good;false->Ui.Bad;null->Ui.Muted}
-            },graphMode=true,nodeSubtitle={byId[it.id]?.host.orEmpty()},onNode={n->
+            MapMobileTree(layout,::graphReach,{hosts[it.id].orEmpty()},hosts,query,{q->
+                query=q;scope.launch{scroll.scrollToItem(0)}
+            },folders,folded,{entry->
+                if(entry.node==null)folders=if(entry.id in folders)folders-entry.id else folders+entry.id
+                else folded=if(entry.id in folded)folded-entry.id else folded+entry.id
+            },{folders=emptySet();folded=emptySet();query="";scope.launch{scroll.scrollToItem(0)}},{n->
                 targets.firstOrNull{it.host==n.id}?.let{t->target=t;batch=false;observations=emptyList();error=false;trigger=0;includeDiagnostics=true}
-            })
-            Text(phrase("أخضر: قراءة مؤكدة • أحمر: لم تنجح القراءة • رمادي: جار غير مفحوص. الخطوط المتقطعة علاقات إضافية، والجذور المستقلة لا تعني وجود رابط.","Green: confirmed read • Red: read failed • Gray: unprobed neighbor. Dashed lines are extra links; separate roots are not connected."),fontSize=12.sp,color=Ui.Muted)
+            },scroll,Modifier.height(460.dp),
+                nodeKindLabel={if(it.parent==null)phrase("جذر المجموعة","Component root") else phrase("جهاز","Device")},
+                nodeStatusLabel={when(graphReach(it)){
+                    DoctorReach.UP->phrase("قراءة مؤكدة","Confirmed read")
+                    DoctorReach.DOWN->phrase("لم تنجح القراءة","Read failed")
+                    DoctorReach.UNKNOWN->phrase("جار غير مفحوص","Unprobed neighbor")
+                }})
+            Text(phrase("أخضر: قراءة مؤكدة • أحمر: لم تنجح القراءة • رمادي: جار غير مفحوص. الروابط الإضافية مذكورة أدناه؛ الجذور المستقلة لا تعني وجود رابط.","Green: confirmed read • Red: read failed • Gray: unprobed neighbor. Additional links are listed below; separate roots are not connected."),fontSize=12.sp,color=Ui.Muted)
             if(observations.any{it.report==null || it.report.neighborsIncomplete})
                 Text(phrase("الاكتشاف جزئي: بعض الأجهزة أو العلاقات لم تُقرأ.","Partial discovery: some devices or links could not be read."),color=Ui.Muted)
             if(graph.edges.isEmpty())Text(phrase("لم تُقرأ علاقات LLDP.","No LLDP links read."))
             graph.edges.forEach{e->
-                Text((byId[e.from]?.name?:e.from)+" ["+e.localPort+"] ↔ "+(byId[e.to]?.name?:e.to)+" ["+e.remotePort+"]",fontSize=12.sp)
+                val pair=if(e.from<e.to)e.from to e.to else e.to to e.from
+                val extra=if(pair in crossLinks)phrase("رابط إضافي: ","Cross-link: ") else ""
+                Text(extra+(byId[e.from]?.name?:e.from)+" ["+e.localPort+"] ↔ "+(byId[e.to]?.name?:e.to)+" ["+e.remotePort+"]",fontSize=12.sp)
             }
             Text(phrase("عرض مؤقت ولا يغيّر خريطة الشبكة المحفوظة.","Temporary view; does not modify the saved network map."),fontSize=12.sp,color=Ui.Muted)
         }
