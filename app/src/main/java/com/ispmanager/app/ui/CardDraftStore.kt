@@ -35,6 +35,7 @@ internal fun validateCardSpec(s:CardSpec) {
         (s.limitMb==null || s.limitMb in 1..100000000)){"Invalid usage limit"}
     require(s.price==s.price.trim() && s.price.toByteArray(Charsets.UTF_8).size<=48 &&
         (s.price.isBlank() || parsePrice(s.price,"¤")!=null)){"Invalid card price"}
+    CardCodec.issuanceComment("20000101-000000-00000000-000",s.price,"code")
 }
 
 internal fun encodeCardDraft(d:CardDraft):JSONObject {

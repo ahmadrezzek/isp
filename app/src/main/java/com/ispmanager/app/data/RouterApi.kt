@@ -495,6 +495,24 @@ class RouterApi(
         null
     }
 
+    /** Only an exact, successful file-list read can establish absence. Never confuse a failed read with no file. */
+    internal suspend fun readHotspotFile(name:String):String? {
+        val matches=objects(call("GET","/file?name="+enc(name)+"&.proplist=.id,name,size"))
+            .filter{it.optString("name")==name}
+        if(matches.isEmpty())return null
+        val row=matches.single()
+        val id=row.getString(".id")
+        require(id.matches(Regex("[*][a-fA-F0-9]+"))){"Invalid router file identity"}
+        val size=row.getString("size").toLongOrNull()?.takeIf{it>=0} ?: error("Router file size is unknown")
+        val live=JSONObject(call("GET","/file/$id"))
+        require(live.optString(".id")==id && live.optString("name")==name && live.has("contents") && !live.isNull("contents")) {
+            "Router file contents not confirmed"
+        }
+        val contents=live.getString("contents")
+        require(contents.toByteArray(Charsets.UTF_8).size.toLong()==size){"Router file contents may be incomplete"}
+        return contents
+    }
+
     /** Creates or overwrites a file at [name] with [contents]. Throws [RouterException] on failure. */
     suspend fun writeFile(name: String, contents: String) {
         call("PUT", "/file/" + enc(name), JSONObject().put("contents", contents))
@@ -508,7 +526,7 @@ class RouterApi(
      * unambiguous, safe answer to use — no enabled server, a server naming a profile that
      * doesn't exist, more than one distinct directory among the enabled servers, or a directory
      * value that looks like an absolute path or a `..` traversal attempt — so the caller can
-     * fall back to the "hotspot" default rather than writing to the wrong place.
+     * refuse the write rather than writing to the wrong place.
      */
     suspend fun hotspotHtmlDirectory(): String? {
         val servers = try {

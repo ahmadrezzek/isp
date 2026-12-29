@@ -115,7 +115,7 @@ object CardCodec {
     internal fun issuanceComment(batch:String, price:String, name:String):String {
         val id=java.security.MessageDigest.getInstance("SHA-256")
             .digest((batch+"\n"+name).toByteArray(Charsets.UTF_8)).take(16).joinToString(""){"%02x".format(it)}
-        return metadata(batch,price)+" cid=$id cycle=$id"
+        return checkedCardComment(metadata(batch,price)+" cid=$id cycle=$id")
     }
 
     internal fun renewalComment(card:HotspotCard):String {
@@ -127,7 +127,13 @@ object CardCodec {
         val rest=original
             .replace(Regex("<aram=[^>]*>"),"")
             .split(Regex("\\s+")).filter{it.isNotBlank() && it.substringBefore("=") !in setOf("first","at","expired","cid","cycle")}.joinToString(" ")
-        return (metadata(card.batch,card.price)+" cid=$id cycle=$cycle "+rest).trim()
+        return checkedCardComment((metadata(card.batch,card.price)+" cid=$id cycle=$cycle "+rest).trim())
+    }
+
+    // Reserve room for the first-login timestamp and expiry marker appended by RouterOS.
+    private fun checkedCardComment(comment:String):String {
+        require(comment.toByteArray(Charsets.UTF_8).size<=176){"Card comment is too long for safe first-login metadata"}
+        return comment
     }
 
     /** The price is free text in any currency, so it is written as hex to stay a valid e-mail address. */

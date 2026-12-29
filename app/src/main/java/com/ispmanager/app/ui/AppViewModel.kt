@@ -1221,7 +1221,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- hotspot: page templates (login/status/logout skins) -----------------------------
     private val hotspotTemplateStore = com.ispmanager.app.data.HotspotTemplateStore(app)
     val hotspotTemplate = MutableStateFlow(hotspotTemplateStore.load())
-    val hotspotLastBackupId = MutableStateFlow(hotspotTemplateStore.lastBackupId)
+    private fun scopedHotspotBackupId()=runCatching{activeConn()?.let{hotspotTemplateStore.backupFor(it)?.id}}.getOrNull()
+    val hotspotLastBackupId = MutableStateFlow(scopedHotspotBackupId())
 
     /** Saves the account's hotspot template choice on the phone only; no router call. */
     fun saveHotspotTemplateLocally(data: com.ispmanager.app.data.HotspotTemplateData) {
@@ -1229,18 +1230,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         hotspotTemplate.value = data
     }
 
-    /** The router's actual configured hotspot html-directory, falling back to RouterOS's own "hotspot" default when the router has no single, unambiguous answer (no active hotspot, mismatched profiles, or an unsafe path). */
-    private suspend fun hotspotHtmlDirectoryOrDefault(a: com.ispmanager.app.data.RouterApi): String =
-        try { a.hotspotHtmlDirectory() } catch (e: Exception) { null } ?: "hotspot"
+    private suspend fun verifiedHotspotDirectory(a:RouterApi):String =
+        a.hotspotHtmlDirectory() ?: error(phrase("تعذر تحديد مجلد الهوتسبوت بدقة؛ لم تُغيّر الملفات.","Hotspot directory could not be confirmed; no files were changed."))
 
-    /**
-     * Saves [data] locally, builds the three pages for its chosen skin, and pushes them to the
-     * active router's actual hotspot html-directory (read from the router itself; falls back to
-     * RouterOS's own "hotspot" default when that can't be determined). SSH/SFTP fallback reuses
-     * the router's own REST login, since hotspot pages live on the same device the active
-     * connection already authenticates to. The router keeps its own copy of whatever was there
-     * before, so [restoreLastHotspotPush] can bring it back even after the app is reinstalled.
-     */
+    /** Publish only after the directory and recovery copies are confirmed. */
     fun pushHotspotTemplate(data: com.ispmanager.app.data.HotspotTemplateData, onDone: (Result<Unit>) -> Unit) {
         val conn = activeConn()
         val a = api()
@@ -1261,17 +1254,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             runningOperations++
             loading.value = true
             try {
-                val directory = hotspotHtmlDirectoryOrDefault(a)
-                val result = com.ispmanager.app.data.HotspotPush.pushHotspotPages(
-                    a, conn, directory, pages,
-                    com.ispmanager.app.data.SshCreds(conn.username, conn.password, 22),trustScope.secrets
-                )
-                if (result.backupId != null) {
-                    hotspotTemplateStore.lastBackupId = result.backupId
-                    hotspotLastBackupId.value = result.backupId
-                }
-                logAct(tr("Hotspot pages pushed to the router"), "hotspot.pages_push", true)
-                onDone(Result.success(Unit))
+                operationLock.lock()
+                try {
+                    check(apiCache?.second===a && sectorData===trustScope)
+                    val directory=verifiedHotspotDirectory(a)
+                    com.ispmanager.app.data.HotspotPush.pushHotspotPages(
+                        a,conn,directory,pages,com.ispmanager.app.data.SshCreds(conn.username,conn.password,22),trustScope.secrets
+                    ){ backup->
+                        check(apiCache?.second===a && sectorData===trustScope){"Router changed"}
+                        hotspotTemplateStore.saveBackup(conn,backup)
+                        hotspotLastBackupId.value=backup?.id
+                    }
+                    check(apiCache?.second===a && sectorData===trustScope)
+                    logAct(tr("Hotspot pages pushed to the router"),"hotspot.pages_push",true)
+                    onDone(Result.success(Unit))
+                } finally {operationLock.unlock()}
             } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) {
                 requestSshApproval(e,trustScope)
                 onDone(Result.failure(e))
@@ -1286,12 +1283,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun restoreLastHotspotPush(onDone: (Result<Unit>) -> Unit) {
         val conn = activeConn()
         val a = api()
-        val backupId = hotspotLastBackupId.value
         if (conn == null || a == null) {
             onDone(Result.failure(IllegalStateException(tr("Add a router in the router settings first."))))
             return
         }
-        if (backupId == null) {
+        val backup=runCatching{hotspotTemplateStore.backupFor(conn)}.getOrNull()
+        if (backup == null) {
             onDone(Result.failure(IllegalStateException(tr("No backup from this app is known yet."))))
             return
         }
@@ -1300,13 +1297,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             runningOperations++
             loading.value = true
             try {
-                val directory = hotspotHtmlDirectoryOrDefault(a)
-                com.ispmanager.app.data.HotspotPush.restoreHotspotPages(
-                    a, conn, directory, backupId,
-                    com.ispmanager.app.data.SshCreds(conn.username, conn.password, 22),trustScope.secrets
-                )
-                logAct(tr("Hotspot pages restored"), "hotspot.pages_restore", true)
-                onDone(Result.success(Unit))
+                operationLock.lock()
+                try {
+                    check(apiCache?.second===a && sectorData===trustScope)
+                    com.ispmanager.app.data.HotspotPush.restoreHotspotPages(
+                        a,conn,backup,com.ispmanager.app.data.SshCreds(conn.username,conn.password,22),trustScope.secrets
+                    )
+                    check(apiCache?.second===a && sectorData===trustScope)
+                    logAct(tr("Hotspot pages restored"),"hotspot.pages_restore",true)
+                    onDone(Result.success(Unit))
+                } finally {operationLock.unlock()}
             } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) {
                 requestSshApproval(e,trustScope)
                 onDone(Result.failure(e))
@@ -2399,6 +2399,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         sales.value=salesStore.all()
         updateBillingState(salesStore)
         hotspotInfo.value=null
+        hotspotLastBackupId.value=scopedHotspotBackupId()
         cardDraftIssue.value=false
         cardDraft.value=storedCardDraft()
         sendingDraft=null
@@ -2448,6 +2449,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (activeId.value == null || list.size == 1) {
             setActive(c.id)
         } else if (activeId.value == c.id) {
+            hotspotLastBackupId.value=scopedHotspotBackupId()
             apiCache = null
             routeState.value="Connecting…"
             retryRoute.value++

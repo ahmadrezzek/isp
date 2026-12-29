@@ -15,13 +15,18 @@ fun resolveHotspotHtmlDirectory(servers: List<JSONObject>, profiles: List<JSONOb
     val directories = mutableSetOf<String>()
     for (server in enabled) {
         val profileName = server.optString("profile").ifBlank { "default" }
-        val profile = profiles.firstOrNull { it.optString("name") == profileName } ?: return null
+        val profile = profiles.singleOrNull { it.optString("name") == profileName } ?: return null
         val override = profile.optString("html-directory-override")
         val base = profile.optString("html-directory")
         val directory = override.ifBlank { base.ifBlank { "hotspot" } }.trimEnd('/')
-        val parts = directory.split("/")
-        if (directory.isBlank() || directory.startsWith("/") || parts.any { it.isBlank() || it == "." || it == ".." }) return null
+        if (!safeHotspotDirectory(directory)) return null
         directories.add(directory)
     }
     return directories.singleOrNull()
 }
+
+
+internal fun safeHotspotDirectory(directory:String):Boolean =
+    directory.isNotBlank() && directory.length<=200 && directory.split("/").all{part->
+        part.isNotBlank() && part!="." && part!=".." && part.none{it.isISOControl() || it in "\\?#"}
+    }
