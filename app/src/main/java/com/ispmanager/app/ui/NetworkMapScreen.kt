@@ -46,7 +46,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.UUID
 
-private data class MapLive(val rootUp: Boolean = false, val ips: Map<String, Boolean> = emptyMap(), val sectors: Set<String> = emptySet(), val receivers: Set<String> = emptySet())
+private data class MapLive(val rootUp: Boolean = false, val ips: Map<String, Boolean> = emptyMap(), val sectors: Set<String> = emptySet(), val receivers: Set<String> = emptySet(), val evidence: Map<String,DoctorReach> = emptyMap(), val completedAt: Long = 0L, val checkFailed:Boolean=false)
 
 @Composable
 internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
@@ -69,16 +69,48 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
         var live by remember { mutableStateOf(MapLive()) }
         var editMode by rememberSaveable { mutableStateOf(false) }
         var full by rememberSaveable { mutableStateOf(false) }
+        var technician by rememberSaveable { mutableStateOf(false) }
+        var doctor by rememberSaveable { mutableStateOf(false) }
+        var snmpEvidence by remember { mutableStateOf<List<DoctorSnmpEvidence>>(emptyList()) }
+        var snmpNetworkHandle by remember { mutableStateOf<Long?>(null) }
+        val outside by vm.outside.collectAsStateWithLifecycle()
+        val localSnmp = route == "Local network" && !outside
+        val targets = remember(towers, sectors, receivers, id) {
+            val rows = mutableListOf<SnmpTarget>()
+            vm.activeConn()?.let { rows += SnmpTarget(it.name, it.host) }
+            towers.forEach { t ->
+                rows += SnmpTarget(t.txName,t.txIp)
+                rows += SnmpTarget(t.rxName,t.rxIp)
+                if (t.towerIp.isNotBlank()) rows += SnmpTarget(t.name,t.towerIp)
+            }
+            sectors.forEach { rows += SnmpTarget(it.name,it.key.substringAfter('|')) }
+            receivers.forEach { rows += SnmpTarget(it.name,it.host) }
+            rows.filter { snmpPrivateIp(it.host) }.distinctBy { it.host }
+        }
         val owner = LocalLifecycleOwner.current
+        LaunchedEffect(localSnmp,owner) {
+            snmpEvidence=emptyList();snmpNetworkHandle=null
+            if(localSnmp) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try{
+                    while(isActive){
+                        val handle=localSnmpNetwork(context)?.networkHandle
+                        if(handle!=snmpNetworkHandle){
+                            snmpEvidence=emptyList();snmpNetworkHandle=handle
+                        }
+                        delay(500)
+                    }
+                }finally{snmpEvidence=emptyList();snmpNetworkHandle=null}
+            }
+        }
         val connected = route == "Local network" || route == "Connected via VPN"
-        LaunchedEffect(towers, connected, owner, refresh) {
+        LaunchedEffect(towers, route, owner, refresh) {
             live = MapLive()
             if (!connected) return@LaunchedEffect
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 try {
                     while (isActive) {
                         val api = vm.connectedApi()
-                        if (api == null) { live = MapLive(); delay(3000); continue }
+                        if (api == null) { live = MapLive(checkFailed=true); delay(3000); continue }
                         val result = try {
                             val watches = api.watchLists()
                             val rows = watches.first.map(MapSector::from)
@@ -100,6 +132,13 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                             receivers = found.map { it.copy(up = false) }
                             store.cacheSectors(sectors)
                             store.cacheReceivers(receivers)
+                            val evidence = mutableMapOf(MAP_ROOT to DoctorReach.UP)
+                            watches.first.groupBy { MapSector.from(it).key }.forEach { (key, entries) ->
+                                evidence["sector:"+key] = doctorNetwatch(entries.map{it.status})
+                            }
+                            watches.second.groupBy { it.user+"|"+it.host }.forEach { (key, entries) ->
+                                evidence["receiver:"+key] = doctorNetwatch(entries.map{it.status})
+                            }
                             val sectorUp = rows.filter { it.up }.map { it.key }.toSet()
                             val receiverUp = found.filter { it.up }.map { it.key }.toSet()
                             // Publish names immediately, independently of the slower backhaul ping batch.
@@ -110,18 +149,25 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                             val ips = coroutineScope {
                                 addresses.map { ip -> async {
                                     ip to gate.withPermit {
-                                        try { api.ping(ip, 2).received > 0 }
+                                        try { val reply=api.ping(ip, 2); if(reply.received>0) DoctorReach.UP else if(reply.sent>0) DoctorReach.DOWN else DoctorReach.UNKNOWN }
                                         catch (e: CancellationException) { throw e }
-                                        catch (_: Exception) { false }
+                                        catch (_: Exception) { DoctorReach.UNKNOWN }
                                     }
                                 } }.awaitAll().toMap()
                             }
                             if (vm.activeId.value != id || context.accountFile("map") != accountScope || vm.connectedApi() !== api) {
                                 live = MapLive(); delay(3000); continue
                             }
-                            MapLive(true, ips, sectorUp, receiverUp)
+                            towers.forEach { t ->
+                                evidence["tx:"+t.id]=ips[t.txIp] ?: DoctorReach.UNKNOWN
+                                evidence["rx:"+t.id]=ips[t.rxIp] ?: DoctorReach.UNKNOWN
+                                // A tower without its own IP is a grouping node, not another independent test.
+                                if(t.towerIp.isNotBlank()) evidence["tower:"+t.id]=ips[t.towerIp] ?: DoctorReach.UNKNOWN
+                            }
+                            MapLive(true, ips.mapValues{it.value==DoctorReach.UP}, sectorUp, receiverUp, evidence,
+                                android.os.SystemClock.elapsedRealtime())
                         } catch (e: CancellationException) { throw e }
-                          catch (_: Exception) { MapLive() }
+                          catch (_: Exception) { MapLive(checkFailed=true) }
                         live = result
                         delay(15000)
                     }
@@ -149,14 +195,47 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
         }
         Column(Modifier.fillMaxSize()) {
             if (!full || editMode) Bar(phrase("خريطة الشبكة", "Network map"), onBack = {
-                if (editMode) editMode = false else onBack()
+                if (doctor) doctor = false else if (technician) technician = false else if (editMode) editMode = false else onBack()
             }, actions = {
-                if (!editMode) TextButton(onClick = { refresh++ }) { Text(phrase("تحديث", "Refresh")) }
-                TextButton(onClick = { editMode = !editMode; full = false }) {
+                if (!editMode && !technician && !doctor) TextButton(onClick = { refresh++ }) { Text(phrase("تحديث", "Refresh")) }
+                if (!editMode && !technician) TextButton(onClick = { doctor = !doctor; full = false }) {
+                    Text(if(doctor)phrase("الخريطة","Map") else phrase("تشخيص","Doctor"))
+                }
+                if (!editMode && !doctor) TextButton(onClick = { technician = !technician; full = false }) {
+                    Text(if (technician) phrase("الخريطة","Map") else phrase("الفني","Tech"))
+                }
+                TextButton(onClick = { editMode = !editMode; technician = false; doctor = false; full = false }) {
                     Text(if (editMode) phrase("الخريطة", "Map") else phrase("إعداد", "Edit"))
                 }
             })
-            if (editMode) {
+            if (doctor) {
+                val allDevices = remember(rootLabel,towers,sectors,receivers) { networkMapLayout(rootLabel,towers,sectors,receivers) }
+                val groups = towers.filter{it.towerIp.isBlank()}.map{"tower:"+it.id}.toSet()
+                val nodeHosts=buildMap {
+                    vm.activeConn()?.let{put(MAP_ROOT,it.host)}
+                    towers.forEach{t->
+                        put("tx:"+t.id,t.txIp);put("rx:"+t.id,t.rxIp)
+                        if(t.towerIp.isNotBlank())put("tower:"+t.id,t.towerIp)
+                    }
+                    sectors.forEach{put("sector:"+it.key,it.key.substringAfter('|'))}
+                    receivers.forEach{put("receiver:"+it.key,it.host)}
+                }
+                NetworkDoctorPanel(allDevices,status.evidence,groups,status.completedAt,status.checkFailed,connected,{refresh++},
+                    snmpEvidence,if(localSnmp && localSnmpNetwork(context)?.networkHandle==snmpNetworkHandle)snmpNetworkHandle else null,nodeHosts)
+            } else if (technician) {
+                LocalSnmpPanel(targets, localSnmp, onEvidence={reading->
+                    if(vm.routeState.value=="Local network" && !vm.outside.value && vm.activeId.value==id &&
+                        context.accountFile("map")==accountScope && localSnmpNetwork(context)?.networkHandle==reading.networkHandle){
+                        if(snmpNetworkHandle!=reading.networkHandle){
+                            snmpEvidence=emptyList();snmpNetworkHandle=reading.networkHandle
+                        }
+                        snmpEvidence=(listOf(reading)+snmpEvidence.filter{it.target.host!=reading.target.host}).take(32)
+                    }
+                }) {
+                    vm.routeState.value == "Local network" && !vm.outside.value &&
+                        vm.activeId.value == id && context.accountFile("map") == accountScope
+                }
+            } else if (editMode) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(phrase("إظهار الصحون المستقبلة", "Show receiver dishes"), modifier = Modifier.weight(1f))
                     Switch(checked = showReceivers, onCheckedChange = { showReceivers = it })
@@ -179,7 +258,8 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-private fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boolean, onFull: () -> Unit, modifier: Modifier = Modifier) {
+internal fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boolean, onFull: () -> Unit, modifier: Modifier = Modifier,
+    graphEdges: List<Pair<String,String>> = emptyList(), nodeTint: ((MapNode)->Color)? = null, graphMode:Boolean=false) {
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var manualScale by rememberSaveable { mutableFloatStateOf(0f) }
     var px by rememberSaveable { mutableFloatStateOf(0f) }
@@ -216,6 +296,11 @@ private fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boole
                 translate(center.x - layout.width * scale / 2f + px, center.y - layout.height * scale / 2f + py)
                 scale(scale, scale, pivot = Offset.Zero)
             }) {
+                graphEdges.forEach { (from,to) ->
+                    val a=nodes[from]
+                    val b=nodes[to]
+                    if(a!=null && b!=null)drawLine(line,Offset(a.x,a.y),Offset(b.x,b.y),2f)
+                }
                 layout.nodes.forEach { n ->
                     val p = nodes[n.parent] ?: return@forEach
                     val start = Offset(p.x, p.y + 38f)
@@ -228,7 +313,7 @@ private fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boole
                 }
                 layout.nodes.forEach { n ->
                     val at = Offset(n.x, n.y)
-                    val tint = if (up(n)) good else bad
+                    val tint = nodeTint?.invoke(n) ?: if (up(n)) good else bad
                     when (n.kind) {
                         MapKind.ROOT -> {
                             drawRoundRect(tint, Offset(n.x-27,n.y-12), Size(54f,24f), androidx.compose.ui.geometry.CornerRadius(4f))
@@ -262,13 +347,13 @@ private fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boole
             FilledTonalButton(onClick = { zoom(1.25f) }, contentPadding = PaddingValues(8.dp)) { Text("+") }
             FilledTonalButton(onClick = { zoom(.8f) }, contentPadding = PaddingValues(8.dp)) { Text("−") }
             FilledTonalButton(onClick = { manualScale = fit; px = 0f; py = 0f }) { Text(phrase("الكل","Fit")) }
-            FilledTonalButton(onClick = {
+            if(!graphMode) FilledTonalButton(onClick = {
                 val root = nodes[MAP_ROOT] ?: return@FilledTonalButton
                 manualScale = maxOf(scale, density)
                 px = (layout.width/2f-root.x)*manualScale
                 py = (layout.height/2f-root.y)*manualScale
             }) { Text(phrase("المركز","Center")) }
-            FilledTonalButton(onClick = onFull) { Text(if(full) phrase("رجوع","Exit") else "⛶") }
+            if(!graphMode) FilledTonalButton(onClick = onFull) { Text(if(full) phrase("رجوع","Exit") else "⛶") }
         }
     }
 }
