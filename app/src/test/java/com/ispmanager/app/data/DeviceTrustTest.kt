@@ -58,6 +58,8 @@ class DeviceTrustTest {
             assertNull(server.takeRequest(100,TimeUnit.MILLISECONDS))
             val wrong=runCatching{RouterApi(conn(server.port,"00".repeat(32))).systemSummary()}.exceptionOrNull()
             assertTrue(wrong is VerifyHttps)
+            assertTrue(runCatching{RouterApi(conn(server.port,null)).readFile("hotspot/login.html")}.exceptionOrNull() is VerifyHttps)
+            assertTrue(runCatching{RouterApi(conn(server.port,null)).hotspotHtmlDirectory()}.exceptionOrNull() is VerifyHttps)
             assertNull(server.takeRequest(100,TimeUnit.MILLISECONDS))
             server.enqueue(MockResponse().setBody("""{"version":"7.24","board-name":"Test"}"""))
             assertTrue(RouterApi(conn(server.port,fp)).systemSummary().contains("7.24"))

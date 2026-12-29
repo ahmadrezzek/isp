@@ -117,7 +117,9 @@ object HotspotPush {
         try {
             api.writeFile(path, contents)
             return true
-        } catch (e: RouterException) {
+        } catch(e:VerifyHttps){throw e}
+        catch(e:RouterTlsFailure){throw e}
+        catch (e: RouterException) {
             // Fall through to SSH/SFTP below.
         }
         if (sshCreds != null && sshSecrets!=null) {

@@ -501,7 +501,10 @@ class RouterApi(
     suspend fun readFile(name: String): String? = try {
         val obj = JSONObject(call("GET", "/file/" + enc(name)))
         obj.optString("contents").takeIf { obj.has("contents") }
-    } catch (e: Exception) {
+    } catch(e:VerifyHttps){throw e}
+    catch(e:RouterTlsFailure){throw e}
+    catch(e:kotlinx.coroutines.CancellationException){throw e}
+    catch (e: Exception) {
         // A missing file (RouterException from a non-2xx response) and a response body that
         // isn't valid JSON (org.json.JSONException) are both "nothing readable here": the
         // caller (HotspotPush.pushHotspotPages) relies on this never throwing so one file's
@@ -527,12 +530,16 @@ class RouterApi(
     suspend fun hotspotHtmlDirectory(): String? {
         val servers = try {
             objects(call("GET", "/ip/hotspot?.proplist=disabled,profile"))
-        } catch (e: RouterException) {
+        } catch(e:VerifyHttps){throw e}
+        catch(e:RouterTlsFailure){throw e}
+        catch (e: RouterException) {
             return null
         }
         val profiles = try {
             objects(call("GET", "/ip/hotspot/profile?.proplist=name,html-directory,html-directory-override"))
-        } catch (e: RouterException) {
+        } catch(e:VerifyHttps){throw e}
+        catch(e:RouterTlsFailure){throw e}
+        catch (e: RouterException) {
             return null
         }
         return resolveHotspotHtmlDirectory(servers, profiles)
