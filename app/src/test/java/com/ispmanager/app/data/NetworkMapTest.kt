@@ -46,4 +46,23 @@ class NetworkMapTest {
         assertFalse(mapIpv4("example.org"))
         assertFalse(mapIpv4("192.168.01.1"))
     }
+    @Test fun treeCentersParentAndSupportsCollapse() {
+        val layout=networkMapLayout("router",listOf(tower("a"),tower("b","a")),listOf(MapSector("1|x","sector")))
+        val byId=layout.nodes.associateBy{it.id}
+        val root=byId.getValue(MAP_ROOT)
+        assertEquals((byId.getValue("tx:a").x+byId.getValue("sector:1|x").x)/2f,root.x,0.01f)
+        layout.nodes.filter{it.parent!=null}.forEach{assertTrue(it.y>byId.getValue(it.parent!!).y)}
+        val rows=mapTreeRows(layout,setOf("tower:a"))
+        assertEquals(MAP_ROOT,rows.first().node.id)
+        assertFalse(rows.any{it.node.id=="tx:b"})
+        assertTrue(rows.any{it.node.id=="sector:1|x"})
+    }
+    @Test fun unknownReachabilityAndConflictingReadingsStayUnknown() {
+        val hosts=mapOf("tx:a" to "10.0.0.1","rx:a" to "10.0.0.2")
+        val read=DoctorSnmpEvidence(SnmpTarget("TX","10.0.0.1"),SnmpReport(SnmpIdentity("TX","",100),emptyList(),false),1,true,1)
+        assertEquals(DoctorReach.UNKNOWN,mapNodeReach("tx:a",emptyMap(),emptySet(),hosts,emptyList()))
+        assertEquals(DoctorReach.UP,mapNodeReach("tx:a",emptyMap(),emptySet(),hosts,listOf(read)))
+        assertEquals(DoctorReach.UNKNOWN,mapNodeReach("tx:a",mapOf("tx:a" to DoctorReach.DOWN),emptySet(),hosts,listOf(read)))
+        assertEquals(DoctorReach.DOWN,mapNodeReach("tower:a",mapOf("rx:a" to DoctorReach.DOWN),setOf("tower:a"),hosts,emptyList()))
+    }
 }

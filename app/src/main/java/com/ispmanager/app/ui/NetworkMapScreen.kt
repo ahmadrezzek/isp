@@ -6,6 +6,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -70,6 +71,10 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
         var editMode by rememberSaveable { mutableStateOf(false) }
         var full by rememberSaveable { mutableStateOf(false) }
         var technician by rememberSaveable { mutableStateOf(false) }
+        var readHost by remember { mutableStateOf<String?>(null) }
+        var selectedNodeId by remember { mutableStateOf<String?>(null) }
+        var treeList by rememberSaveable { mutableStateOf(false) }
+        var snmpNow by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
         var doctor by rememberSaveable { mutableStateOf(false) }
         var snmpEvidence by remember { mutableStateOf<List<DoctorSnmpEvidence>>(emptyList()) }
         var snmpNetworkHandle by remember { mutableStateOf<Long?>(null) }
@@ -93,6 +98,7 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
             if(localSnmp) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 try{
                     while(isActive){
+                        snmpNow=android.os.SystemClock.elapsedRealtime()
                         val handle=localSnmpNetwork(context)?.networkHandle
                         if(handle!=snmpNetworkHandle){
                             snmpEvidence=emptyList();snmpNetworkHandle=handle
@@ -142,7 +148,7 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                             val sectorUp = rows.filter { it.up }.map { it.key }.toSet()
                             val receiverUp = found.filter { it.up }.map { it.key }.toSet()
                             // Publish names immediately, independently of the slower backhaul ping batch.
-                            live = MapLive(true, live.ips, sectorUp, receiverUp)
+                            live = live.copy(rootUp=true,sectors=sectorUp,receivers=receiverUp,evidence=live.evidence + evidence)
                             val addresses = towers.flatMap { listOf(it.txIp, it.rxIp, it.towerIp) }
                                 .filter(::mapIpv4).distinct()
                             val gate = Semaphore(4)
@@ -179,29 +185,25 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
             networkMapLayout(rootLabel, towers, sectors, if (showReceivers) receivers else emptyList())
         }
         val status = if (connected) live else MapLive()
-        val towerById = remember(towers) { towers.associateBy { it.id } }
-        fun up(node: MapNode): Boolean {
-            if (!status.rootUp) return false
-            val tid = node.id.substringAfter(':')
-            val t = towerById[tid]
-            return when (node.kind) {
-                MapKind.ROOT -> true
-                MapKind.TX -> t != null && status.ips[t.txIp] == true
-                MapKind.RX -> t != null && status.ips[t.rxIp] == true
-                MapKind.TOWER -> t != null && status.ips[t.towerIp.ifBlank { t.rxIp }] == true
-                MapKind.SECTOR -> tid in status.sectors
-                MapKind.RECEIVER -> tid in status.receivers
-            }
+        val groups = remember(towers) { towers.filter{it.towerIp.isBlank()}.map{"tower:"+it.id}.toSet() }
+        val nodeHosts = remember(towers,sectors,receivers,id) { mapNodeHosts(vm.activeConn()?.host,towers,sectors,receivers) }
+        val freshSnmp = currentDoctorSnmp(snmpEvidence,snmpNow,if(localSnmp && localSnmpNetwork(context)?.networkHandle==snmpNetworkHandle)snmpNetworkHandle else null)
+        fun reach(node:MapNode)=mapNodeReach(node.id,status.evidence,groups,nodeHosts,freshSnmp)
+        fun tint(node:MapNode)=mapReachColor(reach(node))
+        fun reading(node:MapNode)=freshSnmp.firstOrNull{it.target.host==nodeHosts[node.id]}
+        fun subtitle(node:MapNode):String {
+            val signal=reading(node)?.report?.diagnostics?.radios?.mapNotNull{it.signalDbm}?.minOrNull()
+            return listOfNotNull(nodeHosts[node.id],signal?.let{"$it dBm"}).joinToString(" · ").ifBlank { mapReachLabel(reach(node)) }
         }
         Column(Modifier.fillMaxSize()) {
             if (!full || editMode) Bar(phrase("خريطة الشبكة", "Network map"), onBack = {
-                if (doctor) doctor = false else if (technician) technician = false else if (editMode) editMode = false else onBack()
+                if (doctor) doctor = false else if (technician) { technician = false; readHost=null } else if (editMode) editMode = false else onBack()
             }, actions = {
                 if (!editMode && !technician && !doctor) TextButton(onClick = { refresh++ }) { Text(phrase("تحديث", "Refresh")) }
                 if (!editMode && !technician) TextButton(onClick = { doctor = !doctor; full = false }) {
                     Text(if(doctor)phrase("الخريطة","Map") else phrase("تشخيص","Doctor"))
                 }
-                if (!editMode && !doctor) TextButton(onClick = { technician = !technician; full = false }) {
+                if (!editMode && !doctor) TextButton(onClick = { technician = !technician; readHost=null; full = false }) {
                     Text(if (technician) phrase("الخريطة","Map") else phrase("الفني","Tech"))
                 }
                 TextButton(onClick = { editMode = !editMode; technician = false; doctor = false; full = false }) {
@@ -210,16 +212,6 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
             })
             if (doctor) {
                 val allDevices = remember(rootLabel,towers,sectors,receivers) { networkMapLayout(rootLabel,towers,sectors,receivers) }
-                val groups = towers.filter{it.towerIp.isBlank()}.map{"tower:"+it.id}.toSet()
-                val nodeHosts=buildMap {
-                    vm.activeConn()?.let{put(MAP_ROOT,it.host)}
-                    towers.forEach{t->
-                        put("tx:"+t.id,t.txIp);put("rx:"+t.id,t.rxIp)
-                        if(t.towerIp.isNotBlank())put("tower:"+t.id,t.towerIp)
-                    }
-                    sectors.forEach{put("sector:"+it.key,it.key.substringAfter('|'))}
-                    receivers.forEach{put("receiver:"+it.key,it.host)}
-                }
                 NetworkDoctorPanel(allDevices,status.evidence,groups,status.completedAt,status.checkFailed,connected,{refresh++},
                     snmpEvidence,if(localSnmp && localSnmpNetwork(context)?.networkHandle==snmpNetworkHandle)snmpNetworkHandle else null,nodeHosts)
             } else if (technician) {
@@ -229,9 +221,10 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                         if(snmpNetworkHandle!=reading.networkHandle){
                             snmpEvidence=emptyList();snmpNetworkHandle=reading.networkHandle
                         }
+                        snmpNow=android.os.SystemClock.elapsedRealtime()
                         snmpEvidence=(listOf(reading)+snmpEvidence.filter{it.target.host!=reading.target.host}).take(32)
                     }
-                }) {
+                }, initialHost=readHost) {
                     vm.routeState.value == "Local network" && !vm.outside.value &&
                         vm.activeId.value == id && context.accountFile("map") == accountScope
                 }
@@ -246,11 +239,91 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                     }
                 }
             } else {
-                MapViewport(layout, ::up, full, onFull = { full = !full }, modifier = Modifier.weight(1f))
-                if (!full) Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.Center) {
-                    Text("● " + phrase("متصل", "Connected"), color = Ui.Good)
-                    Spacer(Modifier.width(24.dp))
-                    Text("● " + phrase("غير متصل", "Not connected"), color = Ui.Bad)
+                if(!full) Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Text(phrase("شجرة الشبكة","Network tree"),modifier=Modifier.weight(1f),fontSize=18.sp)
+                    TextButton(onClick={treeList=!treeList}){Text(if(treeList)phrase("رسم","Diagram") else phrase("قائمة","List"))}
+                }
+                if(treeList && !full) MapTreeList(layout,::reach,::subtitle,{selectedNodeId=it.id},Modifier.weight(1f))
+                else MapViewport(layout,{reach(it)==DoctorReach.UP},full,onFull={full=!full},modifier=Modifier.weight(1f),
+                    nodeTint=::tint,nodeSubtitle=::subtitle,onNode={selectedNodeId=it.id})
+                if (!full) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
+                        Text("● "+phrase("متصل","Up"),color=Ui.Good,fontSize=12.sp)
+                        Text("● "+phrase("لا يستجيب","No reply"),color=Ui.Bad,fontSize=12.sp)
+                        Text("● "+phrase("غير مؤكد","Unknown"),color=Ui.Muted,fontSize=12.sp)
+                    }
+                    Text(phrase("اضغط على جهاز لعرض حالته وقراءة بياناته","Tap a device for status and internal readings"),color=Ui.Muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
+                }
+                val node=layout.nodes.firstOrNull{it.id==selectedNodeId}
+                if(node!=null){
+                    val host=nodeHosts[node.id]
+                    val record=reading(node)
+                    AlertDialog(onDismissRequest={selectedNodeId=null},title={Text(node.name)},
+                        text={
+                            Column(verticalArrangement=Arrangement.spacedBy(7.dp)){
+                                Text(mapKindLabel(node.kind)+" · "+mapReachLabel(reach(node)),color=tint(node))
+                                Text(host ?: phrase("مجموعة بدون عنوان مستقل","Group without a separate address"))
+                                if(record!=null){
+                                    Text(phrase("قراءة SNMP حديثة","Recent SNMP reading"),color=Ui.Good)
+                                    Text(record.report.identity.name.ifBlank{node.name})
+                                    record.report.diagnostics?.let{d->
+                                        Text(phrase("الحرارة: ","Temperature: ")+(d.temperatureC?.let{"$it °C"}?:"—")+
+                                            " · "+phrase("الفولت: ","Voltage: ")+(d.voltageV?.let{"$it V"}?:"—"))
+                                        d.radios.mapNotNull{it.signalDbm}.minOrNull()?.let{Text(phrase("أضعف إشارة: ","Weakest signal: ")+"$it dBm")}
+                                    }
+                                    Text(phrase("منذ ","Age: ")+((snmpNow-record.atMs).coerceAtLeast(0)/1000)+" s",fontSize=12.sp,color=Ui.Muted)
+                                }else Text(phrase("لا توجد قراءة داخلية حديثة.","No recent internal reading."),color=Ui.Muted)
+                                if(host!=null && (!localSnmp || !snmpPrivateIp(host)))Text(phrase("القراءة الداخلية متاحة على LAN ولعناوين IPv4 الخاصة فقط.","Internal reads require LAN and a private IPv4 address."),color=Ui.Muted,fontSize=12.sp)
+                            }
+                        },
+                        confirmButton={TextButton(enabled=host!=null && localSnmp && snmpPrivateIp(host),onClick={
+                            readHost=host;selectedNodeId=null;full=false;technician=true
+                        }){Text(phrase("قراءة SNMP","Read SNMP"))}},
+                        dismissButton={TextButton(onClick={selectedNodeId=null}){Text(phrase("إغلاق","Close"))}})
+                }else if(selectedNodeId!=null){ LaunchedEffect(selectedNodeId){selectedNodeId=null} }
+
+            }
+        }
+    }
+}
+
+private fun mapReachColor(reach:DoctorReach)=when(reach){DoctorReach.UP->Ui.Good;DoctorReach.DOWN->Ui.Bad;DoctorReach.UNKNOWN->Ui.Muted}
+private fun mapReachLabel(reach:DoctorReach)=when(reach){
+    DoctorReach.UP->phrase("متصل","Up")
+    DoctorReach.DOWN->phrase("لا يستجيب","No reply")
+    DoctorReach.UNKNOWN->phrase("غير مؤكد","Unknown")
+}
+private fun mapKindLabel(kind:MapKind)=when(kind){
+    MapKind.ROOT->phrase("المركز","Center")
+    MapKind.TX->phrase("مرسل","TX")
+    MapKind.RX->phrase("مستقبل","RX")
+    MapKind.TOWER->phrase("برج","Tower")
+    MapKind.SECTOR->phrase("سكتر","Sector")
+    MapKind.RECEIVER->phrase("صحن مشترك","Receiver")
+}
+
+@Composable
+private fun MapTreeList(layout:MapLayout,reach:(MapNode)->DoctorReach,subtitle:(MapNode)->String,onNode:(MapNode)->Unit,modifier:Modifier=Modifier){
+    var collapsed by remember { mutableStateOf(setOf<String>()) }
+    val rows=remember(layout,collapsed){mapTreeRows(layout,collapsed)}
+    LazyColumn(modifier.fillMaxWidth().padding(horizontal=8.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+        items(rows,key={it.node.id}){entry->
+            val n=entry.node
+            Row(Modifier.fillMaxWidth().padding(start=(entry.depth.coerceAtMost(6)*14).dp),verticalAlignment=Alignment.CenterVertically){
+                if(entry.childCount>0) TextButton(onClick={collapsed=if(n.id in collapsed)collapsed-n.id else collapsed+n.id},
+                    contentPadding=PaddingValues(0.dp),modifier=Modifier.width(38.dp)){
+                    Text(if(n.id in collapsed)"▸" else "▾",fontSize=22.sp)
+                }else Spacer(Modifier.width(24.dp))
+                Surface(Modifier.weight(1f).clickable{onNode(n)},shape=MaterialTheme.shapes.medium,color=Ui.Card){
+                    Row(Modifier.padding(9.dp),verticalAlignment=Alignment.CenterVertically){
+                        Text("●",color=mapReachColor(reach(n)),fontSize=15.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)){
+                            Text(n.name,fontSize=14.sp,maxLines=2)
+                            Text(mapKindLabel(n.kind)+" · "+subtitle(n),fontSize=12.sp,color=Ui.Muted,maxLines=2)
+                        }
+                        if(entry.childCount>0)Text(entry.childCount.toString(),color=Ui.Muted,fontSize=12.sp)
+                    }
                 }
             }
         }
@@ -259,7 +332,8 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
 
 @Composable
 internal fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boolean, onFull: () -> Unit, modifier: Modifier = Modifier,
-    graphEdges: List<Pair<String,String>> = emptyList(), nodeTint: ((MapNode)->Color)? = null, graphMode:Boolean=false) {
+    graphEdges: List<Pair<String,String>> = emptyList(), nodeTint: ((MapNode)->Color)? = null, graphMode:Boolean=false,
+    nodeSubtitle:((MapNode)->String)?=null,onNode:((MapNode)->Unit)?=null) {
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var manualScale by rememberSaveable { mutableFloatStateOf(0f) }
     var px by rememberSaveable { mutableFloatStateOf(0f) }
@@ -271,6 +345,8 @@ internal fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Bool
     val center = Offset(viewport.width / 2f, viewport.height / 2f)
     LaunchedEffect(layout, viewport) {
         if (manualScale == 0f && viewport.height > 0) {
+            val root=layout.nodes.firstOrNull{it.id==MAP_ROOT} ?: layout.nodes.firstOrNull{it.parent==null}
+            px = if(root!=null && layout.width*scale>viewport.width) (layout.width/2f-root.x)*scale else 0f
             py = ((layout.height * scale - viewport.height) / 2f + 12f * density).coerceAtLeast(0f)
         }
     }
@@ -283,6 +359,11 @@ internal fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Bool
     }
     // Pointer coroutines read fresh transform state without restarting mid-pinch.
     val zoomAction by rememberUpdatedState<(Float, Offset, Offset) -> Unit>({ z, a, p -> zoom(z, a, p) })
+    val tapAction by rememberUpdatedState<(Offset)->Unit>({ point ->
+        val x=(point.x-center.x-px)/scale+layout.width/2f
+        val y=(point.y-center.y-py)/scale+layout.height/2f
+        layout.nodes.firstOrNull{kotlin.math.abs(it.x-x)<=78f && kotlin.math.abs(it.y-y)<=44f}?.let{onNode?.invoke(it)}
+    })
     val nodes = remember(layout) { layout.nodes.associateBy { it.id } }
     val line = Ui.Off.copy(alpha = .65f)
     val ink = Ui.Text
@@ -291,7 +372,7 @@ internal fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Bool
     Box(modifier.fillMaxWidth().clipToBounds().onSizeChanged { viewport = it }) {
         Canvas(Modifier.fillMaxSize()
             .pointerInput(Unit) { detectTransformGestures { centroid, pan, z, _ -> zoomAction(z, centroid, pan) } }
-            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoomAction(1.5f, it, Offset.Zero) }) }) {
+            .pointerInput(Unit) { detectTapGestures(onTap={tapAction(it)},onDoubleTap = { zoomAction(1.5f, it, Offset.Zero) }) }) {
             withTransform({
                 translate(center.x - layout.width * scale / 2f + px, center.y - layout.height * scale / 2f + py)
                 scale(scale, scale, pivot = Offset.Zero)
@@ -299,12 +380,12 @@ internal fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Bool
                 graphEdges.forEach { (from,to) ->
                     val a=nodes[from]
                     val b=nodes[to]
-                    if(a!=null && b!=null)drawLine(line,Offset(a.x,a.y),Offset(b.x,b.y),2f)
+                    if(a!=null && b!=null)drawLine(line,Offset(a.x,a.y),Offset(b.x,b.y),2f,pathEffect=PathEffect.dashPathEffect(floatArrayOf(5f,5f)))
                 }
                 layout.nodes.forEach { n ->
                     val p = nodes[n.parent] ?: return@forEach
-                    val start = Offset(p.x, p.y + 38f)
-                    val end = Offset(n.x, n.y - 20f)
+                    val start = Offset(p.x, p.y + 44f)
+                    val end = Offset(n.x, n.y - 44f)
                     val path = Path().apply {
                         moveTo(start.x, start.y); lineTo(start.x, (start.y + end.y) / 2f)
                         lineTo(end.x, (start.y + end.y) / 2f); lineTo(end.x, end.y)
@@ -312,34 +393,26 @@ internal fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Bool
                     drawPath(path, line, style = Stroke(1.6f, pathEffect = if (n.kind == MapKind.RX || n.kind == MapKind.RECEIVER && p.kind == MapKind.SECTOR) PathEffect.dashPathEffect(floatArrayOf(5f, 5f)) else null))
                 }
                 layout.nodes.forEach { n ->
-                    val at = Offset(n.x, n.y)
                     val tint = nodeTint?.invoke(n) ?: if (up(n)) good else bad
-                    when (n.kind) {
-                        MapKind.ROOT -> {
-                            drawRoundRect(tint, Offset(n.x-27,n.y-12), Size(54f,24f), androidx.compose.ui.geometry.CornerRadius(4f))
-                            repeat(5) { i -> drawCircle(Ui.Card, 2f, Offset(n.x-17+i*8f,n.y)) }
-                        }
-                        MapKind.TOWER -> {
-                            val p = Path().apply { moveTo(n.x,n.y-18); lineTo(n.x-15,n.y+18); lineTo(n.x+15,n.y+18); close() }
-                            drawPath(p,tint,style=Stroke(3f))
-                            drawLine(tint, Offset(n.x-9,n.y+4), Offset(n.x+9,n.y+4),2f)
-                        }
-                        MapKind.TX, MapKind.RX, MapKind.RECEIVER -> {
-                            drawArc(tint, 20f, 170f, true, Offset(n.x-15,n.y-15), Size(30f,30f))
-                            drawLine(tint, at, Offset(n.x+11,n.y-13),3f)
-                            drawLine(tint, Offset(n.x,n.y+10), Offset(n.x,n.y+18),3f)
-                            drawLine(tint, Offset(n.x-9,n.y+18), Offset(n.x+9,n.y+18),3f)
-                        }
-                        MapKind.SECTOR -> drawRoundRect(tint, Offset(n.x-8,n.y-17), Size(16f,34f), androidx.compose.ui.geometry.CornerRadius(4f))
-                    }
+                    val topLeft=Offset(n.x-78f,n.y-44f)
+                    val corner=androidx.compose.ui.geometry.CornerRadius(9f)
+                    drawRoundRect(Ui.Card,topLeft,Size(156f,88f),corner)
+                    drawRoundRect(tint,topLeft,Size(156f,88f),corner,style=Stroke(1.8f))
+                    drawCircle(tint,4.5f,Offset(n.x-66f,n.y-30f))
                     drawIntoCanvas { canvas ->
-                        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = ink.toArgb(); textSize = 14f }
-                        val text = StaticLayout.Builder.obtain(n.name,0,n.name.length,paint,146)
-                            .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(2)
-                            .setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).build()
-                        val native = canvas.nativeCanvas
-                        native.save(); native.translate(n.x-73f,n.y+21f); text.draw(native); native.restore()
+                        val native=canvas.nativeCanvas
+                        fun label(value:String,size:Float,color:Color,y:Float,lines:Int){
+                            val paint=TextPaint(Paint.ANTI_ALIAS_FLAG).apply{this.color=color.toArgb();textSize=size}
+                            val text=StaticLayout.Builder.obtain(value,0,value.length,paint,140)
+                                .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(lines)
+                                .setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).build()
+                            native.save();native.translate(n.x-70f,y);text.draw(native);native.restore()
+                        }
+                        label(if(graphMode)phrase("جهاز","Device") else mapKindLabel(n.kind),11f,tint,n.y-37f,1)
+                        label(n.name,14f,ink,n.y-19f,2)
+                        nodeSubtitle?.invoke(n)?.let{label(it,10f,Ui.Muted,n.y+25f,1)}
                     }
+
                 }
             }
         }

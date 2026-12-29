@@ -29,37 +29,35 @@ internal fun snmpTopology(observations:List<SnmpObservation>):SnmpTopology {
     return SnmpTopology(nodes.values.toList(),edges.toList())
 }
 
-/** A cycle-safe breadth-first graph, preserving cross-links in the independent edge list. */
+/** Breadth-first spanning forest; the edge list still contains every reported LLDP link. */
 internal fun snmpTopologyLayout(graph:SnmpTopology):MapLayout {
+    val byId=graph.nodes.associateBy{it.id}
     val adjacency=mutableMapOf<String,MutableSet<String>>()
     graph.edges.forEach{e->
-        adjacency.getOrPut(e.from){linkedSetOf()}.add(e.to)
-        adjacency.getOrPut(e.to){linkedSetOf()}.add(e.from)
+        if(e.from in byId && e.to in byId && e.from!=e.to){
+            adjacency.getOrPut(e.from){linkedSetOf()}.add(e.to)
+            adjacency.getOrPut(e.to){linkedSetOf()}.add(e.from)
+        }
     }
     val assigned=mutableSetOf<String>()
-    val nodes=mutableListOf<MapNode>()
-    var rowBase=0
-    var columns=1
-    val byId=graph.nodes.associateBy{it.id}
-    for(start in graph.nodes){
+    val entries=mutableListOf<MapNode>()
+    // Prefer the first responding registered device as a root, not an unverified neighbor.
+    for(start in graph.nodes.sortedByDescending{it.responded==true}){
         if(!assigned.add(start.id))continue
-        val queue=ArrayDeque<Pair<String,Int>>()
-        val levels=sortedMapOf<Int,MutableList<String>>()
-        queue.add(start.id to 0)
+        val queue=ArrayDeque<Pair<String,String?>>()
+        queue.add(start.id to null)
         while(queue.isNotEmpty()){
-            val (id,depth)=queue.removeFirst()
-            levels.getOrPut(depth){mutableListOf()}.add(id)
-            adjacency[id].orEmpty().forEach{if(assigned.add(it))queue.add(it to depth+1)}
+            val (id,parent)=queue.removeFirst()
+            val n=byId.getValue(id)
+            entries+=MapNode(id,n.name,MapKind.ROOT,parent,0f,0f)
+            adjacency[id].orEmpty().forEach{if(assigned.add(it))queue.add(it to id)}
         }
-        val width=levels.values.maxOf{it.size}
-        columns=maxOf(columns,width)
-        levels.forEach{(depth,ids)->
-            ids.forEachIndexed{i,id->
-                val n=byId.getValue(id)
-                nodes+=MapNode(id,n.name,MapKind.ROOT,null,90f+(i+(width-ids.size)/2f)*180f,48f+(rowBase+depth)*110f)
-            }
-        }
-        rowBase+=levels.size+1
     }
-    return MapLayout(nodes,columns*180f,maxOf(110f,(rowBase-1)*110f))
+    return layoutMapForest(entries)
+}
+
+internal fun snmpCrossLinks(graph:SnmpTopology,layout:MapLayout):List<Pair<String,String>> {
+    val parents=layout.nodes.associate{it.id to it.parent}
+    return graph.edges.map{if(it.from<it.to)it.from to it.to else it.to to it.from}.distinct()
+        .filter{(a,b)->parents[a]!=b && parents[b]!=a}
 }
