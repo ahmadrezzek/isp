@@ -21,6 +21,28 @@ class LocalSnmpTest {
         assertTrue(hex.contains("06082b06010201010500"))
         assertTrue(hex.contains("06082b06010201010300"))
     }
+    @Test fun sparseInterfaceIndexesAndCapacity() {
+        val base=snmpOid(1,3,6,1,2,1,2,2,1,1)
+        assertEquals(4096,snmpPortIndex(base,snmpOid(1,3,6,1,2,1,2,2,1,1,4096)))
+        assertNull(snmpPortIndex(base,snmpOid(1,3,6,1,2,1,2,2,1,2,1)))
+        assertNull(snmpPortIndex(base,base+byteArrayOf(1,2)))
+        assertEquals(10_000_000_000L,snmpCapacity(0xffffffffL,10000))
+        assertEquals(100_000_000L,snmpCapacity(100_000_000L,0))
+        assertNull(snmpCapacity(0xffffffffL,null))
+    }
+    @Test fun validResponseDecodesIdentityAndRejectsWrongId() {
+        fun tlv(tag:Int,b:ByteArray)=byteArrayOf(tag.toByte(),b.size.toByte())+b
+        fun integer(n:Int)=tlv(2,byteArrayOf(n.toByte()))
+        val community="ro".toByteArray()
+        val values=listOf(tlv(4,"Radio".toByteArray()),tlv(4,"AP-1".toByteArray()),tlv(0x43,byteArrayOf(0,100)))
+        val bindings=SnmpGet.oids.zip(values).map{(oid,value)->tlv(0x30,tlv(6,oid)+value)}.fold(byteArrayOf()){a,b->a+b}
+        val reply=tlv(0x30,integer(1)+tlv(4,community)+tlv(0xa2,integer(7)+integer(0)+integer(0)+tlv(0x30,bindings)))
+        val row=SnmpGet.parse(reply,7,community)
+        assertEquals("AP-1",row.name)
+        assertEquals("Radio",row.description)
+        assertEquals(100L,row.uptimeTicks)
+        assertThrows(IllegalArgumentException::class.java){SnmpGet.parse(reply,8,community)}
+    }
     @Test fun rejectsWrongOrMalformedReply() {
         assertThrows(IllegalArgumentException::class.java){SnmpGet.parse(byteArrayOf(0x30,0x7f),1,byteArrayOf(1))}
         assertThrows(IllegalArgumentException::class.java){SnmpGet.parse(SnmpGet.request(5,byteArrayOf(1)),5,byteArrayOf(1))}

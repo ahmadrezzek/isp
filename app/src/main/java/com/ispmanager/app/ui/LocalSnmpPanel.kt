@@ -36,7 +36,8 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
         var consent by remember { mutableStateOf(false) }
         var trigger by remember { mutableIntStateOf(0) }
         var busy by remember { mutableStateOf(false) }
-        var result by remember { mutableStateOf<SnmpIdentity?>(null) }
+        var result by remember { mutableStateOf<SnmpReport?>(null) }
+        var includePorts by remember { mutableStateOf(true) }
         var error by remember { mutableStateOf(false) }
         val selected=targets.firstOrNull{it.host==target?.host}
         LaunchedEffect(trigger,enabled,selected,owner) {
@@ -45,7 +46,7 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 if(!busy) return@repeatOnLifecycle
                 try {
-                    val row=readLocalSnmp(context,selected.host,community) {
+                    val row=readLocalSnmpReport(context,selected.host,community,includePorts) {
                         currentAllowed() && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
                     }
                     result=row;error=false
@@ -75,14 +76,46 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
                 Checkbox(consent,{consent=it},enabled=!busy)
                 Text(phrase("أوافق على القراءة عبر SNMPv2c داخل الشبكة","Allow local SNMPv2c read"))
             }
+            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                Checkbox(includePorts,{includePorts=it},enabled=!busy)
+                Text(phrase("قراءة المنافذ أيضاً","Read interfaces too"))
+            }
             Button(onClick={busy=true;result=null;error=false;trigger++},enabled=selected!=null && community.isNotBlank() && consent && !busy,
                 modifier=Modifier.fillMaxWidth()){Text(phrase("قراءة الجهاز","Read device"))}
             if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if(error) Text(phrase("لا توجد استجابة SNMP مؤكدة. افحص الإعدادات وصلاحية القراءة والاتصال.","No confirmed SNMP response. Check settings, read access and connectivity."),color=Ui.Bad)
-            result?.let{
+            result?.let{report->
+                val it=report.identity
                 Text(phrase("اسم الجهاز","Device name")+": "+it.name.ifBlank{"—"})
                 Text(phrase("الوصف","Description")+": "+it.description.ifBlank{"—"})
                 Text(phrase("مدة التشغيل","Uptime")+": "+(it.uptimeTicks?.let{t->"${t/100/3600}h ${t/100/60%60}m"}?:"—"))
+                if(report.portsIncomplete) Text(phrase("قراءة المنافذ جزئية أو غير متاحة.","Interface scan partial or unavailable."),color=Ui.Muted)
+                if(report.ports.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(phrase("المنافذ والواجهات","Ports and interfaces"),fontSize=18.sp)
+                    report.ports.forEach{port->
+                        val label=when {
+                            port.admin==2 -> phrase("معطل إدارياً","Administratively disabled")
+                            port.operational==1 -> phrase("متصل","Up")
+                            port.operational==2 || port.operational==7 -> phrase("غير متصل","Down")
+                            else -> phrase("غير مؤكد","Unknown")
+                        }
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                            Column(Modifier.weight(1f)){
+                                Text(port.name)
+                                Text(port.capacityBps?.let{(it/1_000_000.0).toString()+" Mbps"}?:"—",fontSize=12.sp,color=Ui.Muted)
+                            }
+                            Text(label,color=when{
+                                port.admin==2 -> Ui.Muted
+                                port.operational==1 -> Ui.Good
+                                port.operational==2 || port.operational==7 -> Ui.Bad
+                                else -> Ui.Muted
+                            })
+                        }
+                        HorizontalDivider()
+                    }
+                    Text(phrase("السرعة المعروضة سعة الواجهة وليست الاستهلاك اللحظي.","Displayed speed is interface capacity, not current traffic."),fontSize=12.sp,color=Ui.Muted)
+                }
             }
         }
     }
