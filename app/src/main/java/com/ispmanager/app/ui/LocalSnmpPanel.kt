@@ -52,7 +52,8 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 if(!busy) return@repeatOnLifecycle
                 try {
-                    fun validRoute()=currentAllowed() && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && localSnmpNetwork(context)==network
+                    val sessionNetwork=checkNotNull(network)
+                    fun validRoute()=currentAllowed() && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && localSnmpNetwork(context)==sessionNetwork
                     if(batch){
                         val snapshot=targets.filter{it.host in picked}.take(8)
                         batchSize=snapshot.size
