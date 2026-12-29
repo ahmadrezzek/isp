@@ -4,6 +4,14 @@ import android.content.Context
 import android.net.Network
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.CancellationException
+import kotlin.coroutines.coroutineContext
+import android.os.SystemClock
+import java.io.ByteArrayOutputStream
+import org.snmp4j.asn1.BERInputStream
+import java.nio.ByteBuffer
 import org.snmp4j.MessageDispatcherImpl
 import org.snmp4j.PDU
 import org.snmp4j.ScopedPDU
@@ -70,7 +78,11 @@ private class LanV3Transport(
 }
 
 internal suspend fun readLocalSnmpV3(context:Context,host:String,user:String,authPassword:String,privacyPassword:String,
-    algorithm:LocalSnmpAuth,allowed:()->Boolean):SnmpIdentity = runInterruptible(Dispatchers.IO) {
+    algorithm:LocalSnmpAuth,allowed:()->Boolean):SnmpIdentity =
+    readLocalSnmpV3Report(context,host,user,authPassword,privacyPassword,algorithm,false,false,false,allowed).identity
+
+internal suspend fun readLocalSnmpV3Report(context:Context,host:String,user:String,authPassword:String,privacyPassword:String,
+    algorithm:LocalSnmpAuth,includePorts:Boolean,includeNeighbors:Boolean,includeDiagnostics:Boolean,allowed:()->Boolean):SnmpReport = withContext(Dispatchers.IO) {
     require(snmpPrivateIp(host) && validSnmpV3Credentials(user,authPassword,privacyPassword))
     check(allowed())
     val network=checkNotNull(localSnmpNetwork(context))
@@ -105,22 +117,60 @@ internal suspend fun readLocalSnmpV3(context:Context,host:String,user:String,aut
         }
         client.listen()
         check(valid())
-        val ids=listOf("1.3.6.1.2.1.1.5.0","1.3.6.1.2.1.1.1.0","1.3.6.1.2.1.1.3.0").map{OID(it)}
-        val pdu=ScopedPDU().apply {
-            type=PDU.GET
-            ids.forEach{add(VariableBinding(it))}
+        val deadline=SystemClock.elapsedRealtime()+if(includeDiagnostics)40_000L else if(includePorts && includeNeighbors)25_000L else 15_000L
+        suspend fun guard(){
+            coroutineContext.ensureActive()
+            if(!valid())throw CancellationException("Local route changed")
         }
-        val event=client.send(pdu,target)
-        check(valid())
-        val response=checkNotNull(event.response)
-        check(event.peerAddress==destination && response.type==PDU.RESPONSE && response.errorStatus==0 && response.size()==ids.size)
-        for(i in ids.indices)check(response.get(i).oid==ids[i])
-        fun text(i:Int)=(response.get(i).variable as? OctetString)?.toString()
-            ?.filter{!it.isISOControl()}?.take(512).orEmpty()
-        SnmpIdentity(text(0),text(1),(response.get(2).variable as? TimeTicks)?.value)
+        suspend fun query(oids:List<ByteArray>,next:Boolean):List<SnmpValue>{
+            guard()
+            val remaining=deadline-SystemClock.elapsedRealtime()
+            check(remaining>0)
+            target.timeout=minOf(2500L,remaining)
+            val ids=oids.map{snmp4jOid(it)}
+            val pdu=ScopedPDU().apply {
+                type=if(next)PDU.GETNEXT else PDU.GET
+                ids.forEach{add(VariableBinding(it))}
+            }
+            val event=runInterruptible{client.send(pdu,target)}
+            guard()
+            val response=checkNotNull(event.response)
+            check(event.peerAddress==destination && response.type==PDU.RESPONSE && response.errorStatus==0 && response.size()==ids.size)
+            return ids.indices.map{i->
+                val vb=response.get(i)
+                if(!next)check(vb.oid==ids[i])
+                val (_,oid)=snmp4jBer(vb.oid)
+                val (tag,body)=snmp4jBer(vb.variable)
+                SnmpValue(oid,tag,body)
+            }
+        }
+        collectSnmpReport(includePorts,includeNeighbors,includeDiagnostics,::guard,::query)
     }finally{
         try{session?.close() ?: transport.close()}finally{
             auth.value.fill(0);privacy.value.fill(0)
         }
     }
+}
+
+/** Convert only the BER value bytes, preserving signed integers and unsigned Counter64. */
+private fun snmp4jBer(value:org.snmp4j.asn1.BERSerializable):Pair<Int,ByteArray>{
+    val out=ByteArrayOutputStream()
+    value.encodeBER(out)
+    val bytes=out.toByteArray()
+    require(bytes.size in 2..8192)
+    var pos=2
+    var len=bytes[1].toInt() and 255
+    if(len>=128){
+        val count=len and 127
+        require(count in 1..2 && pos+count<=bytes.size)
+        len=0
+        repeat(count){len=(len shl 8) or (bytes[pos++].toInt() and 255)}
+    }
+    require(len==bytes.size-pos)
+    return (bytes[0].toInt() and 255) to bytes.copyOfRange(pos,bytes.size)
+}
+private fun snmp4jOid(body:ByteArray):OID{
+    require(body.size in 1..255)
+    val length=if(body.size<128)byteArrayOf(body.size.toByte()) else byteArrayOf(0x81.toByte(),body.size.toByte())
+    return OID().apply{decodeBER(BERInputStream(ByteBuffer.wrap(byteArrayOf(6)+length+body)))}
 }

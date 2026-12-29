@@ -24,11 +24,12 @@ private fun doctorAdvice(kind:MapKind):String=when(kind){
 
 @Composable
 internal fun NetworkDoctorPanel(layout:MapLayout,evidence:Map<String,DoctorReach>,groups:Set<String>,
-    completedAt:Long,checkFailed:Boolean,connected:Boolean,onRefresh:()->Unit){
+    completedAt:Long,checkFailed:Boolean,connected:Boolean,onRefresh:()->Unit,snmpRows:List<DoctorSnmpEvidence> = emptyList(),localSnmp:Boolean=false){
     var now by remember{mutableLongStateOf(SystemClock.elapsedRealtime())}
     LaunchedEffect(Unit){while(true){now=SystemClock.elapsedRealtime();delay(1000)}}
     val fresh=connected && completedAt>0 && now-completedAt in 0L..60_000L
     val result=remember(layout,evidence,groups){diagnoseNetwork(layout,evidence,groups)}
+    val health=currentDoctorSnmp(snmpRows,now,localSnmp)
     Column(Modifier.fillMaxSize().padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
         Text("Network Doctor",fontSize=21.sp)
         Text(phrase("تحليل للقراءات الحالية من Ping وNetwatch والمسارات المسجلة. لا يثبت السبب الفيزيائي للعطل ولا يغير إعدادات الشبكة.",
@@ -53,6 +54,26 @@ internal fun NetworkDoctorPanel(layout:MapLayout,evidence:Map<String,DoctorReach
                 "No fault candidate in available readings; some devices are unverified.")
                 else phrase("جميع الأجهزة المقروءة تستجيب.","All checked devices respond."),color=Ui.Good)
             LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                if(health.isNotEmpty())item{
+                    Text(phrase("أدلة SNMP المحلية الحديثة","Recent local SNMP evidence"),fontSize=17.sp)
+                }
+                items(health,key={"snmp:"+it.target.host}){reading->
+                    Card(Modifier.fillMaxWidth()){
+                        Column(Modifier.padding(10.dp)){
+                            Text(reading.target.name+" · "+reading.target.host)
+                            Text(if(reading.encrypted)"SNMPv3" else "SNMPv2c",color=Ui.Muted,fontSize=12.sp)
+                            val diag=reading.report.diagnostics
+                            val signal=diag?.radios?.mapNotNull{it.signalDbm}?.minOrNull()
+                            val temp=diag?.temperatureC
+                            Text(phrase("الإشارة الأضعف: ","Weakest signal: ")+(signal?.let{"$it dBm"}?:"—")+" · "+phrase("الحرارة: ","Temp: ")+(temp?.let{"$it °C"}?:"—"),fontSize=13.sp)
+                            if(signal!=null && signal<=-75)Text(phrase("إشارة منخفضة؛ تحقق من الربط والمحاذاة.","Low signal; check the link and alignment."),color=Ui.Bad)
+                            if(temp!=null && temp>=65)Text(phrase("حرارة مرتفعة وفق حد إرشادي؛ تحقق من مواصفات الجهاز.","High temperature against advisory threshold; check device specifications."),color=Ui.Bad)
+                            val down=reading.report.ports.filter{it.admin==1 && (it.operational==2 || it.operational==7)}
+                            if(down.isNotEmpty())Text(phrase("واجهات مفعلة لا تعمل: ","Enabled interfaces down: ")+down.joinToString{it.name},fontSize=12.sp)
+                            Text(phrase("هذه أدلة إضافية وليست إثباتاً لسبب العطل.","Additional evidence, not proof of the fault cause."),fontSize=12.sp,color=Ui.Muted)
+                        }
+                    }
+                }
                 items(result.findings,key={it.node.id}){finding->
                     Card(Modifier.fillMaxWidth()){
                         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){

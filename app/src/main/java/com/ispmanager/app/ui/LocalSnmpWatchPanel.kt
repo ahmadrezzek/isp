@@ -29,7 +29,7 @@ private fun issueLabel(issue:SnmpWatchIssue):String=when(issue){
 private fun watchTime(time:Long)=java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.getDefault()).format(java.util.Date(time))
 
 @Composable
-internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,onBack:()->Unit,allowed:()->Boolean) {
+internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,encrypted:Boolean,onBack:()->Unit,onEvidence:(DoctorSnmpEvidence)->Unit,allowed:()->Boolean) {
     if(!enabled){
         Column(Modifier.fillMaxSize().padding(16.dp)){
             TextButton(onClick=onBack){Text(phrase("عودة إلى الفني","Back to technician"))}
@@ -42,6 +42,11 @@ internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,onBack
     val currentAllowed by rememberUpdatedState(allowed)
     var selected by remember{mutableStateOf(setOf<String>())}
     var community by remember{mutableStateOf("")}
+    var user by remember{mutableStateOf("")}
+    var auth by remember{mutableStateOf("")}
+    var privacy by remember{mutableStateOf("")}
+    var algorithm by remember{mutableStateOf(LocalSnmpAuth.SHA256)}
+    val credentialsValid=if(encrypted)validSnmpV3Credentials(user,auth,privacy) else community.isNotBlank() && community.toByteArray().size<=128
     var consent by remember{mutableStateOf(false)}
     var weak by remember{mutableStateOf("-75")}
     var hot by remember{mutableStateOf("65")}
@@ -58,7 +63,7 @@ internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,onBack
         val sessionNetwork=localSnmpNetwork(context)
         val limits=SnmpWatchLimits(checkNotNull(weakValue),checkNotNull(hotValue))
         val snapshot=devices.toList()
-        val secret=community
+        val credentials=if(encrypted)LocalSnmpCredentials.V3(user,auth,privacy,algorithm) else LocalSnmpCredentials.V2(community)
         // This job is deliberately not a service. Stopping the activity ends the session.
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             if(!running)return@repeatOnLifecycle
@@ -73,10 +78,11 @@ internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,onBack
                         if(!valid())throw CancellationException("LAN changed")
                         status=device.name
                         val report=try{
-                            readLocalSnmpReport(context,device.host,secret,false,false,true,::valid)
+                            readSnmpSession(context,device.host,credentials,false,false,true,::valid)
                         }catch(e:CancellationException){throw e}
                         catch(_:Exception){null}
                         if(!valid())throw CancellationException("LAN changed")
+                        if(report!=null)onEvidence(DoctorSnmpEvidence(device,report,android.os.SystemClock.elapsedRealtime(),encrypted))
                         val reading=snmpWatchReading(report)
                         val step=snmpWatchStep(state[device.host]?:SnmpWatchState(),reading,limits)
                         state[device.host]=step.state
@@ -89,12 +95,12 @@ internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,onBack
                     delay(interval*1000L)
                 }
             }finally{
-                running=false;community="";status=""
+                running=false;community="";auth="";privacy="";status=""
             }
         }
     }
     Column(Modifier.fillMaxSize().padding(12.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
-        TextButton(onClick={running=false;community="";onBack()}){Text(phrase("عودة إلى الفني","Back to technician"))}
+        TextButton(onClick={running=false;community="";auth="";privacy="";onBack()}){Text(phrase("عودة إلى الفني","Back to technician"))}
         Text(phrase("مراقبة SNMP المحلية","Local SNMP monitoring"),fontSize=20.sp)
         Text(phrase("تعمل أثناء فتح هذه الشاشة داخل LAN فقط. التنبيه بعد قراءتين متتاليتين؛ الحدود قابلة للتعديل حسب نوع الجهاز.",
             "Runs only while this screen is open on the LAN. Alerts require two consecutive samples; adjust thresholds for the device."),fontSize=13.sp,color=Ui.Muted)
@@ -109,9 +115,11 @@ internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,onBack
                     }
                 }
             }
-            OutlinedTextField(community,{community=it.take(128)},label={Text("Community (read-only)")},
+            if(encrypted){
+                SnmpV3Fields(user,{user=it},auth,{auth=it},privacy,{privacy=it},algorithm,{algorithm=it},true)
+            }else OutlinedTextField(community,{community=it.take(128)},label={Text("Community (read-only)")},
                 visualTransformation=PasswordVisualTransformation(),singleLine=true,modifier=Modifier.fillMaxWidth())
-            Text(phrase("SNMPv2c غير مشفر. استخدم شبكة موثوقة وصلاحية القراءة فقط.","SNMPv2c is unencrypted. Use a trusted LAN and read-only credentials."),fontSize=12.sp,color=Ui.Muted)
+            Text(if(encrypted)"SNMPv3 authPriv / AES-128" else phrase("SNMPv2c غير مشفر. استخدم شبكة موثوقة وصلاحية القراءة فقط.","SNMPv2c is unencrypted. Use a trusted LAN and read-only credentials."),fontSize=12.sp,color=Ui.Muted)
             Row(verticalAlignment=Alignment.CenterVertically){
                 Checkbox(consent,{consent=it})
                 Text(phrase("أوافق على القراءة الدورية المحلية","Allow periodic local reads"))
@@ -127,10 +135,10 @@ internal fun LocalSnmpWatchPanel(targets:List<SnmpTarget>,enabled:Boolean,onBack
                 }
             }
             Button(onClick={rows=emptyList();events=emptyList();running=true},
-                enabled=devices.isNotEmpty() && community.isNotBlank() && community.toByteArray().size<=128 && consent && weakValue!=null && hotValue!=null,
+                enabled=devices.isNotEmpty() && credentialsValid && consent && weakValue!=null && hotValue!=null,
                 modifier=Modifier.fillMaxWidth()){Text(phrase("بدء المراقبة","Start monitoring"))}
         }else{
-            Button(onClick={running=false;community=""},modifier=Modifier.fillMaxWidth()){Text(phrase("إيقاف المراقبة","Stop monitoring"))}
+            Button(onClick={running=false;community="";auth="";privacy=""},modifier=Modifier.fillMaxWidth()){Text(phrase("إيقاف المراقبة","Stop monitoring"))}
             Text(if(status.isBlank())phrase("انتظار الدورة التالية","Waiting for next round") else phrase("فحص: ","Reading: ")+status,color=Ui.Muted)
             if(status.isNotBlank())LinearProgressIndicator(Modifier.fillMaxWidth())
         }

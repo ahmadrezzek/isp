@@ -71,6 +71,7 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
         var full by rememberSaveable { mutableStateOf(false) }
         var technician by rememberSaveable { mutableStateOf(false) }
         var doctor by rememberSaveable { mutableStateOf(false) }
+        var snmpEvidence by remember { mutableStateOf<List<DoctorSnmpEvidence>>(emptyList()) }
         val outside by vm.outside.collectAsStateWithLifecycle()
         val localSnmp = route == "Local network" && !outside
         val targets = remember(towers, sectors, receivers, id) {
@@ -86,6 +87,18 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
             rows.filter { snmpPrivateIp(it.host) }.distinctBy { it.host }
         }
         val owner = LocalLifecycleOwner.current
+        LaunchedEffect(localSnmp,owner) {
+            snmpEvidence=emptyList()
+            if(localSnmp) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                val network=localSnmpNetwork(context)
+                try{
+                    while(isActive){
+                        if(network==null || localSnmpNetwork(context)!=network)snmpEvidence=emptyList()
+                        delay(500)
+                    }
+                }finally{snmpEvidence=emptyList()}
+            }
+        }
         val connected = route == "Local network" || route == "Connected via VPN"
         LaunchedEffect(towers, route, owner, refresh) {
             live = MapLive()
@@ -195,9 +208,15 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
             if (doctor) {
                 val allDevices = remember(rootLabel,towers,sectors,receivers) { networkMapLayout(rootLabel,towers,sectors,receivers) }
                 val groups = towers.filter{it.towerIp.isBlank()}.map{"tower:"+it.id}.toSet()
-                NetworkDoctorPanel(allDevices,status.evidence,groups,status.completedAt,status.checkFailed,connected,{refresh++})
+                NetworkDoctorPanel(allDevices,status.evidence,groups,status.completedAt,status.checkFailed,connected,{refresh++},
+                    snmpEvidence,localSnmp && localSnmpNetwork(context)!=null)
             } else if (technician) {
-                LocalSnmpPanel(targets, localSnmp) {
+                LocalSnmpPanel(targets, localSnmp, onEvidence={reading->
+                    if(vm.routeState.value=="Local network" && !vm.outside.value && vm.activeId.value==id &&
+                        context.accountFile("map")==accountScope && localSnmpNetwork(context)!=null){
+                        snmpEvidence=(listOf(reading)+snmpEvidence.filter{it.target.host!=reading.target.host}).take(32)
+                    }
+                }) {
                     vm.routeState.value == "Local network" && !vm.outside.value &&
                         vm.activeId.value == id && context.accountFile("map") == accountScope
                 }

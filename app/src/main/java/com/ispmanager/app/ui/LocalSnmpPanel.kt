@@ -17,7 +17,7 @@ import com.ispmanager.app.data.*
 import kotlinx.coroutines.*
 
 @Composable
-internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()->Boolean) {
+internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, onEvidence:(DoctorSnmpEvidence)->Unit, allowed:()->Boolean) {
     val context=LocalContext.current
     val owner=LocalLifecycleOwner.current
     val currentAllowed by rememberUpdatedState(allowed)
@@ -33,16 +33,15 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
         var legacy by remember { mutableStateOf(false) }
         var monitoring by remember { mutableStateOf(false) }
         when {
-            !legacy -> LocalSnmpV3Panel(targets,enabled,{legacy=true},allowed)
-            monitoring -> LocalSnmpWatchPanel(targets,enabled,{monitoring=false},allowed)
-            else -> LocalSnmpLegacyPanel(targets,enabled,network,{legacy=false},{monitoring=true},allowed)
+            monitoring -> LocalSnmpWatchPanel(targets,enabled,!legacy,{monitoring=false},onEvidence,allowed)
+            else -> LocalSnmpLegacyPanel(targets,enabled,network,!legacy,{legacy=!legacy},{monitoring=true},onEvidence,allowed)
         }
     }
 }
 
 @Composable
 private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,network:android.net.Network?,
-    onV3:()->Unit,onMonitoring:()->Unit,allowed:()->Boolean) {
+    encrypted:Boolean,onV3:()->Unit,onMonitoring:()->Unit,onEvidence:(DoctorSnmpEvidence)->Unit,allowed:()->Boolean) {
     val context=LocalContext.current
     val owner=LocalLifecycleOwner.current
     val currentAllowed by rememberUpdatedState(allowed)
@@ -54,7 +53,12 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
     }
     var target by remember { mutableStateOf<SnmpTarget?>(null) }
     var menu by remember { mutableStateOf(false) }
-    var community by remember { mutableStateOf("") }
+    var community by remember(encrypted) { mutableStateOf("") }
+    var user by remember(encrypted){mutableStateOf("")}
+    var auth by remember(encrypted){mutableStateOf("")}
+    var privacy by remember(encrypted){mutableStateOf("")}
+    var algorithm by remember(encrypted){mutableStateOf(LocalSnmpAuth.SHA256)}
+    val credentialsValid=if(encrypted)validSnmpV3Credentials(user,auth,privacy) else community.isNotBlank() && community.toByteArray().size<=128
     var consent by remember { mutableStateOf(false) }
     var trigger by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
@@ -76,6 +80,7 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
             if(!busy) return@repeatOnLifecycle
             try {
                 val sessionNetwork=checkNotNull(network)
+                val credentials=if(encrypted)LocalSnmpCredentials.V3(user,auth,privacy,algorithm) else LocalSnmpCredentials.V2(community)
                 fun validRoute()=currentAllowed() && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && localSnmpNetwork(context)==sessionNetwork
                 if(batch){
                     val snapshot=targets.filter{it.host in picked}.take(8)
@@ -84,31 +89,34 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
                     for(device in snapshot){
                         ensureActive()
                         if(!validRoute())throw CancellationException("Local route changed")
-                        val report=try { readLocalSnmpReport(context,device.host,community,false,true,allowed=::validRoute) }
+                        val report=try { readSnmpSession(context,device.host,credentials,false,true,false,::validRoute) }
                             catch(e:CancellationException){throw e}
                             catch(_:Exception){null}
                         rows+=SnmpObservation(device,report)
+                        if(report!=null && validRoute())onEvidence(DoctorSnmpEvidence(device,report,android.os.SystemClock.elapsedRealtime(),encrypted))
                         progress=rows.size
                     }
                     if(!validRoute())throw CancellationException("Local route changed")
                     observations=rows.toList()
                 }else{
                     val device=checkNotNull(selected)
-                    result=readLocalSnmpReport(context,device.host,community,includePorts,includeNeighbors,includeDiagnostics,::validRoute)
+                    val report=readSnmpSession(context,device.host,credentials,includePorts,includeNeighbors,includeDiagnostics,::validRoute)
+                    if(validRoute())onEvidence(DoctorSnmpEvidence(device,report,android.os.SystemClock.elapsedRealtime(),encrypted))
+                    result=report
                 }
                 error=false
             } catch(e:CancellationException){throw e}
             catch(_:Exception){result=null;error=true}
-            finally{busy=false;community=""}
+            finally{busy=false;community="";auth="";privacy=""}
         }
     }
     Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        Text(phrase("فحص SNMPv2c المحلي","Local SNMPv2c check"),fontSize=20.sp)
-        TextButton(onClick=onV3,enabled=!busy){Text(phrase("العودة إلى SNMPv3 المشفر","Return to encrypted SNMPv3"))}
+        Text(if(encrypted)phrase("SNMPv3 المشفر","Encrypted SNMPv3") else phrase("فحص SNMPv2c المحلي","Local SNMPv2c check"),fontSize=20.sp)
+        TextButton(onClick=onV3,enabled=!busy){Text(if(encrypted)phrase("الأجهزة القديمة: SNMPv2c غير مشفر","Legacy: unencrypted SNMPv2c") else phrase("العودة إلى SNMPv3 المشفر","Return to encrypted SNMPv3"))}
         OutlinedButton(onClick=onMonitoring,enabled=enabled && !busy,modifier=Modifier.fillMaxWidth()){
             Text(phrase("المراقبة الدورية والتنبيهات","Periodic monitoring and alerts"))
         }
-        Text(phrase("SNMPv2c للقراءة فقط؛ كلمة Community غير مشفرة أثناء النقل. استخدم Community مخصصة للقراءة على شبكة موثوقة.","Read-only SNMPv2c; the community is unencrypted in transit. Use a dedicated read-only community on a trusted LAN."),color=Ui.Muted,fontSize=13.sp)
+        Text(if(encrypted)phrase("authPriv • AES-128 • لا رجوع تلقائي إلى v2c","authPriv • AES-128 • no automatic v2c fallback") else phrase("SNMPv2c غير مشفر؛ استخدم صلاحية قراءة فقط على LAN موثوقة.","SNMPv2c is unencrypted; use read-only access on a trusted LAN."),color=Ui.Muted,fontSize=13.sp)
         Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
             Switch(batch,{batch=it;result=null;observations=emptyList();error=false},enabled=!busy)
             Spacer(Modifier.width(8.dp))
@@ -135,11 +143,13 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
                 targets.forEach{t->DropdownMenuItem(text={Text(t.name+" · "+t.host)},onClick={target=t;menu=false;result=null;error=false;trigger=0})}
             }
         }
-        OutlinedTextField(community,{community=it.take(128)},label={Text("Community (read-only)")},
+        if(encrypted){
+            SnmpV3Fields(user,{user=it},auth,{auth=it},privacy,{privacy=it},algorithm,{algorithm=it},!busy)
+        }else OutlinedTextField(community,{community=it.take(128)},label={Text("Community (read-only)")},
             visualTransformation=PasswordVisualTransformation(),singleLine=true,enabled=!busy,modifier=Modifier.fillMaxWidth())
         Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
             Checkbox(consent,{consent=it},enabled=!busy)
-            Text(phrase("أوافق على القراءة عبر SNMPv2c داخل الشبكة","Allow local SNMPv2c read"))
+            Text(phrase("أوافق على قراءة SNMP المحلية","Allow local SNMP read"))
         }
         if(!batch) Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
             Checkbox(includePorts,{includePorts=it},enabled=!busy)
@@ -154,7 +164,7 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
             Text(phrase("الإشارة والحرارة والفولت وحركة المنافذ","Signal, temperature, voltage and interface traffic"))
         }
         Button(onClick={busy=true;result=null;observations=emptyList();progress=0;error=false;trigger++},
-            enabled=(if(batch)targets.any{it.host in picked} else selected!=null) && community.isNotBlank() && consent && !busy,
+            enabled=(if(batch)targets.any{it.host in picked} else selected!=null) && credentialsValid && consent && !busy,
             modifier=Modifier.fillMaxWidth()){Text(if(batch)phrase("اكتشاف الخريطة","Discover topology") else phrase("قراءة الجهاز","Read device"))}
         if(busy) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
