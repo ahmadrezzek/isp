@@ -9,8 +9,28 @@ internal const val MAX_MAP_TOWERS = 100
 
 internal data class MapSector(val key: String, val name: String, val up: Boolean = false) {
     companion object {
-        fun from(s: Sector) = MapSector("${s.num}|${s.host}", s.name.ifBlank { s.num.toString() }, s.isUp)
+        fun from(s: Sector) = MapSector("${s.num}|${s.host}", s.name.trim().takeUnless { it.isBlank() || it == "-" } ?: "Sector ${s.num}", s.isUp)
     }
+}
+
+internal data class MapReceiver(val key: String, val name: String, val host: String, val sectorKey: String?, val up: Boolean = false)
+
+/** Include registered receivers, not PPP sessions. Netwatch is authoritative for reachability. */
+internal fun mapReceivers(sectors: List<MapSector>, watches: List<DishWatch>, comments: List<Triple<String,String,Boolean>>): List<MapReceiver> {
+    val accounts = comments.associate { (user, comment, _) -> user to CommentCodec.parse(comment) }
+    val result = linkedMapOf<String, MapReceiver>()
+    fun add(user: String, host: String, up: Boolean) {
+        if (host.isBlank() || user.isBlank()) return
+        val info = accounts[user]
+        val parent = sectors.singleOrNull { it.key.substringBefore('|').toIntOrNull() == info?.sector }
+        val key = "$user|$host"
+        result[key] = MapReceiver(key, info?.name?.trim()?.takeIf { it.isNotBlank() } ?: user, host, parent?.key, up)
+    }
+    watches.forEach { add(it.user, it.host, it.isUp) }
+    accounts.forEach { (user, info) ->
+        if (info.dishIp.isNotBlank() && watches.none { it.user == user && it.host == info.dishIp }) add(user, info.dishIp, false)
+    }
+    return result.values.sortedBy { it.key }
 }
 
 internal data class MapTower(
@@ -78,6 +98,18 @@ internal class NetworkMapStore(context: Context, routerId: String) {
             MapSector(o.getString("key"), o.getString("name"))
         }
     }.getOrDefault(emptyList())
+    fun receivers(): List<MapReceiver> = runCatching {
+        val rows = JSONArray(prefs.getString("receivers", "[]"))
+        (0 until rows.length()).map { i ->
+            val o = rows.getJSONObject(i)
+            MapReceiver(o.getString("key"), o.getString("name"), o.getString("host"), o.optString("sector").takeIf { it.isNotBlank() })
+        }
+    }.getOrDefault(emptyList())
+    fun cacheReceivers(receivers: List<MapReceiver>) {
+        val rows = JSONArray()
+        receivers.forEach { rows.put(JSONObject().put("key", it.key).put("name", it.name).put("host", it.host).put("sector", it.sectorKey.orEmpty())) }
+        prefs.edit().putString("receivers", rows.toString()).apply()
+    }
     fun cacheSectors(sectors: List<MapSector>) {
         val rows = JSONArray()
         sectors.forEach { rows.put(JSONObject().put("key", it.key).put("name", it.name)) }
@@ -85,12 +117,12 @@ internal class NetworkMapStore(context: Context, routerId: String) {
     }
 }
 
-internal enum class MapKind { ROOT, TX, RX, TOWER, SECTOR }
+internal enum class MapKind { ROOT, TX, RX, TOWER, SECTOR, RECEIVER }
 internal data class MapNode(val id: String, val name: String, val kind: MapKind, val parent: String?, val x: Float, val y: Float)
 internal data class MapLayout(val nodes: List<MapNode>, val width: Float, val height: Float)
 
 /** Only topology determines placement. Status refreshes never move a node. */
-internal fun networkMapLayout(rootName: String, towers: List<MapTower>, sectors: List<MapSector>): MapLayout {
+internal fun networkMapLayout(rootName: String, towers: List<MapTower>, sectors: List<MapSector>, receivers: List<MapReceiver> = emptyList()): MapLayout {
     data class Entry(val id: String, val name: String, val kind: MapKind, val parent: String?)
     val entries = mutableListOf(Entry(MAP_ROOT, rootName, MapKind.ROOT, null))
     val valid = towers.distinctBy { it.id }.filter { mapParentAllowed(towers, it.id, it.parent) }
@@ -102,6 +134,12 @@ internal fun networkMapLayout(rootName: String, towers: List<MapTower>, sectors:
     sectors.distinctBy { it.key }.sortedBy { it.key }.forEach { s ->
         val tower = valid.firstOrNull { s.key in it.sectors }
         entries += Entry("sector:${s.key}", s.name, MapKind.SECTOR, tower?.let { "tower:${it.id}" } ?: MAP_ROOT)
+    }
+    val sectorKeys = sectors.map { it.key }.toSet()
+    val linkHosts = valid.flatMap { listOf(it.txIp,it.rxIp,it.towerIp) }.toSet()
+    receivers.distinctBy { it.key }.filterNot { it.host in linkHosts }.forEach { r ->
+        entries += Entry("receiver:${r.key}", r.name, MapKind.RECEIVER,
+            r.sectorKey?.takeIf { it in sectorKeys }?.let { "sector:$it" } ?: MAP_ROOT)
     }
     val children = entries.groupBy { it.parent }
     val nodes = mutableListOf<MapNode>()

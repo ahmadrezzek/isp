@@ -46,7 +46,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.UUID
 
-private data class MapLive(val rootUp: Boolean = false, val ips: Map<String, Boolean> = emptyMap(), val sectors: Set<String> = emptySet())
+private data class MapLive(val rootUp: Boolean = false, val ips: Map<String, Boolean> = emptyMap(), val sectors: Set<String> = emptySet(), val receivers: Set<String> = emptySet())
 
 @Composable
 internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
@@ -63,12 +63,15 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
         val store = remember { NetworkMapStore(context, id) }
         var towers by remember { mutableStateOf(store.towers()) }
         var sectors by remember { mutableStateOf(store.sectors()) }
+        var receivers by remember { mutableStateOf(store.receivers()) }
+        var showReceivers by rememberSaveable { mutableStateOf(true) }
+        var refresh by remember { mutableIntStateOf(0) }
         var live by remember { mutableStateOf(MapLive()) }
         var editMode by rememberSaveable { mutableStateOf(false) }
         var full by rememberSaveable { mutableStateOf(false) }
         val owner = LocalLifecycleOwner.current
         val connected = route == "Local network" || route == "Connected via VPN"
-        LaunchedEffect(towers, connected, owner) {
+        LaunchedEffect(towers, connected, owner, refresh) {
             live = MapLive()
             if (!connected) return@LaunchedEffect
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -77,10 +80,30 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                         val api = vm.connectedApi()
                         if (api == null) { live = MapLive(); delay(3000); continue }
                         val result = try {
-                            api.resources()
-                            val rows = try { api.watchLists().first.map(MapSector::from) }
+                            val watches = api.watchLists()
+                            val rows = watches.first.map(MapSector::from)
+                            val comments = try { api.secretComments() }
                             catch (e: CancellationException) { throw e }
                             catch (_: Exception) { null }
+                            val found = if (comments != null) mapReceivers(rows, watches.second, comments) else {
+                                // Preserve names and assignments when PPP read permission is unavailable.
+                                val prior = receivers.associateBy { it.key }
+                                val current = mapReceivers(rows, watches.second, emptyList()).map { r ->
+                                    prior[r.key]?.copy(up = r.up) ?: r
+                                }
+                                (current + receivers.filter { old -> current.none { it.key == old.key } }.map { it.copy(up = false) })
+                            }
+                            if (vm.activeId.value != id || context.accountFile("map") != accountScope || vm.connectedApi() !== api) {
+                                live = MapLive(); delay(3000); continue
+                            }
+                            sectors = rows.map { it.copy(up = false) }
+                            receivers = found.map { it.copy(up = false) }
+                            store.cacheSectors(sectors)
+                            store.cacheReceivers(receivers)
+                            val sectorUp = rows.filter { it.up }.map { it.key }.toSet()
+                            val receiverUp = found.filter { it.up }.map { it.key }.toSet()
+                            // Publish names immediately, independently of the slower backhaul ping batch.
+                            live = MapLive(true, live.ips, sectorUp, receiverUp)
                             val addresses = towers.flatMap { listOf(it.txIp, it.rxIp, it.towerIp) }
                                 .filter(::mapIpv4).distinct()
                             val gate = Semaphore(4)
@@ -96,11 +119,7 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                             if (vm.activeId.value != id || context.accountFile("map") != accountScope || vm.connectedApi() !== api) {
                                 live = MapLive(); delay(3000); continue
                             }
-                            if (rows != null) {
-                                sectors = rows.map { it.copy(up = false) }
-                                store.cacheSectors(sectors)
-                            }
-                            MapLive(true, ips, rows.orEmpty().filter { it.up }.map { it.key }.toSet())
+                            MapLive(true, ips, sectorUp, receiverUp)
                         } catch (e: CancellationException) { throw e }
                           catch (_: Exception) { MapLive() }
                         live = result
@@ -110,7 +129,9 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
             }
         }
         val rootLabel = phrase("مركز الشبكة", "Network center") + "\n" + (vm.activeConn()?.name ?: "MikroTik")
-        val layout = remember(rootLabel, towers, sectors) { networkMapLayout(rootLabel, towers, sectors) }
+        val layout = remember(rootLabel, towers, sectors, receivers, showReceivers) {
+            networkMapLayout(rootLabel, towers, sectors, if (showReceivers) receivers else emptyList())
+        }
         val status = if (connected) live else MapLive()
         val towerById = remember(towers) { towers.associateBy { it.id } }
         fun up(node: MapNode): Boolean {
@@ -123,17 +144,23 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                 MapKind.RX -> t != null && status.ips[t.rxIp] == true
                 MapKind.TOWER -> t != null && status.ips[t.towerIp.ifBlank { t.rxIp }] == true
                 MapKind.SECTOR -> tid in status.sectors
+                MapKind.RECEIVER -> tid in status.receivers
             }
         }
         Column(Modifier.fillMaxSize()) {
             if (!full || editMode) Bar(phrase("خريطة الشبكة", "Network map"), onBack = {
                 if (editMode) editMode = false else onBack()
             }, actions = {
+                if (!editMode) TextButton(onClick = { refresh++ }) { Text(phrase("تحديث", "Refresh")) }
                 TextButton(onClick = { editMode = !editMode; full = false }) {
                     Text(if (editMode) phrase("الخريطة", "Map") else phrase("إعداد", "Edit"))
                 }
             })
             if (editMode) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(phrase("إظهار الصحون المستقبلة", "Show receiver dishes"), modifier = Modifier.weight(1f))
+                    Switch(checked = showReceivers, onCheckedChange = { showReceivers = it })
+                }
                 MapSetup(towers, sectors) { updated ->
                     if (vm.activeId.value == id && context.accountFile("map") == accountScope) {
                         store.save(updated); towers = updated
@@ -160,8 +187,13 @@ private fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boole
     val density = LocalDensity.current.density
     val fit = minOf((viewport.width - 24 * density).coerceAtLeast(1f) / layout.width,
         (viewport.height - 24 * density).coerceAtLeast(1f) / layout.height, density * 1.4f).coerceAtLeast(0.0001f)
-    val scale = if (manualScale == 0f) fit else manualScale
+    val scale = if (manualScale == 0f) maxOf(fit, density * .7f) else manualScale
     val center = Offset(viewport.width / 2f, viewport.height / 2f)
+    LaunchedEffect(layout, viewport) {
+        if (manualScale == 0f && viewport.height > 0) {
+            py = ((layout.height * scale - viewport.height) / 2f + 12f * density).coerceAtLeast(0f)
+        }
+    }
     fun zoom(factor: Float, anchor: Offset = center, pan: Offset = Offset.Zero) {
         val next = (scale * factor).coerceIn(fit * .25f, maxOf(fit * 5f, density * 5f))
         val ratio = next / scale
@@ -192,7 +224,7 @@ private fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boole
                         moveTo(start.x, start.y); lineTo(start.x, (start.y + end.y) / 2f)
                         lineTo(end.x, (start.y + end.y) / 2f); lineTo(end.x, end.y)
                     }
-                    drawPath(path, line, style = Stroke(1.6f, pathEffect = if (n.kind == MapKind.RX) PathEffect.dashPathEffect(floatArrayOf(5f, 5f)) else null))
+                    drawPath(path, line, style = Stroke(1.6f, pathEffect = if (n.kind == MapKind.RX || n.kind == MapKind.RECEIVER && p.kind == MapKind.SECTOR) PathEffect.dashPathEffect(floatArrayOf(5f, 5f)) else null))
                 }
                 layout.nodes.forEach { n ->
                     val at = Offset(n.x, n.y)
@@ -207,7 +239,7 @@ private fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boole
                             drawPath(p,tint,style=Stroke(3f))
                             drawLine(tint, Offset(n.x-9,n.y+4), Offset(n.x+9,n.y+4),2f)
                         }
-                        MapKind.TX, MapKind.RX -> {
+                        MapKind.TX, MapKind.RX, MapKind.RECEIVER -> {
                             drawArc(tint, 20f, 170f, true, Offset(n.x-15,n.y-15), Size(30f,30f))
                             drawLine(tint, at, Offset(n.x+11,n.y-13),3f)
                             drawLine(tint, Offset(n.x,n.y+10), Offset(n.x,n.y+18),3f)
@@ -216,7 +248,7 @@ private fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boole
                         MapKind.SECTOR -> drawRoundRect(tint, Offset(n.x-8,n.y-17), Size(16f,34f), androidx.compose.ui.geometry.CornerRadius(4f))
                     }
                     drawIntoCanvas { canvas ->
-                        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = ink.toArgb(); textSize = 12f }
+                        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = ink.toArgb(); textSize = 14f }
                         val text = StaticLayout.Builder.obtain(n.name,0,n.name.length,paint,146)
                             .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(2)
                             .setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).build()
@@ -229,7 +261,7 @@ private fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boole
         Column(Modifier.align(Alignment.BottomEnd).padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             FilledTonalButton(onClick = { zoom(1.25f) }, contentPadding = PaddingValues(8.dp)) { Text("+") }
             FilledTonalButton(onClick = { zoom(.8f) }, contentPadding = PaddingValues(8.dp)) { Text("−") }
-            FilledTonalButton(onClick = { manualScale = 0f; px = 0f; py = 0f }) { Text(phrase("الكل","Fit")) }
+            FilledTonalButton(onClick = { manualScale = fit; px = 0f; py = 0f }) { Text(phrase("الكل","Fit")) }
             FilledTonalButton(onClick = {
                 val root = nodes[MAP_ROOT] ?: return@FilledTonalButton
                 manualScale = maxOf(scale, density)

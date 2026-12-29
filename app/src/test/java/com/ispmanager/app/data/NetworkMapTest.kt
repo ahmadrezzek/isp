@@ -28,6 +28,18 @@ class NetworkMapTest {
         assertEquals("tower:b",byId.getValue("sector:2|y").parent)
         assertEquals(MAP_ROOT,byId.getValue("sector:1|x").parent)
     }
+    @Test fun receiverNamesAndParentsComeFromExistingRecords() {
+        val sectors = listOf(MapSector("2|10.0.0.1","AP2"))
+        val rows = mapReceivers(sectors, listOf(DishWatch("*1","10.0.0.9","ali","up","")), emptyList())
+        assertEquals("ali",rows.single().name)
+        assertTrue(rows.single().up)
+        val named = mapReceivers(sectors, listOf(DishWatch("*1","10.0.0.9","ali","up","")),
+            listOf(Triple("ali", CommentCodec.encode(PayInfo(name="Ali Dish",sector=2,dishIp="10.0.0.9")),false)))
+        assertEquals("Ali Dish",named.single().name)
+        assertEquals("2|10.0.0.1",named.single().sectorKey)
+        val graph=networkMapLayout("root",emptyList(),sectors,named)
+        assertEquals("sector:2|10.0.0.1",graph.nodes.single{it.kind==MapKind.RECEIVER}.parent)
+    }
     @Test fun acceptsOnlyCanonicalIpv4() {
         assertTrue(mapIpv4("192.168.1.1"))
         assertFalse(mapIpv4("192.168.1.256"))
