@@ -122,16 +122,22 @@ class SalesStore private constructor(context: Context, router:String?) {
         current + fresh
     }
 
-    /** Records the cards used for the first time, at the price written on the card. */
-    fun recordCards(list: List<HotspotCard>): List<SaleEntry> {
-        val entries = list.mapNotNull { c ->
-            val first = c.firstTime ?: return@mapNotNull null
-            val parsed = parsePrice(c.price,"¤") ?: return@mapNotNull null
-            val price=parsed.amount
-            val unit=parsed.unit.takeUnless{it=="¤"}.orEmpty()
-            SaleEntry("hs:" + c.name + ":" + c.batch, first.toLocalDate().toString(), SaleEntry.HOTSPOT, price, c.name,unit)
+    /** Record only confirmed first-use dates/prices. Keep the old entry across a stable-card rename. */
+    fun recordCards(list: List<HotspotCard>): List<SaleEntry> = synchronized(lock) {
+        val current=readStrict()
+        val existing=current.associateBy{it.id}
+        val fresh=mutableListOf<SaleEntry>()
+        var issue=false
+        for((_,rows) in list.groupBy{cardIdentity(it.comment)?.first ?: cardSaleKey(it)}){
+            if(rows.size!=1){issue=true;continue}
+            val entry=try{cardSaleEntry(rows.single())}catch(_:IllegalArgumentException){issue=true;continue} ?: continue
+            val prior=existing[entry.id]
+            if(prior==null)fresh+=entry
+            else if(prior.copy(ref=entry.ref)!=entry)issue=true
         }
-        return addNew(entries)
+        if(fresh.isNotEmpty())save(current+fresh)
+        require(!issue){"Some card sales need review; no uncertain sales were recorded"}
+        current+fresh
     }
 
 }
@@ -191,4 +197,18 @@ internal fun salesTotal(entries:List<SaleEntry>,unit:String):String {
     val number=entries.fold(java.math.BigDecimal.ZERO){sum,e->sum.add(java.math.BigDecimal.valueOf(e.amount))}
         .stripTrailingZeros().toPlainString()
     return when(unit){"$"->"$"+number;""->number;else->number+" "+unit}
+}
+
+
+/** A stable cycle survives renames; pre-upgrade card receipts keep their original keys. */
+internal fun cardSaleKey(card:HotspotCard):String =
+    cardIdentity(card.comment)?.let{(id,cycle)->"hs2:$id:$cycle"} ?: ("hs:"+card.name+":"+card.batch)
+
+internal fun cardSaleEntry(card:HotspotCard):SaleEntry? {
+    require(!hasAmbiguousMetadata(card.comment)){"Ambiguous card metadata"}
+    if(card.state==CardState.NEW || card.price.isBlank())return null
+    val first=requireNotNull(card.firstTime){"First use date is missing"}
+    val parsed=requireNotNull(parsePrice(card.price,"¤")){"Price is invalid"}
+    return SaleEntry(cardSaleKey(card),first.toLocalDate().toString(),SaleEntry.HOTSPOT,
+        parsed.amount,card.name,parsed.unit.takeUnless{it=="¤"}.orEmpty()).also(::validateSale)
 }

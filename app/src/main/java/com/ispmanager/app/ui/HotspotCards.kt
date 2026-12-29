@@ -50,6 +50,16 @@ private val shownTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 fun CardsTab(vm: AppViewModel) {
     val cards by vm.cards.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
+    val pendingDraft by vm.cardDraft.collectAsStateWithLifecycle()
+    val draftIssue by vm.cardDraftIssue.collectAsStateWithLifecycle()
+    var discard by remember { mutableStateOf(false) }
+    if(discard) androidx.compose.material3.AlertDialog(
+        onDismissRequest={discard=false},
+        title={Text(tr("Discard local draft?"))},
+        text={Text(tr("This only removes the saved preview. Cards already created on the router remain."))},
+        confirmButton={androidx.compose.material3.TextButton(onClick={vm.discardCardDraft();discard=false}){Text("Confirm")}},
+        dismissButton={androidx.compose.material3.TextButton(onClick={discard=false}){Text("Cancel")}}
+    )
     // 0 = the list, 1 = design, 2 = details, 5 = A4 preview and send, 3 = PDF. In the guided flow ("wizard") the steps follow each other.
     var mode by remember { mutableStateOf(0) }
     var sentNames by remember { mutableStateOf<List<String>?>(null) }
@@ -69,7 +79,7 @@ fun CardsTab(vm: AppViewModel) {
                         onDone = { if (wizard) mode = 2 else mode = 0 }
                     )
                     2 -> CardForm(vm, onDone = { mode = 5 }, onBack = { mode = 1 }, onDesign = { mode = 1 })
-                    5 -> CardDraftPreview(vm, onBack = { mode = 2 }, onSent = { sentNames = it; mode = 3 })
+                    5 -> CardDraftPreview(vm, onBack = { mode = 0; wizard=false }, onSent = { sentNames = it; mode = 3 })
                     else -> CardPrint(
                         vm, cards, initialNames = if (wizard) sentNames else null, onDesign = { mode = 1 },
                         finishLabel = if (wizard) "Finish" else "Back",
@@ -88,7 +98,11 @@ fun CardsTab(vm: AppViewModel) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { wizard = true; mode = 1 }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Make new cards") }
+                if(pendingDraft!=null || draftIssue) {
+                    if(draftIssue)Text("Saved card draft requires review",color=Ui.Warn)
+                    else Button(onClick={wizard=true;mode=5},enabled=!loading,modifier=Modifier.fillMaxWidth()){Text("Resume saved card draft")}
+                    OutlinedButton(onClick={discard=true},enabled=!loading,modifier=Modifier.fillMaxWidth()){Text("Discard local draft")}
+                } else Button(onClick = { wizard = true; mode = 1 }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Make new cards") }
                 Text("Four steps: the design, the details, the A4 preview, then send to the router and print.", color = Ui.Muted, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(onClick = { wizard = false; mode = 1 }, modifier = Modifier.weight(1f)) { Text("Card design") }
@@ -219,7 +233,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
             )
         }
         SectionCard("User name") {
-            OutlinedTextField(prefix, { prefix = it.filter { c -> c.code in 33..126 }.take(6) }, label = { Text("Prefix (optional)") }, singleLine = true, textStyle = numberStyle(), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(prefix, { prefix = it.filter { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "_.-" }.take(6) }, label = { Text("Prefix (optional)") }, singleLine = true, textStyle = numberStyle(), modifier = Modifier.fillMaxWidth())
             NumField(nameLen, { nameLen = it }, "Length of the code", "From 3 to 12 characters, not counting the prefix.")
             CharsPills(nameMode) { nameMode = it }
         }
@@ -257,6 +271,11 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
                         passMode == 1 && passN !in 3..12 -> tr("Length of the password") + ": 3 - 12"
                         else -> tr("Validity") + ": > 0"
                     }
+                    return@Button
+                }
+                if((limitH.isNotBlank() && limitH.toIntOrNull() !in 1..876000) ||
+                    (limitMb.isNotBlank() && limitMb.toIntOrNull() !in 1..100000000)){
+                    vm.message.value=tr("Invalid usage limit")
                     return@Button
                 }
                 if(price.isNotBlank() && parsedPrice==null) {
@@ -443,7 +462,7 @@ private fun CardDraftPreview(vm: AppViewModel, onBack: () -> Unit, onSent: (List
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionCard("Before sending") {
             Text(tr("%s cards on the package %s, valid %s.", d.codes.size, d.spec.profile, d.spec.validity()), fontSize = 14.sp)
-            Text("Nothing is written to the router until you press Send. Check the sheets below first.", color = Ui.Muted, fontSize = 12.sp)
+            Text("The draft is saved on this phone. If sending was interrupted, some cards may already exist on the router.", color = Ui.Muted, fontSize = 12.sp)
         }
         SectionCard("Page") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

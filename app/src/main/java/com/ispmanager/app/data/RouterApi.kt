@@ -579,8 +579,8 @@ class RouterApi(
     // ---- hotspot (read-only status, bypass list) and DHCP alert --------------------------
 
     suspend fun cardCounts(): Pair<Int,Int> {
-        val names = objects(call("GET", "/ip/hotspot/user?.proplist=name,default"))
-            .filterNot { it.optBoolean("default") }.map { it.optString("name") }
+        val names = objects(call("GET", "/ip/hotspot/user?.proplist=name,email,default"))
+            .filter { !it.optBoolean("default") && CardCodec.isCard(it.optString("email")) }.map { it.optString("name") }
             .filter { it.isNotBlank() }.toSet()
         val connected = objects(call("GET", "/ip/hotspot/active?.proplist=user"))
             .map { it.optString("user") }.toSet()
@@ -597,19 +597,13 @@ class RouterApi(
     }
 
     suspend fun hotspotInfo(): HotspotInfo {
-        val servers = try {
-            objects(call("GET", "/ip/hotspot")).map {
-                HotspotServer(
-                    it.optString(".id"), it.optString("name"), it.optString("interface"),
-                    it.optString("profile"), it.optString("address-pool"), it.optString("disabled") == "true"
-                )
-            }
-        } catch (e: RouterException) {
-            emptyList()
+        val servers = objects(call("GET", "/ip/hotspot")).map {
+            HotspotServer(it.optString(".id"),it.optString("name"),it.optString("interface"),
+                it.optString("profile"),it.optString("address-pool"),it.optBoolean("disabled"))
         }
-        val profiles = try { listHotspotProfiles() } catch (e: RouterException) { emptyList() }
-        val users = try { objects(call("GET", "/ip/hotspot/user?.proplist=name")).size } catch (e: RouterException) { 0 }
-        val active = try { objects(call("GET", "/ip/hotspot/active?.proplist=user")).size } catch (e: RouterException) { 0 }
+        val profiles = listHotspotProfiles()
+        val users = objects(call("GET", "/ip/hotspot/user?.proplist=name,default")).count{!it.optBoolean("default")}
+        val active = objects(call("GET", "/ip/hotspot/active?.proplist=user")).size
         return HotspotInfo(servers, profiles, users, active)
     }
 
@@ -632,7 +626,7 @@ class RouterApi(
         if (rateLimit.isNotBlank()) b.put("rate-limit", rateLimit)
         if (sharedUsers.isNotBlank()) b.put("shared-users", sharedUsers)
         if (Addons.limitedCard(rateLimit)) {
-            val queues = objects(call("GET", "/queue/simple?.proplist=name,packet-marks,disabled"))
+            val queues = objects(call("GET", "/queue/simple?.proplist=name,packet-marks,disabled,comment"))
             if (Addons.specs.values.mapNotNull { it.queue }.any { q ->
                     queues.any { !it.optBoolean("disabled") && it.optString("comment") in setOf(RouterTags.queue(q.name),"FREE: "+q.name) && it.optString("name") == q.name &&
                         q.mark in it.optString("packet-marks").split(',') }
@@ -645,44 +639,70 @@ class RouterApi(
     }
 
     suspend fun deleteHotspotProfile(id: String) {
+        val profile=listHotspotProfiles().singleOrNull{it.id==id} ?: error("Profile not found")
+        require(objects(call("GET","/ip/hotspot/user?.proplist=profile")).none{it.optString("profile")==profile.name}){"Profile still in use"}
         call("DELETE", "/ip/hotspot/user/profile/$id")
     }
 
     /** Adds this app's part to the profile's login script, keeping whatever script was already there. */
-    suspend fun installLoginScript(profile: HotspotProfile) {
-        call("PATCH", "/ip/hotspot/user/profile/${profile.id}", JSONObject().put("on-login", HotspotScripts.withOurs(profile.onLogin)))
+    private suspend fun updateLoginScript(profile:HotspotProfile,install:Boolean) {
+        val live=listHotspotProfiles().singleOrNull{it.id==profile.id && it.name==profile.name}
+        require(live?.onLogin==profile.onLogin){"Profile changed; refresh before editing"}
+        if(!install)require(listCards().none{it.profile==profile.name && !it.expired}){"This profile still has managed cards"}
+        val desired=if(install)HotspotScripts.withOurs(profile.onLogin) else HotspotScripts.strip(profile.onLogin)
+        call("PATCH", "/ip/hotspot/user/profile/${profile.id}", JSONObject().put("on-login",desired))
+        require(listHotspotProfiles().singleOrNull{it.id==profile.id && it.name==profile.name}?.onLogin?.trim()==desired.trim()){"Login script not confirmed"}
     }
-
-    suspend fun removeLoginScript(profile: HotspotProfile) {
-        call("PATCH", "/ip/hotspot/user/profile/${profile.id}", JSONObject().put("on-login", HotspotScripts.strip(profile.onLogin)))
-    }
+    suspend fun installLoginScript(profile:HotspotProfile)=updateLoginScript(profile,true)
+    suspend fun removeLoginScript(profile:HotspotProfile)=updateLoginScript(profile,false)
 
     private suspend fun findId(path: String, name: String): String? =
         objects(call("GET", path + "?name=" + enc(name))).firstOrNull()?.optString(".id")
 
-    suspend fun monitorInstalled(): Boolean =
-        objects(call("GET", "/system/script?name=isp-expiry&.proplist=source")).any {
-            HotspotScripts.VERSION in it.optString("source")
-        } && objects(call("GET", "/system/scheduler?name=isp-expiry&.proplist=disabled,on-event,interval")).any {
-            !it.optBoolean("disabled") && it.optString("on-event") == HotspotScripts.MONITOR &&
-                (it.optString("interval") == "00:01:00" || rosSeconds(it.optString("interval")) == 60L)
+    private suspend fun expiryPart(path:String):JSONObject? {
+        val matches=objects(call("GET",path+"?name="+enc(HotspotScripts.MONITOR))).filter{it.optString("name")==HotspotScripts.MONITOR}
+        require(matches.size<=1){"Duplicate expiry components"}
+        return matches.singleOrNull()?.also{require(it.optString(".id").matches(Regex("[*][a-fA-F0-9]+")))}
+    }
+    private fun expiryScript(o:JSONObject)=o.optString("source").replace("\r\n","\n").trim()==HotspotScripts.MONITOR_SOURCE.trim()
+    private fun expirySchedule(o:JSONObject)=o.optString("on-event")==HotspotScripts.MONITOR && cardDuration(o.optString("interval"))==60L
+    private fun ownedExpiry(o:JSONObject,script:Boolean)=o.optString("comment")==RouterTags.scheduler(HotspotScripts.MONITOR) ||
+        (o.optString("comment").isBlank() && if(script)expiryScript(o) else expirySchedule(o))
+    suspend fun monitorInstalled(): Boolean {
+        val script=expiryPart("/system/script") ?: return false
+        val scheduler=expiryPart("/system/scheduler") ?: return false
+        return ownedExpiry(script,true) && ownedExpiry(scheduler,false) && expiryScript(script) &&
+            expirySchedule(scheduler) && !scheduler.optBoolean("disabled")
+    }
+    suspend fun requireCardProfile(name:String) {
+        require(listHotspotProfiles().singleOrNull{it.name==name}?.hasOurScript==true && monitorInstalled()) {
+            "Confirm the profile login script and expiry scheduler before creating or renewing cards"
         }
+    }
 
-    /** The script that ends expired cards, and the scheduler that runs it every minute. */
+    /** Refuse to overwrite similarly named components installed by another administrator. */
     suspend fun installMonitor() {
+        val script=expiryPart("/system/script")
+        val scheduler=expiryPart("/system/scheduler")
+        require(script==null || ownedExpiry(script,true)){"Expiry script belongs to another configuration"}
+        require(scheduler==null || ownedExpiry(scheduler,false)){"Expiry scheduler belongs to another configuration"}
         val policy = "read,write,policy,test"
-        val sid = findId("/system/script", HotspotScripts.MONITOR)
         val sb = JSONObject().put("name", HotspotScripts.MONITOR).put("comment",RouterTags.scheduler(HotspotScripts.MONITOR)).put("source", HotspotScripts.MONITOR_SOURCE).put("policy", policy)
-        if (sid == null) call("PUT", "/system/script", sb) else call("PATCH", "/system/script/$sid", sb)
-        val cid = findId("/system/scheduler", HotspotScripts.MONITOR)
+        if(script==null)call("PUT","/system/script",sb) else call("PATCH","/system/script/"+script.getString(".id"),sb)
         val cb = JSONObject().put("name", HotspotScripts.MONITOR).put("comment",RouterTags.scheduler(HotspotScripts.MONITOR)).put("on-event", HotspotScripts.MONITOR)
             .put("interval", "1m").put("disabled", "no").put("policy", policy).put("start-time", "00:00:00")
-        if (cid == null) call("PUT", "/system/scheduler", cb) else call("PATCH", "/system/scheduler/$cid", cb)
+        if(scheduler==null)call("PUT","/system/scheduler",cb) else call("PATCH","/system/scheduler/"+scheduler.getString(".id"),cb)
+        require(monitorInstalled()){"Expiry installation not confirmed"}
     }
 
     suspend fun removeMonitor() {
-        findId("/system/scheduler", HotspotScripts.MONITOR)?.let { call("DELETE", "/system/scheduler/$it") }
-        findId("/system/script", HotspotScripts.MONITOR)?.let { call("DELETE", "/system/script/$it") }
+        require(listCards().none{!it.expired}){"Managed cards still depend on expiry"}
+        val script=expiryPart("/system/script")
+        val scheduler=expiryPart("/system/scheduler")
+        require(script==null || ownedExpiry(script,true)){"Expiry script belongs to another configuration"}
+        require(scheduler==null || ownedExpiry(scheduler,false)){"Expiry scheduler belongs to another configuration"}
+        scheduler?.let{call("DELETE","/system/scheduler/"+it.getString(".id"))}
+        script?.let{call("DELETE","/system/script/"+it.getString(".id"))}
     }
 
     /**
@@ -1441,7 +1461,7 @@ class RouterApi(
 
     // ---- cards ---------------------------------------------------------------------------
 
-    suspend fun manageHs(row:HsEntry,session:Boolean,action:String,value:String):HotspotCard? {
+    suspend fun manageHs(row:HsEntry,session:Boolean,action:String,value:String,archive:(HotspotCard)->Unit):HotspotCard? {
         require(row.id.matches(Regex("[*][a-fA-F0-9]+")))
         val users="/ip/hotspot/user"
         val active="/ip/hotspot/active"
@@ -1454,16 +1474,42 @@ class RouterApi(
                 return null
             }
         }
-        val id=if(session) (findId(users,row.name) ?: error(tr("Local account not found"))) else row.id
+        val id=if(session) (objects(call("GET","$users?name="+enc(row.name))).filter{it.optString("name")==row.name && !it.optBoolean("default")}.singleOrNull()?.optString(".id") ?: error(tr("Local account not found"))) else row.id
+        require(id.matches(Regex("[*][a-fA-F0-9]+")))
         val path="$users/$id"
         val o=JSONObject(call("GET",path))
         require(o.optString("name")==row.name && !o.optBoolean("default"))
+        require(o.optString(".id")==id){"Account identity changed"}
+        if(!session)require(row.rawComment==o.optString("comment") && row.email==o.optString("email") &&
+            row.profile==o.optString("profile") && row.disabled==o.optBoolean("disabled")){"Account changed; refresh the list"}
         val card=toCard(o)
         val email=o.optString("email")
+        val managed=CardCodec.isCard(email)
+        if(managed && action!="Share / print")require(!hasAmbiguousMetadata(card.comment)){"Card metadata needs review"}
+        suspend fun archiveLive(allowFirstUse:Boolean=false){
+            if(!managed)return
+            val all=listCards()
+            val live=all.singleOrNull{it.id==card.id && it.name==card.name} ?: error("Card changed; refresh the list")
+            val key=cardSaleKey(live)
+            val cid=cardIdentity(live.comment)?.first
+            require(all.count{cardSaleKey(it)==key || cid!=null && cardIdentity(it.comment)?.first==cid}==1){"Duplicate card identity; review before editing"}
+            require(live.email==card.email && live.profile==card.profile &&
+                (live.comment==card.comment && live.state==card.state ||
+                 allowFirstUse && card.state==CardState.NEW && cardIdentity(live.comment)==cardIdentity(card.comment) &&
+                 live.batch==card.batch && live.price==card.price)){"Card changed; refresh the list"}
+            archive(live)
+        }
         val changes=JSONObject()
         suspend fun kick(){
-            for(item in objects(call("GET","$active?user="+enc(row.name))))
-                if(item.optString("user")==row.name) call("DELETE","$active/"+item.getString(".id"))
+            for(item in objects(call("GET","$active?user="+enc(row.name)))) {
+                if(item.optString("user")!=row.name)continue
+                val activeId=item.getString(".id")
+                require(activeId.matches(Regex("[*][a-fA-F0-9]+")))
+                val current=JSONObject(call("GET","$active/$activeId"))
+                require(current.optString("user")==row.name && current.optString("address")==item.optString("address") &&
+                    current.optString("mac-address")==item.optString("mac-address")){"Session changed; refresh the list"}
+                call("DELETE","$active/$activeId")
+            }
         }
         suspend fun reset(){call("POST","$users/reset-counters",JSONObject().put("numbers",id))}
         when(action){
@@ -1471,14 +1517,41 @@ class RouterApi(
                 require(CardCodec.isCard(email) && o.has("password") && card.password!="*****")
                 return card
             }
-            "Delete" -> { kick();call("DELETE",path);return null }
-            "Reset usage" -> { reset();return null }
-            "Enable" -> { require(!card.expired){tr("Extend or renew the expired card")}; changes.put("disabled","no") }
+            "Delete" -> {
+                if(managed){
+                    archiveLive()
+                    call("PATCH",path,JSONObject().put("disabled","yes"))
+                    require(JSONObject(call("GET",path)).optBoolean("disabled")){"Disable not confirmed"}
+                    kick()
+                    archiveLive(true)
+                } else kick()
+                call("DELETE",path)
+                return null
+            }
+            "Reset usage" -> {
+                require(!managed || card.state!=CardState.NEW){"Unused managed card does not need a reset"}
+                archiveLive();reset();return null
+            }
+            "Enable" -> {
+                if(managed) {
+                    requireCardProfile(card.profile)
+                    require(!card.expired && (card.state==CardState.NEW || isValidityCurrent(card,card.validity))){tr("Extend or renew the expired card")}
+                }
+                changes.put("disabled","no")
+            }
             "Disable" -> changes.put("disabled","yes")
-            "Change username" -> {require(value.isNotBlank());changes.put("name",value)}
+            "Change username" -> {
+                require(value.isNotBlank())
+                if(managed) {
+                    require(cardIdentity(card.comment)!=null){"Renew the legacy card before renaming it"}
+                    archiveLive()
+                }
+                changes.put("name",value)
+            }
             "Change password" -> {require(value.isNotEmpty());changes.put("password",value)}
             "Change profile" -> {
-                require(listHotspotProfiles().any { it.name==value && (!CardCodec.isCard(email) || it.hasOurScript) }) {tr("Check profile and login script")}
+                if(managed)requireCardProfile(value)
+                else require(listHotspotProfiles().any { it.name==value }) {tr("Check profile and login script")}
                 changes.put("profile",value)
             }
             "Data limit (MB)" -> {val n=value.toLong(); require(n in 0L..100000000L);changes.put("limit-bytes-total",n*1048576L)}
@@ -1486,25 +1559,41 @@ class RouterApi(
             "Unbind MAC" -> changes.put("mac-address","00:00:00:00:00:00")
             "New validity","Extend validity","Renew as new" -> {
                 require(CardCodec.isCard(email)){tr("Not a managed card")}
+                requireCardProfile(card.profile)
+                archiveLive()
                 val renew=action=="Renew as new"
                 val validity=if(renew) card.validity else CardCodec.changePeriod(card.validity,value,action=="Extend validity")
+                val newEmail=CardCodec.encode(validity)
                 val meta=if(email.endsWith(CardCodec.SUFFIX)) CardCodec.metadata(card.batch,card.price)
                     else Regex("<aram=[^>]*>").find(card.comment)?.value.orEmpty()
-                changes.put("email",CardCodec.encode(validity))
+                changes.put("email",newEmail)
                 if(renew) {
-                    require(card.comment.isBlank() || card.comment.startsWith("<aram=") || "first" in CardCodec.tokens(card.comment)) { "Review existing comment first" }
-                    kick()
-                    reset()
-                    changes.put("comment",meta).put("disabled","no")
+                    val newComment=CardCodec.renewalComment(card)
+                    // Stop logins before resetting. Failure keeps the account disabled for manual review.
+                    try {
+                        call("PATCH",path,JSONObject().put("disabled","yes"))
+                        require(JSONObject(call("GET",path)).optBoolean("disabled")){"Disable not confirmed"}
+                        kick()
+                        // Do not reset if first use raced with disable; archive the live cycle first.
+                        archiveLive()
+                        reset()
+                        call("PATCH",path,changes.put("comment",newComment).put("disabled","yes"))
+                        val verified=toCard(JSONObject(call("GET",path)))
+                        require(verified.name==card.name && verified.id==card.id && verified.comment==newComment &&
+                            verified.email==newEmail && verified.disabled && verified.state==CardState.NEW){"Renewal not confirmed"}
+                        call("PATCH",path,JSONObject().put("disabled","no"))
+                        val enabled=toCard(JSONObject(call("GET",path)))
+                        require(enabled.id==card.id && enabled.name==card.name && cardIdentity(enabled.comment)==cardIdentity(newComment) &&
+                            enabled.email==newEmail && !enabled.disabled){"Enable not confirmed"}
+                    } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                      catch(e:Exception){throw IllegalStateException("Renewal not confirmed. Review account status before retrying.")}
+                    return null
                 } else {
+                    require(card.state==CardState.NEW || isValidityCurrent(card,validity)) {tr("Extension must cover the elapsed period")}
                     val comment=card.comment.replace(Regex("(^| )expired=1(?= |$)"),"").trim()
                     val saved=if(email.endsWith(CardCodec.SUFFIX)) (meta+" "+comment).trim() else comment
                     if(saved!=card.comment) changes.put("comment",saved)
-                    if(card.expired) {
-                        val end=card.firstTime?.plusSeconds(rosSeconds(validity))
-                        require(end!=null && end.isAfter(java.time.LocalDateTime.now())) {tr("Extension must cover the elapsed period")}
-                        changes.put("disabled","no")
-                    }
+                    if(card.expired)changes.put("disabled","no")
                 }
             }
             else -> error("Unknown card action")
@@ -1514,50 +1603,74 @@ class RouterApi(
         return null
     }
 
-    suspend fun listCards(): List<HotspotCard> =
-        objects(call("GET", "/ip/hotspot/user?.proplist=.id,name,password,profile,email,comment,disabled,uptime"))
-            .filter { CardCodec.isCard(it.optString("email")) }
-            .map { toCard(it) }
+    private suspend fun isValidityCurrent(card:HotspotCard,validity:String):Boolean {
+        val clock=setupRead("/system/clock")
+        val now=parseRosDateTime(clock.optString("date")+" "+clock.optString("time")) ?: return false
+        val first=card.firstTime ?: return false
+        if(first.isAfter(now) || cardDuration(CardCodec.tokens(card.comment)["first"].orEmpty())?.let{it>0}!=true)return false
+        val duration=cardDuration(validity)?.takeIf{it>0} ?: return false
+        return first.plusSeconds(duration).isAfter(now)
+    }
 
-    /** Name, profile and comment only: what the background monitor needs to notice first use and expiry. */
+    private val cardFields=".id,name,password,profile,email,comment,disabled,uptime,limit-uptime,limit-bytes-total,bytes-in,bytes-out"
+    suspend fun listCards(): List<HotspotCard> =
+        objects(call("GET", "/ip/hotspot/user?.proplist="+cardFields))
+            .filter { CardCodec.isCard(it.optString("email")) }.map { toCard(it) }
+
+    /** Background monitor uses the same state as the card list, without reading credentials. */
     suspend fun cardStates(): Map<String, Pair<String, CardState>> =
-        objects(call("GET", "/ip/hotspot/user?.proplist=name,profile,email,comment"))
-            .filter { CardCodec.isCard(it.optString("email")) }
-            .associate {
-                val t = CardCodec.tokens(it.optString("comment"))
-                it.optString("name") to (it.optString("profile") to when {
-                    "expired" in t -> CardState.EXPIRED
-                    "first" in t || "at" in t -> CardState.USED
-                    else -> CardState.NEW
-                })
-            }
+        objects(call("GET", "/ip/hotspot/user?.proplist=name,profile,email,comment,uptime,bytes-in,bytes-out"))
+            .filter { CardCodec.isCard(it.optString("email")) }.map{toCard(it)}
+            .associate { it.name to (it.profile to it.state) }
 
     private fun toCard(o: JSONObject): HotspotCard {
         val comment = o.optString("comment")
         val t = CardCodec.tokens(comment)
-        val d = CardCodec.details(o.optString("email"), comment)
+        val email=o.optString("email")
+        val d = CardCodec.details(email, comment)
         return HotspotCard(
             id = o.optString(".id"), name = o.optString("name"), password = o.optString("password"),
-            profile = o.optString("profile"), disabled = o.optString("disabled") == "true", comment = comment,
+            profile = o.optString("profile"), disabled = o.optBoolean("disabled"), comment = comment,
             validity = d.first, batch = d.second, price = d.third, firstAt = t["at"].orEmpty(),
-            expired = "expired" in t, uptime = o.optString("uptime")
+            expired = t["expired"]=="1", uptime = o.optString("uptime"),email=email,
+            limitUptime=o.optString("limit-uptime"),limitBytes=o.optString("limit-bytes-total"),
+            bytesIn=o.optLong("bytes-in"),bytesOut=o.optLong("bytes-out"),passwordReadable=o.has("password") && !o.isNull("password")
         )
     }
 
-    suspend fun addCard(name: String, password: String, profile: String, validity: String, batch: String, price: String, limitUptime: String, limitBytes: String) {
-        val b = JSONObject().put("name", name).put("profile", profile).put("email", CardCodec.encode(validity))
-            .put("comment", CardCodec.metadata(batch, price))
-        if (password.isNotEmpty()) b.put("password", password)
-        if (limitUptime.isNotBlank()) b.put("limit-uptime", limitUptime)
-        if (limitBytes.isNotBlank()) b.put("limit-bytes-total", limitBytes)
-        call("PUT", "/ip/hotspot/user", b)
+    internal suspend fun addConfirmedCard(name:String,password:String,expected:CardExpectation) {
+        val path="/ip/hotspot/user"
+        suspend fun find()=objects(call("GET",path+"?name="+enc(name)+"&.proplist="+cardFields)).filter{it.optString("name")==name}
+        val before=find()
+        if(before.isNotEmpty()){
+            require(before.singleOrNull()?.let{expected.matches(toCard(it),name,password)}==true){"Card code conflicts with a router account"}
+            return
+        }
+        val b=JSONObject().put("name",name).put("profile",expected.profile).put("email",CardCodec.encode(expected.validity))
+            .put("comment",CardCodec.issuanceComment(expected.batch,expected.price,name)).put("password",password)
+        if(expected.uptime.isNotBlank())b.put("limit-uptime",expected.uptime)
+        if(expected.bytes.isNotBlank())b.put("limit-bytes-total",expected.bytes)
+        try { call("PUT",path,b) }
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){ /* response may have been lost; read, do not retry */ }
+        require(find().singleOrNull()?.let{it.has("password") && expected.matches(toCard(it),name,password)}==true) {
+            "Card creation not confirmed; reopen the saved draft"
+        }
     }
 
     suspend fun hotspotUserNames(): Set<String> =
         objects(call("GET", "/ip/hotspot/user?.proplist=name")).map { it.optString("name") }.toSet()
 
-    suspend fun deleteHotspotUser(id: String) {
-        call("DELETE", "/ip/hotspot/user/$id")
+    internal suspend fun deleteVerifiedCard(expected:HotspotCard,archive:(HotspotCard)->Unit) {
+        val live=listCards()
+        val current=live.singleOrNull{it.id==expected.id} ?: error("Card no longer exists")
+        require(current.name==expected.name && current.comment==expected.comment && current.email==expected.email &&
+            current.profile==expected.profile && current.disabled==expected.disabled && current.state==expected.state){"Card changed; refresh the list"}
+        val cid=cardIdentity(current.comment)?.first
+        require(current.expired && current.disabled && current.id.matches(Regex("[*][a-fA-F0-9]+")) &&
+            live.count{cardSaleKey(it)==cardSaleKey(current) || cid!=null && cardIdentity(it.comment)?.first==cid}==1){"Expired card status or identity needs review"}
+        archive(current)
+        call("DELETE","/ip/hotspot/user/"+current.id)
     }
 
     suspend fun listBindings(): List<Binding> = objects(call("GET", "/ip/hotspot/ip-binding")).map {

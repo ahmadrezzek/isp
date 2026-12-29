@@ -3,6 +3,14 @@ package com.ispmanager.app.data
 /** Arabic texts. The key is the English text used in the code; %s placeholders keep their order. */
 object ArabicStrings {
     val map: Map<String, String> = mapOf(
+        "Discard local draft?" to "تجاهل المسودة المحلية؟",
+        "This only removes the saved preview. Cards already created on the router remain." to "سيُحذف ملف المعاينة المحلي فقط. تبقى البطاقات التي أُنشئت على الراوتر.",
+        "Saved card draft requires review" to "مسودة البطاقات المحفوظة تحتاج مراجعة",
+        "Resume saved card draft" to "استئناف مسودة البطاقات المحفوظة",
+        "Discard local draft" to "تجاهل المسودة المحلية",
+        "The draft is saved on this phone. If sending was interrupted, some cards may already exist on the router." to "المسودة محفوظة على الهاتف. إذا انقطع الإرسال فقد تكون بعض البطاقات موجودة على الراوتر.",
+        "Invalid usage limit" to "حد الاستخدام غير صالح",
+
         "Invalid monthly fee." to "قيمة الاشتراك الشهري غير صالحة.",
         "Invalid discount." to "قيمة الخصم غير صالحة.",
         "The app closed last time" to "توقّف التطبيق في المرة السابقة",

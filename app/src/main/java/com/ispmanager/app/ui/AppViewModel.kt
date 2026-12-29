@@ -144,7 +144,7 @@ data class CardSpec(
 }
 
 /** The cards of one batch before they exist on the router: the chosen settings, the batch label and (name, password) pairs. */
-data class CardDraft(val spec: CardSpec, val batch: String, val codes: List<Pair<String, String>>)
+data class CardDraft(val spec: CardSpec, val batch: String, val codes: List<Pair<String, String>>,val routerKey:String)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ConnectionStore(app)
@@ -1370,7 +1370,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun hotspotUnit(): String = cardStore.unit()
 
     private fun recordCardSales(list: List<com.ispmanager.app.data.HotspotCard>) {
-        sales.value = salesStore.recordCards(list)
+        val ledger=salesStore
+        try {
+            sales.value=ledger.recordCards(list)
+        } catch(e:Exception) {
+            sales.value=ledger.all()
+            message.value=phrase("بعض مبيعات البطاقات تحتاج مراجعة، ولم تُسجّل مبيعات غير مؤكدة.","Some card sales need review; uncertain sales were not recorded.")
+        } finally {updateBillingState(ledger)}
+    }
+
+    private fun archiveCard(ledger:SalesStore,card:com.ispmanager.app.data.HotspotCard) {
+        try { val entries=ledger.recordCards(listOf(card)); if(ledger===salesStore)sales.value=entries }
+        finally {updateBillingState(ledger)}
+    }
+
+    internal suspend fun manageHotspotRow(a:RouterApi,row:com.ispmanager.app.data.HsEntry,session:Boolean,action:String,input:String):com.ispmanager.app.data.HotspotCard? {
+        operationLock.lock()
+        try {
+            check(apiCache?.second===a){"Router changed; refresh the list"}
+            val ledger=salesStore
+            val result=a.manageHs(row,session,action,input){c->
+                check(apiCache?.second===a && ledger===salesStore){"Router changed"}
+                archiveCard(ledger,c)
+            }
+            check(apiCache?.second===a && ledger===salesStore){"Router changed"}
+            return result
+        } finally {operationLock.unlock()}
     }
 
     /** Broadband: the sale is the day the month is marked paid. Marking it unpaid again takes it back out. */
@@ -1452,24 +1477,57 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun refreshCards(a:RouterApi) {
         val list=a.listCards()
         if(apiCache?.second!==a)return
-        recordCardSales(list)
         cards.value=list
+        recordCardSales(list)
     }
     fun loadCards() = exec { a -> refreshCards(a) }
 
     fun deleteCards(list: List<com.ispmanager.app.data.HotspotCard>) = exec(tr("Removed")) { a ->
-        recordCardSales(list)
-        routerBatch(list,{apiCache?.second===a},{a.deleteHotspotUser(it.id)})
+        val ledger=salesStore
+        routerBatch(list,{apiCache?.second===a && ledger===salesStore},{card->
+            a.deleteVerifiedCard(card){current->
+                check(apiCache?.second===a && ledger===salesStore)
+                archiveCard(ledger,current)
+            }
+        })
         if(apiCache?.second!==a)return@exec
         logAct(tr("%s hotspot cards removed", list.size), "hotspot.cards_remove")
         refreshCards(a)
     }
 
-    /** Cards worked out on the phone and shown in the A4 preview. Nothing is on the router until [sendCardDraft]. */
-    val cardDraft = MutableStateFlow<CardDraft?>(null)
+    /** Keep credentials and batch intent encrypted and scoped to the active router/account. */
+    val cardDraftIssue=MutableStateFlow(false)
+    private val cardDraftAccount=application.accountFile("card_draft_v1")
+    private fun draftStore():CardDraftStore {
+        check(application.accountFile("card_draft_v1")==cardDraftAccount){"Account changed"}
+        return CardDraftStore(application,requireNotNull(activeId.value))
+    }
+    private fun storedCardDraft():CardDraft? {
+        if(activeId.value==null)return null
+        return try { draftStore().read() }
+        catch(_:Exception){cardDraftIssue.value=true;null}
+    }
+    val cardDraft = MutableStateFlow(storedCardDraft())
 
-    /** Works out the user names and passwords on the phone. Returns an error text, or null when the draft is ready. */
+    fun discardCardDraft():Boolean {
+        if(sendingDraft!=null)return false
+        return try {
+            draftStore().clear()
+            cardDraft.value=null
+            cardDraftIssue.value=false
+            true
+        } catch(_:Exception){
+            cardDraftIssue.value=true
+            message.value=phrase("تعذر حذف المسودة المحلية.","Could not clear the local draft.")
+            false
+        }
+    }
+
+    /** Work out the names and passwords locally; save intent before any router write. */
     fun draftCards(spec: CardSpec): String? {
+        if(cardDraft.value!=null || cardDraftIssue.value)return phrase("استأنف المسودة السابقة أو تجاهلها أولاً.","Resume or discard the previous draft first.")
+        val router=activeConn() ?: return tr("Add a router in the router settings first.")
+        try { validateCardSpec(spec) } catch(e:Exception){return e.message ?: tr("Request failed")}
         val batch = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))+"-"+java.util.UUID.randomUUID().toString().take(12)
         val rnd = java.security.SecureRandom()
         fun pick(len: Int, chars: String) = buildString { repeat(len) { append(chars[rnd.nextInt(chars.length)]) } }
@@ -1484,51 +1542,59 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val pass = when (spec.passMode) { 0 -> name; 1 -> pick(spec.passLen, spec.passChars()); else -> "" }
             codes += name to pass
         }
-        cardDraft.value = CardDraft(spec, batch, codes)
+        val draft=CardDraft(spec,batch,codes,com.ispmanager.app.data.widgetBinding(router))
+        try { draftStore().save(draft) }
+        catch(_:Exception){
+            cardDraftIssue.value=true
+            return phrase("تعذر حفظ المسودة المشفرة؛ لم تُرسل أي بطاقة.","Encrypted draft could not be saved; no cards were sent.")
+        }
+        cardDraft.value=draft
         return null
     }
 
-    /** Writes the drafted cards to the router one by one, so a failure in the middle keeps the ones already made. */
     private var sendingDraft:CardDraft?=null
     fun sendCardDraft(onDone: () -> Unit) {
-        val d = cardDraft.value ?: return
-        if(sendingDraft!=null)return
-        exec(null, { if(cardDraft.value===d){cardDraft.value=null;onDone()} }) { a ->
-            if(sendingDraft!=null || cardDraft.value!==d)return@exec
+        val d=cardDraft.value ?: return
+        if(sendingDraft!=null || cardDraftIssue.value)return
+        exec(null, { onDone() }) { a ->
+            check(cardDraft.value===d && sendingDraft==null){"Draft changed"}
+            val router=activeConn() ?: error("Router not selected")
+            check(d.routerKey==com.ispmanager.app.data.widgetBinding(router)) {
+                phrase("تغيّرت بيانات الراوتر؛ راجع المسودة قبل تجاهلها.","Router settings changed; review the draft before discarding it.")
+            }
+            val journal=draftStore()
+            check(journal.read()==d){"Saved draft changed"}
             sendingDraft=d
             val spec=d.spec
-            var made=0
             fun current()=apiCache?.second===a && cardDraft.value===d && sendingDraft===d
+            val expected=com.ispmanager.app.data.CardExpectation(d.batch,spec.profile,spec.validity(),spec.price,spec.limitUptime(),spec.limitBytes())
             try {
-                val taken=a.hotspotUserNames().toSet()
-                if(!current())return@exec
+                a.requireCardProfile(spec.profile)
+                val taken=a.hotspotUserNames()
                 val live=if(d.codes.any{it.first in taken})a.listCards() else emptyList()
-                val pending=com.ispmanager.app.data.remainingDraftCodes(d.codes,taken,live,d.batch,spec.profile)
-                    ?: throw IllegalStateException(tr("A code is already used on the router. Go back and make the preview again."))
+                val pending=com.ispmanager.app.data.remainingDraftCodes(d.codes,taken,live,d.batch,spec.profile,expected)
+                    ?: error(phrase("تعارضت إحدى البطاقات مع المسودة؛ راجع البيانات قبل المتابعة.","A router card conflicts with the draft; review before continuing."))
+                check(current()){"Router changed"}
                 val existing=d.codes.size-pending.size
-                if(!current())return@exec
+                cardProgress.value=existing to d.codes.size
+                routerBatch(pending,::current,{(name,pass)->a.addConfirmedCard(name,pass,expected)}){count->
+                    if(current())cardProgress.value=(existing+count) to d.codes.size
+                }
+                check(current()){"Router changed"}
+                val confirmed=a.listCards()
+                check(current()){"Router changed"}
+                val remaining=com.ispmanager.app.data.remainingDraftCodes(d.codes,confirmed.map{it.name}.toSet(),confirmed,d.batch,spec.profile,expected)
+                check(remaining!=null && remaining.isEmpty()){"Batch not fully confirmed; pending draft retained"}
                 if(spec.price.isNotBlank())cardStore.saveUnit(com.ispmanager.app.data.CardCodec.priceUnit(spec.price))
-                routerBatch(pending,::current,{ (name,pass) ->
-                    a.addCard(name,pass,spec.profile,spec.validity(),d.batch,spec.price,spec.limitUptime(),spec.limitBytes())
-                }) { count ->
-                    made=count
-                    cardProgress.value=(existing+count) to d.codes.size
-                }
+                cards.value=confirmed
+                recordCardSales(confirmed)
+                try { journal.clear() }
+                catch(e:Exception){cardDraftIssue.value=true;throw e}
+                cardDraft.value=null
+                logAct(tr("%s hotspot cards created",d.codes.size),"hotspot.cards_create")
+                message.value=tr("%s cards created",d.codes.size)
             } finally {
-                if(sendingDraft===d){
-                    sendingDraft=null
-                    cardProgress.value=null
-                }
-                if(made>0 && apiCache?.second===a){
-                    logAct(tr("%s hotspot cards created", made), "hotspot.cards_create")
-                    message.value=tr("%s cards created",made)
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    try { refreshCards(a) }
-                    catch(e:kotlinx.coroutines.CancellationException){throw e}
-                    catch(_:Exception){
-                        if(apiCache?.second===a)message.value=tr("%s cards created",made)+" · "+tr("Request failed")
-                    }
-                }
+                if(sendingDraft===d){sendingDraft=null;cardProgress.value=null}
             }
         }
     }
@@ -2333,7 +2399,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         sales.value=salesStore.all()
         updateBillingState(salesStore)
         hotspotInfo.value=null
-        cardDraft.value=null
+        cardDraftIssue.value=false
+        cardDraft.value=storedCardDraft()
         sendingDraft=null
         cardProgress.value=null
         monitorInstalled.value=null
