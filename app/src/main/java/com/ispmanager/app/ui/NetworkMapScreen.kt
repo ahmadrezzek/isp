@@ -202,7 +202,8 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-private fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boolean, onFull: () -> Unit, modifier: Modifier = Modifier) {
+internal fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boolean, onFull: () -> Unit, modifier: Modifier = Modifier,
+    graphEdges: List<Pair<String,String>> = emptyList(), nodeTint: ((MapNode)->Color)? = null, graphMode:Boolean=false) {
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var manualScale by rememberSaveable { mutableFloatStateOf(0f) }
     var px by rememberSaveable { mutableFloatStateOf(0f) }
@@ -239,6 +240,11 @@ private fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boole
                 translate(center.x - layout.width * scale / 2f + px, center.y - layout.height * scale / 2f + py)
                 scale(scale, scale, pivot = Offset.Zero)
             }) {
+                graphEdges.forEach { (from,to) ->
+                    val a=nodes[from]
+                    val b=nodes[to]
+                    if(a!=null && b!=null)drawLine(line,Offset(a.x,a.y),Offset(b.x,b.y),2f)
+                }
                 layout.nodes.forEach { n ->
                     val p = nodes[n.parent] ?: return@forEach
                     val start = Offset(p.x, p.y + 38f)
@@ -251,7 +257,7 @@ private fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boole
                 }
                 layout.nodes.forEach { n ->
                     val at = Offset(n.x, n.y)
-                    val tint = if (up(n)) good else bad
+                    val tint = nodeTint?.invoke(n) ?: if (up(n)) good else bad
                     when (n.kind) {
                         MapKind.ROOT -> {
                             drawRoundRect(tint, Offset(n.x-27,n.y-12), Size(54f,24f), androidx.compose.ui.geometry.CornerRadius(4f))
@@ -285,13 +291,13 @@ private fun MapViewport(layout: MapLayout, up: (MapNode) -> Boolean, full: Boole
             FilledTonalButton(onClick = { zoom(1.25f) }, contentPadding = PaddingValues(8.dp)) { Text("+") }
             FilledTonalButton(onClick = { zoom(.8f) }, contentPadding = PaddingValues(8.dp)) { Text("−") }
             FilledTonalButton(onClick = { manualScale = fit; px = 0f; py = 0f }) { Text(phrase("الكل","Fit")) }
-            FilledTonalButton(onClick = {
+            if(!graphMode) FilledTonalButton(onClick = {
                 val root = nodes[MAP_ROOT] ?: return@FilledTonalButton
                 manualScale = maxOf(scale, density)
                 px = (layout.width/2f-root.x)*manualScale
                 py = (layout.height/2f-root.y)*manualScale
             }) { Text(phrase("المركز","Center")) }
-            FilledTonalButton(onClick = onFull) { Text(if(full) phrase("رجوع","Exit") else "⛶") }
+            if(!graphMode) FilledTonalButton(onClick = onFull) { Text(if(full) phrase("رجوع","Exit") else "⛶") }
         }
     }
 }

@@ -40,17 +40,39 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
         var includePorts by remember { mutableStateOf(true) }
         var includeNeighbors by remember { mutableStateOf(true) }
         var error by remember { mutableStateOf(false) }
+        var batch by remember { mutableStateOf(false) }
+        var picked by remember { mutableStateOf(setOf<String>()) }
+        var observations by remember { mutableStateOf<List<SnmpObservation>>(emptyList()) }
+        var progress by remember { mutableIntStateOf(0) }
+        var batchSize by remember { mutableIntStateOf(0) }
         val selected=targets.firstOrNull{it.host==target?.host}
-        LaunchedEffect(trigger,enabled,selected,owner) {
-            if(trigger==0 || !enabled || selected==null) return@LaunchedEffect
+        LaunchedEffect(trigger,enabled,owner) {
+            if(trigger==0 || !enabled || (!batch && selected==null)) return@LaunchedEffect
             if(!owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@LaunchedEffect
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 if(!busy) return@repeatOnLifecycle
                 try {
-                    val row=readLocalSnmpReport(context,selected.host,community,includePorts,includeNeighbors) {
-                        currentAllowed() && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                    fun validRoute()=currentAllowed() && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && localSnmpNetwork(context)==network
+                    if(batch){
+                        val snapshot=targets.filter{it.host in picked}.take(8)
+                        batchSize=snapshot.size
+                        val rows=mutableListOf<SnmpObservation>()
+                        for(device in snapshot){
+                            ensureActive()
+                            if(!validRoute())throw CancellationException("Local route changed")
+                            val report=try { readLocalSnmpReport(context,device.host,community,false,true,::validRoute) }
+                                catch(e:CancellationException){throw e}
+                                catch(_:Exception){null}
+                            rows+=SnmpObservation(device,report)
+                            progress=rows.size
+                        }
+                        if(!validRoute())throw CancellationException("Local route changed")
+                        observations=rows.toList()
+                    }else{
+                        val device=checkNotNull(selected)
+                        result=readLocalSnmpReport(context,device.host,community,includePorts,includeNeighbors,::validRoute)
                     }
-                    result=row;error=false
+                    error=false
                 } catch(e:CancellationException){throw e}
                 catch(_:Exception){result=null;error=true}
                 finally{busy=false;community=""}
@@ -63,7 +85,25 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
                 return@Column
             }
             Text(phrase("SNMPv2c للقراءة فقط؛ كلمة Community غير مشفرة أثناء النقل. استخدم Community مخصصة للقراءة على شبكة موثوقة.","Read-only SNMPv2c; the community is unencrypted in transit. Use a dedicated read-only community on a trusted LAN."),color=Ui.Muted,fontSize=13.sp)
-            Box {
+            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                Switch(batch,{batch=it;result=null;observations=emptyList();error=false},enabled=!busy)
+                Spacer(Modifier.width(8.dp))
+                Text(phrase("خريطة عدة أجهزة","Multi-device topology"))
+            }
+            if(batch){
+                Text(phrase("حدد حتى 8 أجهزة مسجلة تستخدم Community واحدة للقراءة.","Select up to 8 registered devices sharing a read-only community."),fontSize=13.sp,color=Ui.Muted)
+                Text(phrase("المحدد: ","Selected: ")+picked.count{host->targets.any{it.host==host}}+"/8")
+                Column(Modifier.heightIn(max=240.dp).verticalScroll(rememberScrollState())){
+                    targets.forEach{t->
+                        val checked=t.host in picked
+                        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                            Checkbox(checked,{yes->picked=if(yes)picked+t.host else picked-t.host},
+                                enabled=!busy && (checked || picked.size<8))
+                            Text(t.name+" · "+t.host,fontSize=13.sp)
+                        }
+                    }
+                }
+            }else Box {
                 OutlinedButton(onClick={menu=true},enabled=!busy && targets.isNotEmpty(),modifier=Modifier.fillMaxWidth()){
                     Text(selected?.let{it.name+" · "+it.host} ?: phrase("اختر جهازاً مسجلاً","Select a registered device"))
                 }
@@ -77,17 +117,39 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
                 Checkbox(consent,{consent=it},enabled=!busy)
                 Text(phrase("أوافق على القراءة عبر SNMPv2c داخل الشبكة","Allow local SNMPv2c read"))
             }
-            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+            if(!batch) Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
                 Checkbox(includePorts,{includePorts=it},enabled=!busy)
                 Text(phrase("قراءة المنافذ أيضاً","Read interfaces too"))
             }
-            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+            if(!batch) Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
                 Checkbox(includeNeighbors,{includeNeighbors=it},enabled=!busy)
                 Text(phrase("اكتشاف الأجهزة المجاورة LLDP","Discover LLDP neighbors"))
             }
-            Button(onClick={busy=true;result=null;error=false;trigger++},enabled=selected!=null && community.isNotBlank() && consent && !busy,
-                modifier=Modifier.fillMaxWidth()){Text(phrase("قراءة الجهاز","Read device"))}
-            if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Button(onClick={busy=true;result=null;observations=emptyList();progress=0;error=false;trigger++},
+                enabled=(if(batch)targets.any{it.host in picked} else selected!=null) && community.isNotBlank() && consent && !busy,
+                modifier=Modifier.fillMaxWidth()){Text(if(batch)phrase("اكتشاف الخريطة","Discover topology") else phrase("قراءة الجهاز","Read device"))}
+            if(busy) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(batch)Text("$progress / $batchSize")
+            }
+            if(observations.isNotEmpty()){
+                val graph=remember(observations){snmpTopology(observations)}
+                val layout=remember(graph){snmpTopologyLayout(graph)}
+                val byId=remember(graph){graph.nodes.associateBy{it.id}}
+                val lines=remember(graph){graph.edges.map{if(it.from<it.to)it.from to it.to else it.to to it.from}.distinct()}
+                Text(phrase("الخريطة المكتشفة","Discovered topology"),fontSize=18.sp)
+                MapViewport(layout,{byId[it.id]?.responded==true},false,{},Modifier.height(420.dp),lines,{n->
+                    when(byId[n.id]?.responded){true->Ui.Good;false->Ui.Bad;null->Ui.Muted}
+                },graphMode=true)
+                Text(phrase("أخضر: استجاب لـ SNMP • أحمر: لم يستجب • رمادي: جار غير مفحوص.","Green: SNMP response • Red: no response • Gray: unprobed neighbor."),fontSize=12.sp,color=Ui.Muted)
+                if(observations.any{it.report==null || it.report.neighborsIncomplete})
+                    Text(phrase("الاكتشاف جزئي: بعض الأجهزة أو العلاقات لم تُقرأ.","Partial discovery: some devices or links could not be read."),color=Ui.Muted)
+                if(graph.edges.isEmpty())Text(phrase("لم تُقرأ علاقات LLDP.","No LLDP links read."))
+                graph.edges.forEach{e->
+                    Text((byId[e.from]?.name?:e.from)+" ["+e.localPort+"] ↔ "+(byId[e.to]?.name?:e.to)+" ["+e.remotePort+"]",fontSize=12.sp)
+                }
+                Text(phrase("عرض مؤقت ولا يغيّر خريطة الشبكة المحفوظة.","Temporary view; does not modify the saved network map."),fontSize=12.sp,color=Ui.Muted)
+            }
             if(error) Text(phrase("لا توجد استجابة SNMP مؤكدة. افحص الإعدادات وصلاحية القراءة والاتصال.","No confirmed SNMP response. Check settings, read access and connectivity."),color=Ui.Bad)
             result?.let{report->
                 val it=report.identity

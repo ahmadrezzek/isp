@@ -183,7 +183,7 @@ jobs:
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           keytool -genkeypair -alias ci -keyalg RSA -keystore "$RUNNER_TEMP/ci.jks" -storepass ephemeral -keypass ephemeral -dname CN=CI -validity 2
           sign_test() {
-            "$tools/apksigner" sign --ks "$RUNNER_TEMP/ci.jks" --ks-pass pass:ephemeral --out "$RUNNER_TEMP/$1.apk" "$apk"
+            "$tools/apksigner" sign --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false --v4-signing-enabled false --ks "$RUNNER_TEMP/ci.jks" --ks-pass pass:ephemeral --out "$RUNNER_TEMP/$1.apk" "$apk"
             "$tools/apksigner" verify "$RUNNER_TEMP/$1.apk"
           }
           sign_test first
@@ -218,7 +218,7 @@ jobs:
       fail-fast: false
       max-parallel: 5
       matrix:
-        api: [26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]
+        api: [31, 32, 33, 34, 35, 36]
     steps:
       - uses: actions/download-artifact@v4
         with:

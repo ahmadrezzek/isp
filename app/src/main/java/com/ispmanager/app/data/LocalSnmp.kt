@@ -19,9 +19,9 @@ import java.nio.ByteBuffer
 internal data class SnmpTarget(val name: String, val host: String)
 internal data class SnmpIdentity(val name: String, val description: String, val uptimeTicks: Long?)
 internal data class SnmpPort(val index:Int,val name:String,val operational:Int?,val admin:Int?,val capacityBps:Long?)
-internal data class SnmpNeighbor(val localPort:Int,val localLabel:String,val remoteName:String,val remotePort:String,val chassisId:String)
+internal data class SnmpNeighbor(val localPort:Int,val localLabel:String,val remoteName:String,val remotePort:String,val chassisId:String,val chassisKey:String?=null)
 internal data class SnmpReport(val identity:SnmpIdentity,val ports:List<SnmpPort>,val portsIncomplete:Boolean,
-    val neighbors:List<SnmpNeighbor> = emptyList(),val neighborsIncomplete:Boolean = false,val neighborsRequested:Boolean = false)
+    val neighbors:List<SnmpNeighbor> = emptyList(),val neighborsIncomplete:Boolean = false,val neighborsRequested:Boolean = false,val localChassisKey:String?=null)
 internal val lldpChassisOid=snmpOid(1,0,8802,1,1,2,1,4,1,1,5)
 internal fun lldpRowIndex(oid:ByteArray):List<Long>? {
     val base=lldpChassisOid
@@ -42,6 +42,10 @@ internal fun lldpRowIndex(oid:ByteArray):List<Long>? {
 }
 internal fun lldpRemoteOid(column:Int,index:ByteArray):ByteArray =
     snmpOid(1,0,8802,1,1,2,1,4,1,1,column)+index
+internal fun lldpChassisKey(subtype:Long?, value:SnmpValue):String? {
+    if(subtype==null || subtype !in 1L..7L || value.tag!=4 || value.body.size !in 1..255)return null
+    return subtype.toString()+":"+value.body.joinToString(""){"%02x".format(it.toInt() and 255)}
+}
 internal fun lldpIdentifier(v:SnmpValue,mac:Boolean):String {
     if(v.tag!=4 || v.body.isEmpty())return ""
     if(mac || v.body.any{(it.toInt() and 255)<32 || (it.toInt() and 255)==127})
@@ -222,10 +226,13 @@ internal suspend fun readLocalSnmpReport(context:Context,host:String,community:S
                 val identity=SnmpGet.identity(query(SnmpGet.oids))
                 val neighbors=mutableListOf<SnmpNeighbor>()
                 var neighborsIncomplete=false
+                var localChassisKey:String?=null
                 if(includeNeighbors) {
                     var cursor=lldpChassisOid
                     val seen=mutableSetOf<List<Long>>()
                     try {
+                        val localIdentity=query(listOf(snmpOid(1,0,8802,1,1,2,1,3,1,0),snmpOid(1,0,8802,1,1,2,1,3,2,0)))
+                        localChassisKey=lldpChassisKey(localIdentity[0].unsigned(2),localIdentity[1])
                         while(neighbors.size<16) {
                             val v=query(listOf(cursor),true).single()
                             if(v.tag==0x82)break
@@ -242,7 +249,7 @@ internal suspend fun readLocalSnmpReport(context:Context,host:String,community:S
                             val chassis=lldpIdentifier(v,row[0].unsigned(2)==4L)
                             val remotePort=row[3].text().ifBlank{lldpIdentifier(row[2],row[1].unsigned(2)==3L)}
                             val localPort=row[6].text().ifBlank{lldpIdentifier(row[5],false)}.ifBlank{"LLDP #"+local}
-                            neighbors+=SnmpNeighbor(local,localPort,row[4].text().ifBlank{chassis.ifBlank{"—"}},remotePort,chassis)
+                            neighbors+=SnmpNeighbor(local,localPort,row[4].text().ifBlank{chassis.ifBlank{"—"}},remotePort,chassis,lldpChassisKey(row[0].unsigned(2),v))
                             cursor=v.oid
                         }
                         if(neighbors.size==16)neighborsIncomplete=true
@@ -271,7 +278,7 @@ internal suspend fun readLocalSnmpReport(context:Context,host:String,community:S
                     catch(_:Exception){incomplete=true}
                 }
                 guard()
-                SnmpReport(identity,ports,incomplete,neighbors,neighborsIncomplete,includeNeighbors)
+                SnmpReport(identity,ports,incomplete,neighbors,neighborsIncomplete,includeNeighbors,localChassisKey)
             }
         } finally { secret.fill(0) }
     }
