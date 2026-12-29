@@ -52,6 +52,7 @@ class MonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val overlay by lazy { WanOverlay(this) }
     private var speedJob: Job? = null
+    @Volatile private var lastWanNotice: String? = null
     private var job: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -69,6 +70,7 @@ class MonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastWanNotice = null
         val note = ongoing(tr("Starting..."))
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(ONGOING_ID, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -311,7 +313,6 @@ class MonitorService : Service() {
         var api: RouterApi? = null
         var port = ""
         var expires = 0L
-        var lastNotice: String? = null
         while (kotlin.coroutines.coroutineContext.isActive && settings.liveWan) {
             if(speedScope!=accountFile("widget_v2") || !account.hasActiveLicence()){stopSelf();return}
             var visible:Pair<Long,Long>?=null
@@ -358,9 +359,9 @@ class MonitorService : Service() {
             if (kotlin.coroutines.coroutineContext.isActive && settings.liveWan) {
                 overlay.update(visible)
                 val status = note.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-                if (status != lastNotice) {
+                if (status != lastWanNotice) {
                     getSystemService(NotificationManager::class.java).notify(ONGOING_ID, note)
-                    lastNotice = status
+                    lastWanNotice = status
                 }
             }
             delay(if (power.isInteractive) 3000L else 15000L)
