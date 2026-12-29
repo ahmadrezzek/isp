@@ -46,7 +46,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.UUID
 
-private data class MapLive(val rootUp: Boolean = false, val ips: Map<String, Boolean> = emptyMap(), val sectors: Set<String> = emptySet(), val receivers: Set<String> = emptySet())
+private data class MapLive(val rootUp: Boolean = false, val ips: Map<String, Boolean> = emptyMap(), val sectors: Set<String> = emptySet(), val receivers: Set<String> = emptySet(), val evidence: Map<String,DoctorReach> = emptyMap(), val completedAt: Long = 0L, val checkFailed:Boolean=false)
 
 @Composable
 internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
@@ -70,6 +70,7 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
         var editMode by rememberSaveable { mutableStateOf(false) }
         var full by rememberSaveable { mutableStateOf(false) }
         var technician by rememberSaveable { mutableStateOf(false) }
+        var doctor by rememberSaveable { mutableStateOf(false) }
         val outside by vm.outside.collectAsStateWithLifecycle()
         val localSnmp = route == "Local network" && !outside
         val targets = remember(towers, sectors, receivers, id) {
@@ -86,14 +87,14 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
         }
         val owner = LocalLifecycleOwner.current
         val connected = route == "Local network" || route == "Connected via VPN"
-        LaunchedEffect(towers, connected, owner, refresh) {
+        LaunchedEffect(towers, route, owner, refresh) {
             live = MapLive()
             if (!connected) return@LaunchedEffect
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 try {
                     while (isActive) {
                         val api = vm.connectedApi()
-                        if (api == null) { live = MapLive(); delay(3000); continue }
+                        if (api == null) { live = MapLive(checkFailed=true); delay(3000); continue }
                         val result = try {
                             val watches = api.watchLists()
                             val rows = watches.first.map(MapSector::from)
@@ -115,6 +116,13 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                             receivers = found.map { it.copy(up = false) }
                             store.cacheSectors(sectors)
                             store.cacheReceivers(receivers)
+                            val evidence = mutableMapOf(MAP_ROOT to DoctorReach.UP)
+                            watches.first.groupBy { MapSector.from(it).key }.forEach { (key, entries) ->
+                                evidence["sector:"+key] = doctorNetwatch(entries.map{it.status})
+                            }
+                            watches.second.groupBy { it.user+"|"+it.host }.forEach { (key, entries) ->
+                                evidence["receiver:"+key] = doctorNetwatch(entries.map{it.status})
+                            }
                             val sectorUp = rows.filter { it.up }.map { it.key }.toSet()
                             val receiverUp = found.filter { it.up }.map { it.key }.toSet()
                             // Publish names immediately, independently of the slower backhaul ping batch.
@@ -125,18 +133,25 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
                             val ips = coroutineScope {
                                 addresses.map { ip -> async {
                                     ip to gate.withPermit {
-                                        try { api.ping(ip, 2).received > 0 }
+                                        try { val reply=api.ping(ip, 2); if(reply.received>0) DoctorReach.UP else if(reply.sent>0) DoctorReach.DOWN else DoctorReach.UNKNOWN }
                                         catch (e: CancellationException) { throw e }
-                                        catch (_: Exception) { false }
+                                        catch (_: Exception) { DoctorReach.UNKNOWN }
                                     }
                                 } }.awaitAll().toMap()
                             }
                             if (vm.activeId.value != id || context.accountFile("map") != accountScope || vm.connectedApi() !== api) {
                                 live = MapLive(); delay(3000); continue
                             }
-                            MapLive(true, ips, sectorUp, receiverUp)
+                            towers.forEach { t ->
+                                evidence["tx:"+t.id]=ips[t.txIp] ?: DoctorReach.UNKNOWN
+                                evidence["rx:"+t.id]=ips[t.rxIp] ?: DoctorReach.UNKNOWN
+                                // A tower without its own IP is a grouping node, not another independent test.
+                                if(t.towerIp.isNotBlank()) evidence["tower:"+t.id]=ips[t.towerIp] ?: DoctorReach.UNKNOWN
+                            }
+                            MapLive(true, ips.mapValues{it.value==DoctorReach.UP}, sectorUp, receiverUp, evidence,
+                                android.os.SystemClock.elapsedRealtime())
                         } catch (e: CancellationException) { throw e }
-                          catch (_: Exception) { MapLive() }
+                          catch (_: Exception) { MapLive(checkFailed=true) }
                         live = result
                         delay(15000)
                     }
@@ -164,17 +179,24 @@ internal fun NetworkMapScreen(vm: AppViewModel, onBack: () -> Unit) {
         }
         Column(Modifier.fillMaxSize()) {
             if (!full || editMode) Bar(phrase("خريطة الشبكة", "Network map"), onBack = {
-                if (technician) technician = false else if (editMode) editMode = false else onBack()
+                if (doctor) doctor = false else if (technician) technician = false else if (editMode) editMode = false else onBack()
             }, actions = {
-                if (!editMode && !technician) TextButton(onClick = { refresh++ }) { Text(phrase("تحديث", "Refresh")) }
-                if (!editMode) TextButton(onClick = { technician = !technician; full = false }) {
+                if (!editMode && !technician && !doctor) TextButton(onClick = { refresh++ }) { Text(phrase("تحديث", "Refresh")) }
+                if (!editMode && !technician) TextButton(onClick = { doctor = !doctor; full = false }) {
+                    Text(if(doctor)phrase("الخريطة","Map") else phrase("تشخيص","Doctor"))
+                }
+                if (!editMode && !doctor) TextButton(onClick = { technician = !technician; full = false }) {
                     Text(if (technician) phrase("الخريطة","Map") else phrase("الفني","Tech"))
                 }
-                TextButton(onClick = { editMode = !editMode; technician = false; full = false }) {
+                TextButton(onClick = { editMode = !editMode; technician = false; doctor = false; full = false }) {
                     Text(if (editMode) phrase("الخريطة", "Map") else phrase("إعداد", "Edit"))
                 }
             })
-            if (technician) {
+            if (doctor) {
+                val allDevices = remember(rootLabel,towers,sectors,receivers) { networkMapLayout(rootLabel,towers,sectors,receivers) }
+                val groups = towers.filter{it.towerIp.isBlank()}.map{"tower:"+it.id}.toSet()
+                NetworkDoctorPanel(allDevices,status.evidence,groups,status.completedAt,status.checkFailed,connected,{refresh++})
+            } else if (technician) {
                 LocalSnmpPanel(targets, localSnmp) {
                     vm.routeState.value == "Local network" && !vm.outside.value &&
                         vm.activeId.value == id && context.accountFile("map") == accountScope
