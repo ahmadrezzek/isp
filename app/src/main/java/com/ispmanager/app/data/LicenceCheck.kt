@@ -51,8 +51,9 @@ object LicenceCheck {
     }
 
     data class Window(val serial:String,val paid:Long,val end:Long,val offline:Long,val ip:String)
-    fun windows(list:JSONArray,pem:String):List<Window> = (0 until list.length()).mapNotNull { i ->
+    fun windows(list:JSONArray,pem:String,accountId:Long?=null):List<Window> = (0 until list.length()).mapNotNull { i ->
         val payload=verify(list.optJSONObject(i)?.optString("token").orEmpty(),pem) ?: return@mapNotNull null
+        if(accountId!=null && (accountId<=0 || payload.optLong("account_id",-1)!=accountId))return@mapNotNull null
         runCatching {
             val paid=Instant.parse(payload.getString("licence_expires_at")).toEpochMilli()
             val end=if(payload.has("access_until")) Instant.parse(payload.getString("access_until")).toEpochMilli() else paid

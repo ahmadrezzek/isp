@@ -12,7 +12,7 @@ class WidgetSettings:ComponentActivity(){
         super.onCreate(state)
         val id=intent.getIntExtra("id",-1)
         val session=Session(this)
-        if(id<0 || session.token==null){finish();return}
+        if(id<0 || !session.hasActiveLicence()){finish();return}
         val p=widgetPrefs()
         val store=ConnectionStore(this)
         val routers=store.loadAll()
@@ -59,7 +59,7 @@ class WidgetSettings:ComponentActivity(){
                         port?.let{api.trafficNow(listOf(it))[it]}
                     }catch(_:RouterException){null}
                     ensureActive()
-                    if(account==accountFile("widget_v2") && session.token!=null && router in store.loadAll()){
+                    if(account==accountFile("widget_v2") && session.hasActiveLicence() && router in store.loadAll()){
                         StatusWidget.publish(applicationContext,key,secrets.count{it.optString("name") in online},secrets.size,
                             secrets.count{!it.optBoolean("disabled") && it.optString("name") !in online},down,speed)
                     }

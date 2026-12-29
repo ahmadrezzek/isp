@@ -418,7 +418,7 @@ describe('access ends with the licence and comes back with it', () => {
     assert.equal((await c.register(key(31))).body.tunnel_ip, phone);
   });
 
-  test('disabling the account in the owner panel takes the phone off at once, enabling brings it back', async () => {
+  test('disabling the account revokes the phone; enabling requires a fresh sign-in', async () => {
     const ownerCfg = cfg;
     const secret = createOwner(db, ownerCfg, 'vpn-owner@example.com', 'owner-password-123').secret;
     const login = await call('POST', '/owner/api/login', { email: 'vpn-owner@example.com', password: 'owner-password-123', code: totpAt(secret, Date.now()) });
@@ -433,7 +433,8 @@ describe('access ends with the licence and comes back with it', () => {
     const on = await call('POST', `/owner/api/accounts/${c.id}/disabled`, { disabled: false }, { Cookie: cookie });
     assert.equal(on.status, 200);
     await vpn.idle();
-    assert.equal(wg.peers.has(key(32)), true);
+    assert.equal(wg.peers.has(key(32)), false);
+    assert.equal(db.prepare("SELECT count(*) n FROM devices WHERE account_id=?").get(c.id).n,0);
   });
 
   test('a sweep with nothing to do makes no calls to the hub', async () => {

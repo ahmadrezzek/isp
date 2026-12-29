@@ -101,8 +101,8 @@ fun RouteMonitor(vm:AppViewModel) {
             if(!withContext(Dispatchers.IO){canProbe()}) {
                 val auth=session.token ?: return "Licence unavailable"
                 withContext(Dispatchers.IO){
-                    val grants=ServerApi.licenceResponse(auth).getJSONArray("licences")
-                    if(session.token==auth)session.licenceTokens=grants.toString()
+                    val response=ServerApi.licenceResponse(auth)
+                    if(!session.cacheLicences(auth,response))session.invalidateLicences(auth)
                 }
                 if(!withContext(Dispatchers.IO){canProbe()}) return "Licence unavailable"
             }

@@ -44,9 +44,10 @@ function makeClient(email, phone, serial, routerTokenRaw, deviceTokenRaw) {
   ).run(email, phone, hashPassword('client-password-1'), 'Client', `Net ${serial}`, nowIso(), nowIso()).lastInsertRowid);
   db.prepare('INSERT INTO devices (account_id, client_id, name, token_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)')
     .run(accountId, 'dev-1', 'phone', sha256(deviceTokenRaw), nowIso(), nowIso());
+  db.prepare("INSERT INTO licences(account_id,serial,plan,status,starts_at,expires_at,created_at) VALUES(?,?,'paid','active',?,?,?)").run(accountId,serial,nowIso(),new Date(Date.now()+86400000).toISOString(),nowIso());
   const id = Number(db.prepare(
-    'INSERT INTO routers (account_id, name, serial, tunnel_index, tunnel_ip, created_at, router_token_hash) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  ).run(accountId, 'Tower', serial, accountId + 1, `10.99.0.${accountId + 1}`, nowIso(), sha256(routerTokenRaw)).lastInsertRowid);
+    'INSERT INTO routers (account_id, name, serial, tunnel_index, tunnel_ip, created_at, router_token_hash,public_key) VALUES (?, ?, ?, ?, ?, ?, ?,?)',
+  ).run(accountId, 'Tower', serial, accountId + 1, `10.99.0.${accountId + 1}`, nowIso(), sha256(routerTokenRaw),Buffer.alloc(32,accountId).toString('base64')).lastInsertRowid);
   return { id, accountId, token: routerTokenRaw, client: deviceTokenRaw };
 }
 

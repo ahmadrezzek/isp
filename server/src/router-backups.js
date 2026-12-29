@@ -38,6 +38,7 @@
  *
  * Files are stored gzipped and encrypted with MASTER_KEY, mode 600, one directory per router.
  */
+import * as slots from './slots.js';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { randomBytes, createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -107,6 +108,22 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
   const dirOf = (routerId) => join(cfg.routerBackupDir, String(routerId));
   const fileOf = (row) => join(dirOf(row.router_id), `${row.id}.enc`);
 
+  function requireUploader(router){
+    const current=db.prepare('SELECT * FROM routers WHERE id=? AND account_id=? AND serial IS ? AND router_token_hash=?')
+      .get(router.id,router.account_id,router.serial,router.router_token_hash);
+    if(!current)throw new BackupError('invalid router token',401);
+    if(slots.eligible(db,current)?.status!=='active')throw new BackupError('router access unavailable',403);
+  }
+  function requireTicket(t){
+    const device=db.prepare(`SELECT 1 FROM devices d JOIN accounts a ON a.id=d.account_id
+      WHERE d.id=? AND d.account_id=? AND d.token_hash=? AND a.disabled=0 AND a.activated_at IS NOT NULL`)
+      .get(t.device,t.owner,t.session);
+    const r=db.prepare('SELECT * FROM routers WHERE id=? AND account_id=? AND serial IS ? AND public_key=? AND router_token_hash IS ?')
+      .get(t.router,t.owner,t.serial,t.pub,t.routerToken);
+    if(!device||!r||slots.eligible(db,r)?.status!=='active')throw new BackupError('forbidden',403);
+    return r;
+  }
+
   // ---- storage ----------------------------------------------------------------------
 
   async function readPlain(row) {
@@ -125,6 +142,7 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
   }
 
   async function store(router, { kind, reason, note, summary, fullHash, configHash, plain }) {
+    requireUploader(router);
     const gz = gzipSync(plain);
     const packed = encrypt(cfg.masterKey, gz.toString('base64'));
     const id = Number(db.prepare(`INSERT INTO router_backups
@@ -214,6 +232,7 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
 
   /** What the server does with a complete file, however it arrived: keep it or not, and answer. */
   async function acceptFile(router, body, kind, trigger, note, res) {
+    requireUploader(router);
     if (body.length === 0) throw new BackupError('the upload was empty');
     const last = lastOf(router.id, kind);
 
@@ -281,8 +300,9 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
     if (total > max) throw new BackupError(`the file is larger than the ${Math.round(max / 1048576)} MB limit`, 413);
 
     const body = await readRaw(req, PART_MAX_BYTES);
+    requireUploader(router);
     sweepUploads();
-    const key = `${router.id}:${kind}:${up}`;
+    const key = `${router.id}:${kind}:${up}:${router.router_token_hash}`;
     const sig = createHash('sha256').update(body).digest('hex');
     let u = uploads.get(key);
     if (seq === 0) {
@@ -343,7 +363,7 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
     send(res, 200, { router_id: router.id, categories: CATEGORIES, keep: cfg.routerBackupKeep, keep_binary: cfg.routerBackupKeepBinary, checked_at: checked, backups: rows.map(publicRow) });
   }
 
-  async function compare(res, router, query) {
+  async function compare(res, router, query, authorize) {
     const rscs = db.prepare("SELECT * FROM router_backups WHERE router_id = ? AND kind = 'rsc' ORDER BY id DESC").all(router.id);
     let to; let from;
     if (query.get('to')) to = find(router.id, Number(query.get('to')));
@@ -354,6 +374,7 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
     if (from.kind !== 'rsc' || to.kind !== 'rsc') throw new BackupError('only exports (.rsc) can be compared');
 
     const [oldText, newText] = await Promise.all([readPlain(from), readPlain(to)]).then((b) => b.map((x) => x.toString('utf8')));
+    authorize();
     const cats = String(query.get('category') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     const bad = cats.find((c) => !CATEGORIES.includes(c));
     if (bad) throw new BackupError(`unknown category: ${bad}`);
@@ -381,9 +402,10 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
     });
   }
 
-  async function download(res, router, id, actor, audit) {
+  async function download(res, router, id, actor, audit, authorize) {
     const row = find(router.id, id);
     const data = await readPlain(row);
+    authorize();
     const stamp = row.created_at.replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-');
     const ext = row.kind === 'rsc' ? 'rsc' : 'backup';
     audit(router.account_id, actor, 'backup.download', `#${row.id} ${row.kind}`);
@@ -398,15 +420,15 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
   }
 
   /** GET routes shared by the client app and the owner panel. `rest` = the path after ".../backups". */
-  async function readRoutes(req, res, method, router, rest, actor, audit) {
+  async function readRoutes(req, res, method, router, rest, actor, audit, authorize) {
     const query = new URL(req.url, 'http://x').searchParams;
     if (method !== 'GET') throw new BackupError('method not allowed', 405);
     if (rest.length === 0) return list(res, router);
-    if (rest.length === 1 && rest[0] === 'diff') return compare(res, router, query);
+    if (rest.length === 1 && rest[0] === 'diff') return compare(res, router, query, authorize);
     if (rest.length === 1) {
       const id = Number(rest[0]);
       if (!Number.isInteger(id) || id < 1) throw new BackupError('invalid backup id');
-      return download(res, router, id, actor, audit);
+      return download(res, router, id, actor, audit, authorize);
     }
     throw new BackupError('not found', 404);
   }
@@ -434,13 +456,14 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
         if(!authenticate())throw new BackupError('unauthorised',401);
         const r=db.prepare('SELECT * FROM routers WHERE id=? AND account_id=?').get(routerId,req.account.id);
         if(!r)throw new BackupError('not found',404);
+        if(!r.public_key||slots.eligible(db,r)?.status!=='active')throw new BackupError('router access unavailable',403);
         const row=find(routerId,Number(parts[3]));
         if(row.kind!=='backup'||!r.serial)throw new BackupError('binary only',400);
         const origin=db.prepare('SELECT serial FROM backup_origin WHERE copy=?').get(row.id);
         if(!origin||origin.serial!==r.serial)throw new BackupError('original serial unverified',409);
         const key=randomBytes(32).toString('hex');
         for(const [k,v] of tickets)if(v.until<Date.now()||v.router===routerId)tickets.delete(k);
-        tickets.set(key,{router:routerId,id:row.id,until:Date.now()+90000,serial:r.serial,owner:r.account_id});
+        tickets.set(key,{router:routerId,id:row.id,until:Date.now()+90000,serial:r.serial,owner:r.account_id,pub:r.public_key,routerToken:r.router_token_hash,device:req.device.id,session:req.device.token_hash});
         audit(r.account_id,req.account.email,'backup.prepare','#'+row.id);
         return send(res,200,{ticket:key,serial:r.serial});
       }
@@ -452,8 +475,8 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
         if(!t||t.until<=Date.now()||t.router!==routerId||t.id!==Number(parts[3])||local!==cfg.wgServerAddress)throw new BackupError('forbidden',403);
         const r=db.prepare('SELECT r.* FROM routers r JOIN accounts a ON a.id=r.account_id WHERE a.disabled=0 AND r.id=? AND r.serial=? AND r.account_id=? AND r.tunnel_ip=? AND r.public_key IS NOT NULL').get(routerId,t.serial,t.owner,remote);
         if(!r)throw new BackupError('forbidden',403);
-        tickets.delete(key);
-        return download(res,r,t.id,'restore',audit);
+        requireTicket(t);tickets.delete(key);
+        return download(res,r,t.id,'restore',audit,()=>requireTicket(t));
       }
       if (method === 'PUT' || method === 'POST') {
         const piecewise = parts.length === 4 && parts[3] === 'part';
@@ -464,22 +487,23 @@ export function createRouterBackups(db, cfg, { clientActions } = {}) {
           : null;
         // The WWW-Authenticate header lets RouterOS "/tool fetch" report a clean 401 instead of a parse error.
         if (!router) throw new BackupError('invalid router token', 401, { 'WWW-Authenticate': 'Bearer realm="aramtek"' });
+        requireUploader(router);
         const query = new URL(req.url, 'http://x').searchParams;
         return piecewise ? receivePart(router, req, res, query) : ingest(router, req, res, query);
       }
       if (!authenticate()) throw new BackupError('unauthorised', 401);
       const router = db.prepare('SELECT * FROM routers WHERE id = ? AND account_id = ?').get(routerId, req.account.id);
       if (!router) throw new BackupError('not found', 404);
-      return readRoutes(req, res, method, router, parts.slice(3), req.account.email, audit);
+      return readRoutes(req, res, method, router, parts.slice(3), req.account.email, audit,()=>{if(!authenticate())throw new BackupError('unauthorised',401);});
     });
   }
 
   /** /owner/api/routers/:id/backups...  parts = ['owner', 'api', 'routers', id, 'backups', ...rest]. The session is already checked. */
-  async function handleOwnerPath(req, res, parts, method, { actor, audit }) {
+  async function handleOwnerPath(req, res, parts, method, { actor, audit,authorize=()=>{} }) {
     return guard(res, async () => {
       const router = db.prepare('SELECT * FROM routers WHERE id = ?').get(Number(parts[3]));
       if (!router) throw new BackupError('router not found', 404);
-      return readRoutes(req, res, method, router, parts.slice(5), actor, audit);
+      return readRoutes(req, res, method, router, parts.slice(5), actor, audit,authorize);
     });
   }
 

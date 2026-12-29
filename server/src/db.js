@@ -273,6 +273,13 @@ function migrate(db) {
       SELECT account_id,digest,client_id,expires FROM activation_wait_old;
     DROP TABLE activation_wait_old;
   `);
+  // A credential change or explicit block revokes existing device sessions even if the
+  // account is later re-enabled. Device/activation/VPN triggers keep dependent state coherent.
+  db.exec(`CREATE TRIGGER IF NOT EXISTS revoke_account_sessions AFTER UPDATE OF password_hash, disabled, email ON accounts
+    WHEN NEW.password_hash IS NOT OLD.password_hash OR NEW.email IS NOT OLD.email OR (NEW.disabled=1 AND OLD.disabled<>1)
+    BEGIN DELETE FROM devices WHERE account_id=OLD.id; END;
+    DELETE FROM devices WHERE account_id IN (SELECT id FROM accounts WHERE disabled=1);
+    CREATE TABLE IF NOT EXISTS owner_totp_last(owner_id INTEGER PRIMARY KEY REFERENCES owners(id) ON DELETE CASCADE, step INTEGER NOT NULL);`);
   db.exec('CREATE INDEX IF NOT EXISTS metrics_router_latest ON metrics(router_id, id)');
   if(!db.prepare('PRAGMA table_info(licences)').all().some(c=>c.name==='pending_days'))
     db.exec('ALTER TABLE licences ADD COLUMN pending_days INTEGER NOT NULL DEFAULT 0');

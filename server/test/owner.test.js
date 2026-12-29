@@ -93,7 +93,7 @@ describe('owner login', () => {
   });
 
   test('right password and code open a session cookie', async () => {
-    const r = await call('POST', '/owner/api/login', { email: OWNER_EMAIL, password: OWNER_PASS, code: totpAt(secret, Date.now()) });
+    const r = await call('POST', '/owner/api/login', { email: OWNER_EMAIL, password: OWNER_PASS, code: totpAt(secret, Date.now()-30000) });
     assert.equal(r.status, 200, r.text);
     const setCookie = r.headers.get('set-cookie');
     assert.match(setCookie, /owner_sid=/);

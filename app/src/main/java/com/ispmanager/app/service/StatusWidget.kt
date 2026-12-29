@@ -58,7 +58,7 @@ class StatusWidget:AppWidgetProvider(){
             val v=RemoteViews(ctx.packageName,R.layout.widget_status)
             val p=ctx.widgetPrefs()
             val router=runCatching {
-                if(Session(ctx).token==null) null else {
+                if(!Session(ctx).hasActiveLicence()) null else {
                     val store=ConnectionStore(ctx)
                     val key=p.getString("router$id",store.loadActiveId())
                     store.loadAll().firstOrNull{it.id==key}

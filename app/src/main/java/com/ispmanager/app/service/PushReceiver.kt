@@ -32,12 +32,14 @@ class PushReceiver:FirebaseMessagingService(){
 
     override fun onNewToken(token:String){
         if(!BuildConfig.HAS_FIREBASE||!allowed(this))return
-        val login=Session(this).token?:return
+        val account=Session(this)
+        if(account.accountId<=0)return
+        val login=account.token?:return
         runCatching{ServerApi.pushDevice(login,token,binding(this))}
     }
 
     override fun onMessageReceived(message:RemoteMessage){
-        if(!BuildConfig.HAS_FIREBASE||!allowed(this)||Session(this).token==null)return
+        if(!BuildConfig.HAS_FIREBASE||!allowed(this)||Session(this).accountId<=0)return
         val data=message.data
         val key=data["binding"]?:return
         if(key!=prefs(this).getString("binding",null))return

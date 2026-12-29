@@ -969,10 +969,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun api(): RouterApi? {
         if(routeState.value !in setOf("Local network","Connected via VPN")) return null
         val c = activeConn()?.forMode(outside.value) ?: return null
+        val login=session.token?:return null
+        val owner=session.accountId.takeIf{it>0}?:return null
         apiCache?.let { if (it.first == c) return it.second }
         lateinit var instance: RouterApi
         instance=RouterApi(c,routeCurrent={
-            apiCache?.second===instance &&
+            apiCache?.second===instance && session.token==login && session.accountId==owner &&
                 routeState.value in setOf("Local network","Connected via VPN") &&
                 activeConn()?.forMode(outside.value)==c
         })

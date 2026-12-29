@@ -1,3 +1,4 @@
+import {RequestError,readJsonObject,ownerOriginAllowed} from './request-auth.js';
 import {clientAddress} from './account-controls.js';
 import {parsePlans} from './config.js';
 import {publicPlans} from './web.js';
@@ -13,8 +14,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { hashPassword, verifyPassword, sha256, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, encrypt, decrypt } from './util.js';
-import { newSecret, verifyTotp, otpauthUri } from './totp.js';
+import { hashPassword, verifyPassword, DUMMY_HASH, sha256, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, encrypt, decrypt } from './util.js';
+import { newSecret, matchedTotpStep, otpauthUri } from './totp.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const UI_DIR = join(here, 'owner-ui');
@@ -38,16 +39,6 @@ function send(res, status, body, headers = {}) {
   res.end(payload);
 }
 const fail = (res, status, msg) => send(res, status, { error: msg });
-
-function readJson(req, maxBytes = 65536) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let total = 0;
-    req.on('data', (c) => { total += c.length; if (total > maxBytes) reject(new Error('body too large')); else chunks.push(c); });
-    req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString() || '{}')); } catch { resolve({}); } });
-    req.on('error', reject);
-  });
-}
 
 function cookieValue(req, name) {
   const raw = req.headers.cookie ?? '';
@@ -87,13 +78,14 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
     return groups;
   }
   const limiter = new Limiter(cfg.loginPerMinute, 60_000);
+  const ownerLimiter=new Limiter(5,5*60_000);
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
 
   function session(req) {
     const raw = cookieValue(req, COOKIE);
     if (!raw) return null;
     const row = db.prepare('SELECT s.id, s.expires_at, o.email, o.id AS owner_id FROM owner_sessions s JOIN owners o ON o.id = s.owner_id WHERE s.token_hash = ?').get(sha256(raw));
-    if (!row || Date.parse(row.expires_at) < Date.now()) return null;
+    if (!row || !(Date.parse(row.expires_at)>Date.now())) return null;
     return row;
   }
 
@@ -111,17 +103,27 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       if (limiter.blocked(ip)) return fail(res, 429, 'too many attempts'), true;
       const owner = db.prepare('SELECT * FROM owners WHERE email = ?').get(normalizeEmail(body.email) ?? '');
       event.email=owner?.email??'';
-      const pass = String(body.password ?? '');
+      const pass = typeof body.password==='string'?body.password:'';
+      if(owner && ownerLimiter.blocked(owner.id))return fail(res,429,'too many attempts'),true;
       // Always run the password check to avoid a timing oracle on the email.
-      const passOk = verifyPassword(pass, owner?.password_hash ?? hashPassword('dummy-owner'));
-      if (!owner || !passOk) { limiter.hit(ip); return fail(res, 401, 'invalid credentials'), true; }
+      const passOk = verifyPassword(pass, owner?.password_hash ?? DUMMY_HASH);
+      if (!owner || !passOk) { limiter.hit(ip); if(owner)ownerLimiter.hit(owner.id);return fail(res, 401, 'invalid credentials'), true; }
       const secret = decrypt(cfg.masterKey, owner.totp_secret_enc);
-      if (!verifyTotp(secret, body.code)) { limiter.hit(ip); return fail(res, 401, 'invalid credentials'), true; }
-      limiter.clear(ip);
+      const step=matchedTotpStep(secret,body.code);
+      if(step===null){limiter.hit(ip);ownerLimiter.hit(owner.id);return fail(res,401,'invalid credentials'),true;}
       const raw = randomBytes(32).toString('base64url');
       const expires = new Date(Date.now() + SESSION_HOURS * 3600_000).toISOString();
-      db.prepare('INSERT INTO owner_sessions (owner_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?)').run(owner.id, sha256(raw), nowIso(), expires);
-      audit(null, `owner:${owner.email}`, 'owner.login', ip);
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        const consumed=db.prepare(`INSERT INTO owner_totp_last(owner_id,step) VALUES(?,?)
+          ON CONFLICT(owner_id) DO UPDATE SET step=excluded.step WHERE excluded.step>owner_totp_last.step`).run(owner.id,step);
+        if(!consumed.changes){db.exec('ROLLBACK');limiter.hit(ip);ownerLimiter.hit(owner.id);return fail(res,401,'invalid credentials'),true;}
+        db.prepare('DELETE FROM owner_sessions WHERE expires_at<=?').run(nowIso());
+        db.prepare('INSERT INTO owner_sessions (owner_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?)').run(owner.id, sha256(raw), nowIso(), expires);
+        audit(null, `owner:${owner.email}`, 'owner.login', ip);
+        db.exec('COMMIT');
+      }catch(e){db.exec('ROLLBACK');throw e;}
+      limiter.clear(ip);ownerLimiter.clear(owner.id);
       send(res, 200, { role: 'owner', email: owner.email, expires_at: expires }, {
         'Set-Cookie': `${COOKIE}=${raw}; Path=/owner; HttpOnly; SameSite=Strict; Max-Age=${SESSION_HOURS * 3600}${secure}`,
       });
@@ -175,16 +177,25 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       return true;
     }
     if (parts[1] !== 'api') return false;
+    if(!['GET','HEAD','OPTIONS'].includes(method)&&!ownerOriginAllowed(req,cfg.publicUrl))return fail(res,403,'origin not allowed'),true;
 
     // ---- login: password, then TOTP. Two-factor is mandatory. ---------------------
-    if (method === 'POST' && parts[2] === 'login') {
-      return loginWithBody(req, res, await readJson(req)), true;
+    if (method === 'POST' && parts[2] === 'login' && parts.length===3) {
+      return loginWithBody(req, res, await readJsonObject(req)), true;
     }
 
     // Everything below needs a valid session.
     const s = session(req);
     if (!s) return fail(res, 401, 'sign in required'), true;
     const actor = `owner:${s.email}`;
+    const authorize=()=>{
+      if(session(req)?.id!==s.id)throw new RequestError(401,'owner session revoked');
+      if(parts[2]==='accounts' && parts.length>=4 && method!=='GET' && controls.trashed(Number(parts[3])))
+        throw new RequestError(409,'استعد الحساب أولاً');
+    };
+    const readJson=async(req,limit=65536)=>{
+      const body=await readJsonObject(req,limit);authorize();return body;
+    };
 
     if(method==='POST' && parts.length===3 && ['trash','restore'].includes(parts[2])){
       const {ids,confirm_email}=await readJson(req)??{};
@@ -523,6 +534,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       if (!r.changes) return fail(res, 404, 'account not found'), true;
       // Sign the client out everywhere after a password reset.
       db.prepare('DELETE FROM devices WHERE account_id = ?').run(accountId);
+      controls.reset(accountId);
       audit(accountId, actor, 'account.password_reset', 'password reset by owner');
       const syncResult=await vpnAccess?.syncSoon(accountId);
       send(res, 200, { message: 'password changed; the client is signed out on all devices',vpn_pending:!!vpnAccess&&syncResult?.failures!==0 });
@@ -544,12 +556,13 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
     if (method === 'POST' && parts[2] === 'accounts' && parts[4] === 'disabled') {
       const accountId = accountIdOf(parts, 3);
       const body = await readJson(req);
+      if(typeof body.disabled!=='boolean')return fail(res,400,'disabled must be boolean'),true;
       const disabled = body.disabled ? 1 : 0;
       const r = db.prepare('UPDATE accounts SET disabled = ? WHERE id = ?').run(disabled, accountId);
       if (!r.changes) return fail(res, 404, 'account not found'), true;
       audit(accountId, actor, disabled ? 'account.disable' : 'account.enable', null);
-      vpnAccess?.syncSoon(accountId); // a disabled account loses its phones at once
-      send(res, 200, { id: accountId, disabled: !!disabled });
+      const synced=await vpnAccess?.syncSoon(accountId);
+      send(res, 200, { id: accountId, disabled: !!disabled, vpn_pending:!!vpnAccess&&synced?.failures!==0 });
       return true;
     }
 
@@ -590,13 +603,13 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
 
     // Router backups: list, compare and download a client's exports (see router-backups.js).
     if (parts[2] === 'routers' && parts[4] === 'backups' && routerBackups) {
-      await routerBackups.handleOwnerPath(req, res, parts, method, { actor, audit });
+      await routerBackups.handleOwnerPath(req, res, parts, method, { actor, audit, authorize });
       return true;
     }
 
     // App releases: upload an APK, roll back to an older one, delete an archived one (see releases.js).
     if (parts[2] === 'releases' && releases) {
-      await releases.handleOwnerApi(req, res, parts, method, actor, audit);
+      await releases.handleOwnerApi(req, res, parts, method, actor, audit, authorize);
       return true;
     }
 

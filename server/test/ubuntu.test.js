@@ -31,9 +31,9 @@ test('eligibility, expiry, serial binding, suspension and deletion',()=>{
  db.exec("UPDATE accounts SET disabled=1 WHERE id=1");
  assert.deepEqual(desired(db).map(r=>r.owner),[2,2]);
  db.exec("UPDATE accounts SET disabled=0;UPDATE licences SET expires_at='2000-01-01' WHERE account_id=2");
- assert.deepEqual(desired(db).map(r=>r.owner),[1,1]);
+ assert.deepEqual(desired(db).map(r=>r.owner),[1]);
  db.exec("UPDATE licences SET serial=NULL WHERE account_id=1");
- assert.deepEqual(desired(db).map(r=>r.role),['phone']);
+ assert.deepEqual(desired(db).map(r=>r.role),[]);
  db.exec('DELETE FROM accounts WHERE id=1');
  assert.equal(desired(db).length,0);
  assert.ok(!validKey(key(0))&&!validKey('injection'));
@@ -77,7 +77,7 @@ test('authenticated owner manages both roles; authorization and isolation surviv
    assert.equal(await act('remove'),200);
    assert.ok(!live.some(p=>p.owner===1&&p.role===role));
  }
- db.prepare('UPDATE routers SET enroll_hash=? WHERE id=1').run(sha256('otp'));
+ db.prepare("UPDATE routers SET enroll_hash=?,enroll_expires='2099-01-01' WHERE id=1").run(sha256('otp'));
  const enroll=pub=>fetch('http://127.0.0.1:'+server.address().port+'/routers/1/ping',{method:'POST',headers:{authorization:'Bearer otp','content-type':'application/json'},body:JSON.stringify({public_key:pub})});
  assert.equal((await enroll(key(4))).status,409);
  assert.equal((await enroll(key(7))).status,200);

@@ -215,34 +215,35 @@ private fun checkAccess(session: Session, waiting:Boolean): GateState {
         val pem = session.publicKeyPem ?: ServerApi.publicKey().also { session.publicKeyPem = it }
         val response = ServerApi.licenceResponse(token)
         if(session.token!=token)return GateState.SignedOut
-        session.bind(response.optLong("account_id"))
+        if(!session.cacheLicences(token,response)){session.invalidateLicences(token);return GateState.Blocked(tr("Connect to the internet to verify your licence."))}
         val list=response.getJSONArray("licences")
-        session.licenceTokens = list.toString()
         when {
-            list.length()!=0 -> grant(list,pem)
+            list.length()!=0 -> grant(list,pem,session.accountId)
             response.optBoolean("setup_allowed") -> GateState.SetupOnly
             response.optBoolean("awaiting_licence") -> GateState.AwaitingLicence
-            else -> grant(list,pem)
+            else -> grant(list,pem,session.accountId)
         }
     } catch (e: ServerException) {
+        if(e.code!=0)session.invalidateLicences(token)
         when (e.code) {
             401 -> GateState.SignedOut
             0 -> if(waiting) GateState.AwaitingLicence else offline(session)
             else -> GateState.Blocked(tr(e.message ?: "Could not reach the server"))
         }
-    }
+    } catch(e:kotlinx.coroutines.CancellationException){throw e}
+    catch(_:Exception){session.invalidateLicences(token);GateState.Blocked(tr("Connect to the internet to verify your licence."))}
 }
 
 private fun offline(session: Session): GateState {
     val message = GateState.Blocked(tr("Connect to the internet to verify your licence."))
     val cached = session.licenceTokens ?: return message
     val pem = session.publicKeyPem ?: return message
-    return try { grant(JSONArray(cached), pem) } catch (_: Exception) { message }
+    return try { grant(JSONArray(cached), pem,session.accountId) } catch (_: Exception) { message }
 }
 
-private fun grant(list: JSONArray, pem: String): GateState {
+private fun grant(list: JSONArray, pem: String,accountId:Long): GateState {
     val now=System.currentTimeMillis()
-    val rows=LicenceCheck.windows(list,pem)
+    val rows=LicenceCheck.windows(list,pem,accountId)
     return when {
         rows.any { now<it.end && now<it.offline } -> GateState.Granted
         rows.isNotEmpty() && rows.all{ now>=it.end } -> GateState.Expired

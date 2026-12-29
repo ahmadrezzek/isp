@@ -246,7 +246,7 @@ export function createReleases(db, cfg, analytics) {
     }
   }
 
-  async function upload(req, res, actor, audit) {
+  async function upload(req, res, actor, audit, authorize) {
     const { versionName, code, notes } = readQuery(req);
     requireNewerCode(code);
 
@@ -290,6 +290,7 @@ export function createReleases(db, cfg, analytics) {
       for await(const chunk of createReadStream(tmp))disk.update(chunk);
       if(disk.digest('hex')!==sha)throw new ReleaseError('APK disk verification failed');
       await verifyIdentity(tmp,{versionName,code});
+      authorize();
       if (db.prepare('SELECT id FROM app_releases WHERE sha256 = ?').get(sha)) throw new ReleaseError('this exact file is already uploaded', 409);
       requireNewerCode(code); // re-check: another upload may have finished while this one was in flight
 
@@ -302,6 +303,7 @@ export function createReleases(db, cfg, analytics) {
         throw e;
       }
       finalPath = destination;
+      authorize();
 
       const now = nowIso();
       let id;
@@ -328,7 +330,7 @@ export function createReleases(db, cfg, analytics) {
     }
   }
 
-  async function activate(res, id, actor, audit) {
+  async function activate(res, id, actor, audit, authorize) {
     const rel = db.prepare('SELECT * FROM app_releases WHERE id = ?').get(id);
     if (!rel) throw new ReleaseError('release not found', 404);
     if (rel.status !== 'active') {
@@ -337,6 +339,7 @@ export function createReleases(db, cfg, analytics) {
       const digest=createHash('sha256');
       for await(const chunk of createReadStream(file)) digest.update(chunk);
       if(digest.digest('hex')!==rel.sha256) throw new ReleaseError('Archived APK checksum mismatch',409);
+      authorize();
       db.exec('BEGIN IMMEDIATE');
       try {
         if(!db.prepare('SELECT 1 FROM app_releases WHERE id=? AND sha256=?').get(id,rel.sha256))
@@ -364,17 +367,17 @@ export function createReleases(db, cfg, analytics) {
   }
 
   /** Owner API for parts like ['owner', 'api', 'releases', ...]. The caller has already checked the session. */
-  async function handleOwnerApi(req, res, parts, method, actor, audit) {
+  async function handleOwnerApi(req, res, parts, method, actor, audit, authorize=()=>{}) {
     try {
       if (method === 'GET' && parts.length === 3) {
         const rows = db.prepare('SELECT * FROM app_releases ORDER BY version_code DESC').all();
         return send(res, 200, { max_bytes: cfg.apkMaxBytes, releases: rows.map(publicRow) });
       }
-      if (method === 'POST' && parts.length === 3) return await upload(req, res, actor, audit);
+      if (method === 'POST' && parts.length === 3) return await upload(req, res, actor, audit, authorize);
 
       const id = Number(parts[3]);
       if (!Number.isInteger(id) || id < 1) throw new ReleaseError('invalid release id');
-      if (method === 'POST' && parts.length === 5 && parts[4] === 'activate') return await activate(res, id, actor, audit);
+      if (method === 'POST' && parts.length === 5 && parts[4] === 'activate') return await activate(res, id, actor, audit, authorize);
       if (method === 'DELETE' && parts.length === 4) return await remove(res, id, actor, audit);
       return send(res, 404, { error: 'not found' });
     } catch (e) {

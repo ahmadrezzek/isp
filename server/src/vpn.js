@@ -173,6 +173,7 @@ export function createVpnAccess(db, cfg, wg, log = console) {
     if (!currentDevice(account,device)) return {status:401,error:'device session revoked'};
     if (!entitled(account.id)) return {status:403,error:'no active licence for this account'};
 
+    if(db.prepare('SELECT 1 FROM routers WHERE public_key=? UNION SELECT 1 FROM wg_blocked WHERE pub=?').get(publicKey,publicKey))return {status:403,error:'key unavailable'};
     // Re-read after an awaited sync: it may have removed an unbound legacy row.
     const prior=db.prepare('SELECT p.*, EXISTS(SELECT 1 FROM vpn_bound_peers b WHERE b.id=p.id) AS bound FROM vpn_peers p WHERE public_key=?').get(publicKey);
     if(prior && (prior.account_id!==account.id || (prior.bound && prior.device_id!==device.id)))
