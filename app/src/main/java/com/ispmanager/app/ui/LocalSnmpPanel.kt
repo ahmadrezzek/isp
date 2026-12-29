@@ -30,6 +30,11 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
     val enabled=local && network!=null
     // A handover or leaving the panel invalidates credentials and results.
     key(network,local) {
+        var monitoring by remember { mutableStateOf(false) }
+        if(monitoring) {
+            LocalSnmpWatchPanel(targets,enabled,{monitoring=false},allowed)
+            return@key
+        }
         var target by remember { mutableStateOf<SnmpTarget?>(null) }
         var menu by remember { mutableStateOf(false) }
         var community by remember { mutableStateOf("") }
@@ -82,6 +87,9 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
         }
         Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Text(phrase("فحص SNMP المحلي","Local SNMP check"),fontSize=20.sp)
+            OutlinedButton(onClick={monitoring=true},enabled=enabled && !busy,modifier=Modifier.fillMaxWidth()){
+                Text(phrase("المراقبة الدورية والتنبيهات","Periodic monitoring and alerts"))
+            }
             if(!enabled) {
                 Text(phrase("يتاح SNMP فقط داخل الشبكة المحلية عبر Wi-Fi أو Ethernet، وليس VPN أو بيانات الهاتف.","SNMP is available only on the local Wi-Fi or Ethernet network, not VPN or mobile data."),color=Ui.Muted)
                 return@Column
