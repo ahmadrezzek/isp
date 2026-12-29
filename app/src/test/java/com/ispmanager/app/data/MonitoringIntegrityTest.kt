@@ -78,6 +78,8 @@ class MonitoringIntegrityTest {
             dishes=listOf(dish("down")))).map{it.kind})
         assertNull(base.copy(netwatchKnown=false).downSectors)
         assertNull(base.copy(sectors=listOf(sector("unknown"))).downSectors)
+        assertTrue(Monitor.diff(base,base.copy(sectors=listOf(sector("unknown")),dishes=listOf(dish("down")))).isEmpty())
+        assertFalse(sectorConfirmedUp(1,listOf(sector("unknown"))))
     }
 
     @Test fun duplicateAndDhcpAlertsRequireTwoValidReads() {

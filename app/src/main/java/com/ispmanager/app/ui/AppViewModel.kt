@@ -241,6 +241,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var wanSampleAt=0L
     val routerLatencyMs=MutableStateFlow<Long?>(null)
     val lastRefresh=MutableStateFlow<Long?>(null)
+    val netwatchKnown=MutableStateFlow(false)
     private val loadLock=kotlinx.coroutines.sync.Mutex()
     private val operationLock=kotlinx.coroutines.sync.Mutex()
     private var refreshing:RouterApi?=null
@@ -276,6 +277,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         outside.value = outsideNetwork
         apiCache = null
         resetWan()
+        netwatchKnown.value=false
+        lastRefresh.value=null
         monitor.value=emptyMap()
         monitorGateway.value=null
         gatewayAt=0L
@@ -1084,11 +1087,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val (sec, dish) = a.watchLists()
             if (apiCache?.second !== a) return
             downNow=sec.count{it.isDown}.takeIf{sec.all{it.isUp || it.isDown || it.status.equals("disabled",true)}}
+            netwatchKnown.value=true
             sectors.value = sec.sortedBy { it.num }
             dishes.value = dish
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
             // Keep the inventory, but do not present stale reachability as a current measurement.
             if(apiCache?.second===a){
+                netwatchKnown.value=false
                 sectors.value=sectors.value.map{it.copy(status="unknown")}
                 dishes.value=dishes.value.map{it.copy(status="unknown")}
             }
@@ -2078,33 +2083,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun tickDashboard() {
         val a=api() ?: run{wanCurrent.value=null;return}
         val setting=chosenWan()
+        val before=android.os.SystemClock.elapsedRealtime()
+        if(wanResolvedAt==0L || before-wanResolvedAt>=(if(wanName.value==null)10_000L else 60_000L)){
+            val resolved=com.ispmanager.app.data.optionalMonitoringRead{resolveWan(a).orEmpty()}?.takeIf{it.isNotBlank()}
+            if(apiCache?.second!==a || setting!=chosenWan())return
+            if(wanName.value!=resolved){
+                resetWan()
+                wanName.value=resolved
+            }
+            wanResolvedAt=before
+        }
+        val wan=wanName.value
+        val sample=wan?.let{com.ispmanager.app.data.optionalMonitoringRead{a.trafficNow(listOf(it))}?.get(it)}
+        if(apiCache?.second!==a || setting!=chosenWan() || wanName.value!=wan)return
+        val now=android.os.SystemClock.elapsedRealtime()
+        wanCurrent.value=sample
+        if(sample!=null){
+            wanSampleAt=now
+            wanPoints=(wanPoints+(now to sample)).takeLast(WAN_SAMPLES)
+        }else{
+            wanSampleAt=0L
+            // A missing sample may mean the default route changed; retry detection sooner, not every tick.
+            if(setting.isBlank() && wan!=null && now-wanResolvedAt>10_000L)wanResolvedAt=0L
+        }
+        wanPoints=wanPoints.filter{now-it.first in 0L..900_000L}
+        wanHistory.value=wanPoints.map{it.second}
         try {
-            val before=android.os.SystemClock.elapsedRealtime()
-            if(wanResolvedAt==0L || before-wanResolvedAt>60_000L || wanName.value==null){
-                val resolved=resolveWan(a)
-                if(apiCache?.second!==a || setting!=chosenWan())return
-                if(wanName.value!=resolved){
-                    resetWan()
-                    wanName.value=resolved
-                }
-                wanResolvedAt=before
-            }
-            val wan=wanName.value
-            val sample=if(wan==null)null else a.trafficNow(listOf(wan))[wan]
-            if(apiCache?.second!==a || setting!=chosenWan() || wanName.value!=wan)return
-            val now=android.os.SystemClock.elapsedRealtime()
-            wanCurrent.value=sample
-            if(sample!=null){
-                wanSampleAt=now
-                wanPoints=(wanPoints+(now to sample)).takeLast(WAN_SAMPLES)
-            }else{
-                // Re-detect a changed or removed automatic WAN interface on the next tick.
-                wanSampleAt=0L
-                wanResolvedAt=0L
-            }
-            wanPoints=wanPoints.filter{now-it.first in 0L..900_000L}
-            wanHistory.value=wanPoints.map{it.second}
-            if(dashTick%5==0){
+            if(dashTick%5==0 || resource.value==null || routerLatencyMs.value==null){
                 val start=android.os.SystemClock.elapsedRealtime()
                 val resourceSample=a.resources()
                 if(apiCache?.second!==a)return
@@ -2112,14 +2117,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 resource.value=resourceSample
                 updateTopUsers(a)
                 if(apiCache?.second!==a)return
+                dashError.value=null
             }
-            dashError.value=null
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:Exception){
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if(apiCache?.second!==a || setting!=chosenWan())return
-            wanCurrent.value=null;wanSampleAt=0L;wanResolvedAt=0L
+            if(apiCache?.second!==a)return
             routerLatencyMs.value=null
+            resource.value=null
+            topUsers.value=emptyList()
             dashError.value=when((e as? com.ispmanager.app.data.RouterException)?.code){
                 401->tr("Wrong username or password (401).")
                 403->tr("This user has no permission for that action (403).")
@@ -2174,8 +2180,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if(apiCache?.second!==a)return
             ports.value=items
             portHistory.value = emptyMap()
-            resource.readFor(a){a.resources()}
-            if(apiCache?.second===a)portError.value = null
+            val sample=com.ispmanager.app.data.optionalMonitoringRead{a.resources()}
+            if(apiCache?.second===a){resource.value=sample;portError.value=null}
         } catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch (e: Exception) {
             if(apiCache?.second===a)portError.value = e.message ?: tr("Cannot read ports")
@@ -2191,9 +2197,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val current=if(portTick%3==0 || old.any{!it.linkKnown} || old.isEmpty())a.listPorts() else old
             if(apiCache?.second!==a || ports.value!==old)return
             val running=current.filter{it.running && !it.disabled}.map{it.name}
-            val traffic=a.trafficNow(running)
+            val traffic=com.ispmanager.app.data.optionalMonitoringRead{a.trafficNow(running)}.orEmpty()
             if(apiCache?.second!==a || ports.value!==old)return
-            val ether=a.ethernetStatus(current.filter{it.type=="ether" && it.running && !it.disabled}.map{it.name})
+            val ether=com.ispmanager.app.data.optionalMonitoringRead{
+                a.ethernetStatus(current.filter{it.type=="ether" && it.running && !it.disabled}.map{it.name})
+            }.orEmpty()
             if(apiCache?.second!==a || ports.value!==old)return
             val history=portHistory.value.filterKeys{it in running}.toMutableMap()
             ports.value=current.map{p->
@@ -2204,7 +2212,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     trafficKnown=t!=null,linkKnown=true)
             }
             portHistory.value=history
-            if(++portTick%5==0)resource.readFor(a){a.resources()}
+            if(++portTick%5==0){
+                val sample=com.ispmanager.app.data.optionalMonitoringRead{a.resources()}
+                if(apiCache?.second===a)resource.value=sample
+            }
             if(apiCache?.second===a)portError.value=null
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(_:Exception){
@@ -2304,6 +2315,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun clearRouterData() {
         routerLatencyMs.value=null
         lastRefresh.value=null
+        netwatchKnown.value=false
         monitor.value=emptyMap()
         monitorGateway.value=null
         gatewayAt=0L

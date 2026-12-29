@@ -78,6 +78,7 @@ fun DashboardScreen(
 ) {
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val sectors by vm.sectors.collectAsStateWithLifecycle()
+    val netwatchKnown by vm.netwatchKnown.collectAsStateWithLifecycle()
     val dishes by vm.dishes.collectAsStateWithLifecycle()
     val res by vm.resource.collectAsStateWithLifecycle()
     val wan by vm.wanName.collectAsStateWithLifecycle()
@@ -138,10 +139,9 @@ fun DashboardScreen(
     }.joinToString(" · ").ifBlank{"0"}
 
 
-    val downSectors = sectors.filter { it.isDown }
-    val downNums = downSectors.map { it.num }.toSet()
+    val downSectors = sectors.filter { netwatchKnown && it.isDown }
     val byUser = subs.associateBy { it.username }
-    val lonelyDishes = dishes.filter { d -> d.isDown && (byUser[d.user]?.info?.sector).let { it == null || it !in downNums } }
+    val lonelyDishes = dishes.filter { d -> netwatchKnown && d.isDown && com.ispmanager.app.data.sectorConfirmedUp(byUser[d.user]?.info?.sector,sectors) }
     val almostFull = sectors.filter { s -> s.max > 0 && subs.count { it.info.sector == s.num }.toFloat() / s.max >= 0.9f }
 
     val dateText = today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale(language.code)))
@@ -254,7 +254,7 @@ fun DashboardScreen(
                     }
                 }
                 SectionCard {
-                    if(sectors.any{!it.isUp && !it.isDown && !it.status.equals("disabled",true)} ||
+                    if(!netwatchKnown || sectors.any{!it.isUp && !it.isDown && !it.status.equals("disabled",true)} ||
                         dishes.any{!it.isUp && !it.isDown && !it.status.equals("disabled",true)})
                         Text("Monitoring data incomplete",color=Ui.Warn,fontSize=12.sp)
                     line("Broadband", total.toString(), Ui.Primary, onOpenClients)
@@ -342,7 +342,7 @@ fun DashboardScreen(
                 }
                 if (lonelyDishes.isNotEmpty()) {
                     any = true
-                    AttentionRow(tr("%s dishes are not replying", lonelyDishes.size), tr("The sector itself is up"), Ui.Bad) { onOpenAlerts() }
+                    AttentionRow(tr("%s dishes are not replying", lonelyDishes.size), tr("Check individual devices"), Ui.Bad) { onOpenAlerts() }
                 }
                 if (unpaid.isNotEmpty()) {
                     any = true

@@ -3,6 +3,9 @@ package com.ispmanager.app.data
 import kotlinx.coroutines.CancellationException
 
 /** A failed read is unknown, not an empty device list. */
+internal fun sectorConfirmedUp(number:Int?,sectors:List<Sector>):Boolean =
+    number==null || sectors.singleOrNull{it.num==number}?.isUp==true
+
 internal suspend fun <T:Any> optionalMonitoringRead(read:suspend ()->T):T? =
     try{read()}catch(e:CancellationException){throw e}catch(_:Exception){null}
 
@@ -55,8 +58,6 @@ object Monitor {
             // RouterOS IDs can be reused and operators can change a host; only compare the same entry.
             fun sectors(snap:Snapshot)=snap.sectors.groupBy{it.num}.values.mapNotNull{it.singleOrNull()}
             val prevSectors=sectors(prev).associateBy{Triple(it.id,it.num,it.host)}
-            val downNow=sectors(cur).filter{it.isDown}.map{it.num}.toSet()
-            val downBefore=sectors(prev).filter{it.isDown}.map{it.num}.toSet()
             for(s in sectors(cur)){
                 val before=prevSectors[Triple(s.id,s.num,s.host)] ?: continue
                 val suffix=if(s.name.isNotBlank() && s.name!="-")" · ${s.name}" else ""
@@ -69,8 +70,8 @@ object Monitor {
             for(d in dishes(cur)){
                 val before=prevDishes[Triple(d.id,d.user,d.host)] ?: continue
                 val (label,sector)=cur.subs[d.user] ?: (d.user to null)
-                if(d.isDown && before.isUp && (sector==null || sector !in downNow))out+=AlertEvent(now,"dish_down",listOf(label,d.host))
-                else if(d.isUp && before.isDown && (sector==null || sector !in downBefore))out+=AlertEvent(now,"dish_up",listOf(label,d.host))
+                if(d.isDown && before.isUp && sectorConfirmedUp(sector,cur.sectors))out+=AlertEvent(now,"dish_down",listOf(label,d.host))
+                else if(d.isUp && before.isDown && sectorConfirmedUp(sector,prev.sectors))out+=AlertEvent(now,"dish_up",listOf(label,d.host))
             }
         }
         if(prev.portsKnown && cur.portsKnown){
