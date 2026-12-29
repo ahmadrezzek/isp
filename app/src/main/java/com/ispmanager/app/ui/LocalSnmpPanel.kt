@@ -17,7 +17,7 @@ import com.ispmanager.app.data.*
 import kotlinx.coroutines.*
 
 @Composable
-internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, onEvidence:(DoctorSnmpEvidence)->Unit, allowed:()->Boolean) {
+internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, onEvidence:(DoctorSnmpEvidence)->Unit, initialHost:String?=null, allowed:()->Boolean) {
     val context=LocalContext.current
     val owner=LocalLifecycleOwner.current
     val currentAllowed by rememberUpdatedState(allowed)
@@ -34,14 +34,14 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, onEvidence:
         var monitoring by remember { mutableStateOf(false) }
         when {
             monitoring -> LocalSnmpWatchPanel(targets,enabled,!legacy,{monitoring=false},onEvidence,allowed)
-            else -> key(legacy) { LocalSnmpLegacyPanel(targets,enabled,network,!legacy,{legacy=!legacy},{monitoring=true},onEvidence,allowed) }
+            else -> key(legacy) { LocalSnmpLegacyPanel(targets,enabled,network,!legacy,{legacy=!legacy},{monitoring=true},onEvidence,allowed,initialHost) }
         }
     }
 }
 
 @Composable
 private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,network:android.net.Network?,
-    encrypted:Boolean,onV3:()->Unit,onMonitoring:()->Unit,onEvidence:(DoctorSnmpEvidence)->Unit,allowed:()->Boolean) {
+    encrypted:Boolean,onV3:()->Unit,onMonitoring:()->Unit,onEvidence:(DoctorSnmpEvidence)->Unit,allowed:()->Boolean,initialHost:String?) {
     val context=LocalContext.current
     val owner=LocalLifecycleOwner.current
     val currentAllowed by rememberUpdatedState(allowed)
@@ -51,7 +51,7 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
         }
         return
     }
-    var target by remember { mutableStateOf<SnmpTarget?>(null) }
+    var target by remember { mutableStateOf(targets.firstOrNull{it.host==initialHost}) }
     var menu by remember { mutableStateOf(false) }
     var community by remember(encrypted) { mutableStateOf("") }
     var user by remember(encrypted){mutableStateOf("")}
@@ -65,7 +65,7 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
     var result by remember { mutableStateOf<SnmpReport?>(null) }
     var includePorts by remember { mutableStateOf(true) }
     var includeNeighbors by remember { mutableStateOf(true) }
-    var includeDiagnostics by remember { mutableStateOf(false) }
+    var includeDiagnostics by remember { mutableStateOf(initialHost!=null) }
     var error by remember { mutableStateOf(false) }
     var batch by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf(setOf<String>()) }
@@ -102,6 +102,7 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
                     val device=checkNotNull(selected)
                     val report=readSnmpSession(context,device.host,credentials,includePorts,includeNeighbors,includeDiagnostics,::validRoute)
                     if(validRoute())onEvidence(DoctorSnmpEvidence(device,report,android.os.SystemClock.elapsedRealtime(),encrypted,sessionNetwork.networkHandle))
+                    if(!validRoute())throw CancellationException("Local route changed")
                     result=report
                 }
                 error=false
@@ -174,12 +175,14 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
             val graph=remember(observations){snmpTopology(observations)}
             val layout=remember(graph){snmpTopologyLayout(graph)}
             val byId=remember(graph){graph.nodes.associateBy{it.id}}
-            val lines=remember(graph){graph.edges.map{if(it.from<it.to)it.from to it.to else it.to to it.from}.distinct()}
-            Text(phrase("الخريطة المكتشفة","Discovered topology"),fontSize=18.sp)
+            val lines=remember(graph,layout){snmpCrossLinks(graph,layout)}
+            Text(phrase("شجرة الربط المكتشفة","Discovered link tree"),fontSize=18.sp)
             MapViewport(layout,{byId[it.id]?.responded==true},false,{},Modifier.height(420.dp),lines,{n->
                 when(byId[n.id]?.responded){true->Ui.Good;false->Ui.Bad;null->Ui.Muted}
-            },graphMode=true)
-            Text(phrase("أخضر: استجاب لـ SNMP • أحمر: لم يستجب • رمادي: جار غير مفحوص.","Green: SNMP response • Red: no response • Gray: unprobed neighbor."),fontSize=12.sp,color=Ui.Muted)
+            },graphMode=true,nodeSubtitle={byId[it.id]?.host.orEmpty()},onNode={n->
+                targets.firstOrNull{it.host==n.id}?.let{t->target=t;batch=false;observations=emptyList();error=false;trigger=0;includeDiagnostics=true}
+            })
+            Text(phrase("أخضر: قراءة مؤكدة • أحمر: لم تنجح القراءة • رمادي: جار غير مفحوص. الخطوط المتقطعة علاقات إضافية، والجذور المستقلة لا تعني وجود رابط.","Green: confirmed read • Red: read failed • Gray: unprobed neighbor. Dashed lines are extra links; separate roots are not connected."),fontSize=12.sp,color=Ui.Muted)
             if(observations.any{it.report==null || it.report.neighborsIncomplete})
                 Text(phrase("الاكتشاف جزئي: بعض الأجهزة أو العلاقات لم تُقرأ.","Partial discovery: some devices or links could not be read."),color=Ui.Muted)
             if(graph.edges.isEmpty())Text(phrase("لم تُقرأ علاقات LLDP.","No LLDP links read."))
@@ -191,6 +194,9 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
         if(error) Text(phrase("لا توجد استجابة SNMP مؤكدة. افحص الإعدادات وصلاحية القراءة والاتصال.","No confirmed SNMP response. Check settings, read access and connectivity."),color=Ui.Bad)
         result?.let{report->
             val it=report.identity
+            Text(phrase("تمت القراءة من الجهاز عبر SNMP","Read from device via SNMP"),color=Ui.Good,fontSize=16.sp)
+            Text(phrase("العنوان: ","Address: ")+(selected?.host.orEmpty()),color=Ui.Muted,fontSize=12.sp)
+            Text(phrase("— تعني قيمة غير متاحة وليست صفراً.","— means unavailable, not zero."),color=Ui.Muted,fontSize=12.sp)
             Text(phrase("اسم الجهاز","Device name")+": "+it.name.ifBlank{"—"})
             Text(phrase("الوصف","Description")+": "+it.description.ifBlank{"—"})
             Text(phrase("مدة التشغيل","Uptime")+": "+(it.uptimeTicks?.let{t->"${t/100/3600}h ${t/100/60%60}m"}?:"—"))
@@ -220,6 +226,7 @@ private fun LocalSnmpLegacyPanel(targets:List<SnmpTarget>,enabled:Boolean,networ
                 if(report.neighborsIncomplete)Text(phrase("نتائج LLDP جزئية أو غير متاحة.","LLDP results partial or unavailable."),color=Ui.Muted)
                 Text(phrase("علاقات أبلغ عنها الجهاز؛ لا تؤكد حالة الاتصال ولا تغير الخريطة المحفوظة.","Device-reported links; not live reachability and do not change the saved map."),color=Ui.Muted,fontSize=12.sp)
             }
+            if(report.portsRequested && report.ports.isEmpty()) Text(phrase("لم تُقرأ أي واجهة من IF-MIB.","No IF-MIB interfaces were read."),color=Ui.Muted)
             if(report.portsIncomplete) Text(phrase("قراءة المنافذ جزئية أو غير متاحة.","Interface scan partial or unavailable."),color=Ui.Muted)
             if(report.ports.isNotEmpty()) {
                 HorizontalDivider()

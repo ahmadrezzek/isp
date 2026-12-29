@@ -24,7 +24,7 @@ internal data class SnmpPort(val index:Int,val name:String,val operational:Int?,
 internal data class SnmpNeighbor(val localPort:Int,val localLabel:String,val remoteName:String,val remotePort:String,val chassisId:String,val chassisKey:String?=null)
 internal data class SnmpReport(val identity:SnmpIdentity,val ports:List<SnmpPort>,val portsIncomplete:Boolean,
     val neighbors:List<SnmpNeighbor> = emptyList(),val neighborsIncomplete:Boolean = false,val neighborsRequested:Boolean = false,val localChassisKey:String?=null,
-    val diagnostics:SnmpDiagnostics?=null)
+    val diagnostics:SnmpDiagnostics?=null,val portsRequested:Boolean=false)
 internal val lldpChassisOid=snmpOid(1,0,8802,1,1,2,1,4,1,1,5)
 internal fun lldpRowIndex(oid:ByteArray):List<Long>? {
     val base=lldpChassisOid
@@ -248,40 +248,20 @@ internal suspend fun readLocalSnmpReport(context:Context,host:String,community:S
 
 internal suspend fun collectSnmpReport(includePorts:Boolean,includeNeighbors:Boolean,includeDiagnostics:Boolean,
     guard:suspend ()->Unit,request:suspend (List<ByteArray>,Boolean)->List<SnmpValue>):SnmpReport {
-    suspend fun query(oids:List<ByteArray>,next:Boolean=false)=request(oids,next)
+    suspend fun query(oids:List<ByteArray>,next:Boolean=false):List<SnmpValue> {
+        guard()
+        val values=request(oids,next)
+        check(values.size==oids.size)
+        if(!next)check(oids.indices.all{values[it].oid.contentEquals(oids[it])})
+        return values
+    }
     val identity=SnmpGet.identity(query(SnmpGet.oids))
+    check(identity.name.isNotBlank() || identity.description.isNotBlank() || identity.uptimeTicks!=null) {
+        "SNMP returned no readable system data"
+    }
     val neighbors=mutableListOf<SnmpNeighbor>()
     var neighborsIncomplete=false
     var localChassisKey:String?=null
-    if(includeNeighbors) {
-        var cursor=lldpChassisOid
-        val seen=mutableSetOf<List<Long>>()
-        try {
-            val localIdentity=query(listOf(snmpOid(1,0,8802,1,1,2,1,3,1,0),snmpOid(1,0,8802,1,1,2,1,3,2,0)))
-            localChassisKey=lldpChassisKey(localIdentity[0].unsigned(2),localIdentity[1])
-            while(neighbors.size<16) {
-                val v=query(listOf(cursor),true).single()
-                if(v.tag==0x82)break
-                val index=lldpRowIndex(v.oid) ?: break
-                check(seen.add(index) && v.tag==4)
-                val suffix=v.oid.copyOfRange(lldpChassisOid.size,v.oid.size)
-                val local=index[1].toInt()
-                // LLDP port numbers are NOT necessarily IF-MIB ifIndex values.
-                val row=query(listOf(
-                    lldpRemoteOid(4,suffix),lldpRemoteOid(6,suffix),lldpRemoteOid(7,suffix),
-                    lldpRemoteOid(8,suffix),lldpRemoteOid(9,suffix),
-                    snmpOid(1,0,8802,1,1,2,1,3,7,1,3,local),
-                    snmpOid(1,0,8802,1,1,2,1,3,7,1,4,local)))
-                val chassis=lldpIdentifier(v,row[0].unsigned(2)==4L)
-                val remotePort=row[3].text().ifBlank{lldpIdentifier(row[2],row[1].unsigned(2)==3L)}
-                val localPort=row[6].text().ifBlank{lldpIdentifier(row[5],false)}.ifBlank{"LLDP #"+local}
-                neighbors+=SnmpNeighbor(local,localPort,row[4].text().ifBlank{chassis.ifBlank{"—"}},remotePort,chassis,lldpChassisKey(row[0].unsigned(2),v))
-                cursor=v.oid
-            }
-            if(neighbors.size==16)neighborsIncomplete=true
-        } catch(e:CancellationException){throw e}
-        catch(_:Exception){neighborsIncomplete=true}
-    }
     val ports=mutableListOf<SnmpPort>()
     var incomplete=false
     if(includePorts) {
@@ -294,12 +274,14 @@ internal suspend fun collectSnmpReport(includePorts:Boolean,includeNeighbors:Boo
                 val index=snmpPortIndex(ifIndexOid,v.oid) ?: break
                 check(index>previous && v.unsigned(2)==index.toLong())
                 val row=query(portOids(index))
-                ports+=SnmpPort(index,row[0].text().ifBlank{row[1].text().ifBlank{"#"+index}},
-                    row[2].unsigned(2)?.toInt(),row[3].unsigned(2)?.toInt(),
+                val oper=row[2].unsigned(2)?.toInt()?.takeIf{it in 1..7}
+                val admin=row[3].unsigned(2)?.toInt()?.takeIf{it in 1..3}
+                if(oper==null || admin==null)incomplete=true
+                ports+=SnmpPort(index,row[0].text().ifBlank{row[1].text().ifBlank{"#"+index}},oper,admin,
                     snmpCapacity(row[4].unsigned(0x42),row[5].unsigned(0x42)))
                 cursor=v.oid;previous=index
             }
-            if(ports.size==32)incomplete=true
+            if(ports.isEmpty() || ports.size==32)incomplete=true
         } catch(e:CancellationException){throw e}
         catch(_:Exception){incomplete=true}
     }
@@ -339,6 +321,23 @@ internal suspend fun collectSnmpReport(includePorts:Boolean,includeNeighbors:Boo
             snmpOid(1,3,6,1,4,1,41112,1,4,5,1,2),snmpOid(1,3,6,1,4,1,41112,1,4,5,1,8))
         radioRows("MikroTik",snmpOid(1,3,6,1,4,1,14988,1,1,1,1,1,4),
             snmpOid(1,3,6,1,4,1,14988,1,1,1,1,1,5),null)
+        // MikroTik AP-mode radio table: noise and SSID, not an invented client RSSI.
+        val apNoise=snmpOid(1,3,6,1,4,1,14988,1,1,1,3,1,9)
+        val apSsid=snmpOid(1,3,6,1,4,1,14988,1,1,1,3,1,4)
+        var apCursor=apNoise
+        var apPrevious=0
+        for(i in 0 until 8){
+            val noise=optional(listOf(apCursor),true)?.singleOrNull() ?: break
+            if(noise.tag==0x82)break
+            val idx=snmpPortIndex(apNoise,noise.oid) ?: break
+            if(idx<=apPrevious){partial=true;break}
+            val suffix=noise.oid.copyOfRange(apNoise.size,noise.oid.size)
+            val ssid=optional(listOf(apSsid+suffix))?.singleOrNull()?.text().orEmpty()
+            val floor=noise.signed()?.takeIf{it in -150..-1}
+            if(floor!=null || ssid.isNotBlank())radios+=SnmpRadioReading("MikroTik AP",idx,ssid,null,floor)
+            apPrevious=idx;apCursor=noise.oid
+            if(i==7)partial=true
+        }
         // Sample a small bounded set of active interfaces, using 64-bit octet counters.
         suspend fun sample(index:Int):SnmpCounterSample? {
             val row=optional(listOf(snmpOid(1,3,6,1,2,1,31,1,1,1,6,index),
@@ -352,20 +351,54 @@ internal suspend fun collectSnmpReport(includePorts:Boolean,includeNeighbors:Boo
             val selected=active.take(8)
             val first=mutableMapOf<Int,SnmpCounterSample>()
             for(port in selected)sample(port.index)?.let{first[port.index]=it}
+            if(selected.isNotEmpty() && first.isEmpty())partial=true
             if(first.isNotEmpty()){
                 delay(2000)
                 for(port in selected){
-                    val a=first[port.index] ?: continue
-                    val b=sample(port.index) ?: continue
+                    val a=first[port.index]
+                    val b=sample(port.index)
+                    if(a==null || b==null){partial=true;continue}
                     val rx=snmpRate(a,b,true)
                     val tx=snmpRate(a,b,false)
+                    if(rx==null || tx==null)partial=true
                     val at=ports.indexOfFirst{it.index==port.index}
                     ports[at]=ports[at].copy(rxBps=rx,txBps=tx)
                 }
             }
         }
+        if(temperature==null && voltage==null && radios.isEmpty())partial=true
         diagnostics=SnmpDiagnostics(temperature,voltage,radios,partial,includePorts)
     }
+    if(includeNeighbors) {
+        var cursor=lldpChassisOid
+        val seen=mutableSetOf<List<Long>>()
+        try {
+            val localIdentity=query(listOf(snmpOid(1,0,8802,1,1,2,1,3,1,0),snmpOid(1,0,8802,1,1,2,1,3,2,0)))
+            localChassisKey=lldpChassisKey(localIdentity[0].unsigned(2),localIdentity[1])
+            if(localChassisKey==null)neighborsIncomplete=true
+            while(neighbors.size<16) {
+                val v=query(listOf(cursor),true).single()
+                if(v.tag==0x82)break
+                val index=lldpRowIndex(v.oid) ?: break
+                check(seen.add(index) && v.tag==4)
+                val suffix=v.oid.copyOfRange(lldpChassisOid.size,v.oid.size)
+                val local=index[1].toInt()
+                // LLDP port numbers are NOT necessarily IF-MIB ifIndex values.
+                val row=query(listOf(
+                    lldpRemoteOid(4,suffix),lldpRemoteOid(6,suffix),lldpRemoteOid(7,suffix),
+                    lldpRemoteOid(8,suffix),lldpRemoteOid(9,suffix),
+                    snmpOid(1,0,8802,1,1,2,1,3,7,1,3,local),
+                    snmpOid(1,0,8802,1,1,2,1,3,7,1,4,local)))
+                val chassis=lldpIdentifier(v,row[0].unsigned(2)==4L)
+                val remotePort=row[3].text().ifBlank{lldpIdentifier(row[2],row[1].unsigned(2)==3L)}
+                val localPort=row[6].text().ifBlank{lldpIdentifier(row[5],false)}.ifBlank{"LLDP #"+local}
+                neighbors+=SnmpNeighbor(local,localPort,row[4].text().ifBlank{chassis.ifBlank{"—"}},remotePort,chassis,lldpChassisKey(row[0].unsigned(2),v))
+                cursor=v.oid
+            }
+            if(neighbors.size==16)neighborsIncomplete=true
+        } catch(e:CancellationException){throw e}
+        catch(_:Exception){neighborsIncomplete=true}
+    }
     guard()
-    return SnmpReport(identity,ports,incomplete,neighbors,neighborsIncomplete,includeNeighbors,localChassisKey,diagnostics)
+    return SnmpReport(identity,ports,incomplete,neighbors,neighborsIncomplete,includeNeighbors,localChassisKey,diagnostics,includePorts)
 }

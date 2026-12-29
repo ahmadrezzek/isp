@@ -30,4 +30,15 @@ class SnmpTopologyTest {
         assertEquals(false,g.nodes.single{it.id==b.target.host}.responded)
         assertNull(g.nodes.single{it.id=="chassis:4:cc"}.responded)
     }
+    @Test fun treeSeparatesUnconnectedRootsAndRetainsCrossLinks() {
+        val a=row("10.0.0.1","A","4:aa",listOf(neighbor("B","4:bb"),neighbor("C","4:cc")))
+        val b=row("10.0.0.2","B","4:bb",listOf(neighbor("C","4:cc")))
+        val c=row("10.0.0.3","C","4:cc")
+        val d=row("10.0.0.4","D","4:dd")
+        val graph=snmpTopology(listOf(a,b,c,d))
+        val layout=snmpTopologyLayout(graph)
+        assertEquals(2,layout.nodes.count{it.parent==null})
+        assertEquals(a.target.host,layout.nodes.single{it.id==c.target.host}.parent)
+        assertEquals(listOf(b.target.host to c.target.host),snmpCrossLinks(graph,layout))
+    }
 }

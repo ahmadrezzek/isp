@@ -123,38 +123,80 @@ internal data class MapLayout(val nodes: List<MapNode>, val width: Float, val he
 
 /** Only topology determines placement. Status refreshes never move a node. */
 internal fun networkMapLayout(rootName: String, towers: List<MapTower>, sectors: List<MapSector>, receivers: List<MapReceiver> = emptyList()): MapLayout {
-    data class Entry(val id: String, val name: String, val kind: MapKind, val parent: String?)
-    val entries = mutableListOf(Entry(MAP_ROOT, rootName, MapKind.ROOT, null))
+    val entries = mutableListOf(MapNode(MAP_ROOT, rootName, MapKind.ROOT, null, 0f, 0f))
     val valid = towers.distinctBy { it.id }.filter { mapParentAllowed(towers, it.id, it.parent) }
     valid.forEach { t ->
-        entries += Entry("tx:${t.id}", t.txName, MapKind.TX, if (t.parent == MAP_ROOT) MAP_ROOT else "tower:${t.parent}")
-        entries += Entry("rx:${t.id}", t.rxName, MapKind.RX, "tx:${t.id}")
-        entries += Entry("tower:${t.id}", t.name, MapKind.TOWER, "rx:${t.id}")
+        entries += MapNode("tx:${t.id}", t.txName, MapKind.TX, if (t.parent == MAP_ROOT) MAP_ROOT else "tower:${t.parent}", 0f, 0f)
+        entries += MapNode("rx:${t.id}", t.rxName, MapKind.RX, "tx:${t.id}", 0f, 0f)
+        entries += MapNode("tower:${t.id}", t.name, MapKind.TOWER, "rx:${t.id}", 0f, 0f)
     }
     sectors.distinctBy { it.key }.sortedBy { it.key }.forEach { s ->
         val tower = valid.firstOrNull { s.key in it.sectors }
-        entries += Entry("sector:${s.key}", s.name, MapKind.SECTOR, tower?.let { "tower:${it.id}" } ?: MAP_ROOT)
+        entries += MapNode("sector:${s.key}", s.name, MapKind.SECTOR, tower?.let { "tower:${it.id}" } ?: MAP_ROOT, 0f, 0f)
     }
     val sectorKeys = sectors.map { it.key }.toSet()
     val linkHosts = valid.flatMap { listOf(it.txIp,it.rxIp,it.towerIp) }.toSet()
     receivers.distinctBy { it.key }.filterNot { it.host in linkHosts }.forEach { r ->
-        entries += Entry("receiver:${r.key}", r.name, MapKind.RECEIVER,
-            r.sectorKey?.takeIf { it in sectorKeys }?.let { "sector:$it" } ?: MAP_ROOT)
+        entries += MapNode("receiver:${r.key}", r.name, MapKind.RECEIVER,
+            r.sectorKey?.takeIf { it in sectorKeys }?.let { "sector:$it" } ?: MAP_ROOT, 0f, 0f)
     }
-    val children = entries.groupBy { it.parent }
+    return layoutMapForest(entries)
+}
+
+/** Align parents above their own children; separate unrelated roots without fabricating links. */
+internal fun layoutMapForest(entries: List<MapNode>): MapLayout {
+    val rows = entries.distinctBy { it.id }
+    val children = rows.groupBy { it.parent }
     val nodes = mutableListOf<MapNode>()
+    val seen = mutableSetOf<String>()
     var leaf = 0
     var depthMax = 0
-    fun place(e: Entry, depth: Int): Float {
+    fun place(e: MapNode, depth: Int): Float {
+        seen.add(e.id)
         depthMax = maxOf(depthMax, depth)
-        val kids = children[e.id].orEmpty()
-        val x = if (kids.isEmpty()) 80f + 160f * leaf++ else {
-            val xs = kids.map { place(it, depth + 1) }
-            (xs.first() + xs.last()) / 2f
-        }
-        nodes += MapNode(e.id, e.name, e.kind, e.parent, x, 48f + depth * 96f)
+        val xs = children[e.id].orEmpty().filter { it.id !in seen }.map { place(it, depth + 1) }
+        val x = if (xs.isEmpty()) 90f + 180f * leaf++ else (xs.first() + xs.last()) / 2f
+        nodes += e.copy(x = x, y = 54f + depth * 126f)
         return x
     }
-    place(entries.first(), 0)
-    return MapLayout(nodes, maxOf(160f, leaf * 160f), 96f + depthMax * 96f)
+    val ids = rows.map { it.id }.toSet()
+    rows.filter { it.parent == null || it.parent !in ids }.forEach { place(it, 0) }
+    return MapLayout(nodes, maxOf(180f, leaf * 180f), 108f + depthMax * 126f)
+}
+
+internal data class MapTreeRow(val node: MapNode, val depth: Int, val childCount: Int)
+
+/** Preorder for the accessible expandable list. Collapsed descendants are not rendered. */
+internal fun mapTreeRows(layout: MapLayout, collapsed: Set<String>): List<MapTreeRow> {
+    val children = layout.nodes.groupBy { it.parent }
+    val rows = mutableListOf<MapTreeRow>()
+    val seen = mutableSetOf<String>()
+    val ids = layout.nodes.map { it.id }.toSet()
+    fun visit(n: MapNode, depth: Int) {
+        if (!seen.add(n.id)) return
+        val kids = children[n.id].orEmpty()
+        rows += MapTreeRow(n, depth, kids.size)
+        if (n.id !in collapsed) kids.forEach { visit(it, depth + 1) }
+    }
+    layout.nodes.filter { it.parent == null || it.parent !in ids }.forEach { visit(it, 0) }
+    return rows
+}
+
+internal fun mapNodeHosts(rootHost: String?, towers: List<MapTower>, sectors: List<MapSector>, receivers: List<MapReceiver>): Map<String,String> = buildMap {
+    rootHost?.takeIf { mapIpv4(it) }?.let { put(MAP_ROOT, it) }
+    towers.forEach { t ->
+        put("tx:"+t.id, t.txIp); put("rx:"+t.id, t.rxIp)
+        if (t.towerIp.isNotBlank()) put("tower:"+t.id, t.towerIp)
+    }
+    sectors.forEach { put("sector:"+it.key, it.key.substringAfter('|')) }
+    receivers.forEach { put("receiver:"+it.key, it.host) }
+}
+
+/** A successful local SNMP response is evidence, but does not conceal conflicting reachability. */
+internal fun mapNodeReach(id: String, evidence: Map<String,DoctorReach>, groups: Set<String>,
+    nodeHosts: Map<String,String>, snmp: List<DoctorSnmpEvidence>): DoctorReach {
+    val key = if (id in groups) "rx:"+id.substringAfter(':') else id
+    val reach = evidence[key] ?: DoctorReach.UNKNOWN
+    val responded = nodeHosts[key]?.let { host -> snmp.any { it.target.host == host } } == true
+    return if (!responded) reach else if (reach == DoctorReach.DOWN) DoctorReach.UNKNOWN else DoctorReach.UP
 }
