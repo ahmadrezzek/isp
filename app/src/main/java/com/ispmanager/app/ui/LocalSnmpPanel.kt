@@ -30,6 +30,11 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
     val enabled=local && network!=null
     // A handover or leaving the panel invalidates credentials and results.
     key(network,local) {
+        var legacy by remember { mutableStateOf(false) }
+        if(!legacy) {
+            LocalSnmpV3Panel(targets,enabled,{legacy=true},allowed)
+            return@key
+        }
         var monitoring by remember { mutableStateOf(false) }
         if(monitoring) {
             LocalSnmpWatchPanel(targets,enabled,{monitoring=false},allowed)
@@ -86,7 +91,8 @@ internal fun LocalSnmpPanel(targets:List<SnmpTarget>, local:Boolean, allowed:()-
             }
         }
         Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            Text(phrase("فحص SNMP المحلي","Local SNMP check"),fontSize=20.sp)
+            Text(phrase("فحص SNMPv2c المحلي","Local SNMPv2c check"),fontSize=20.sp)
+            TextButton(onClick={legacy=false},enabled=!busy){Text(phrase("العودة إلى SNMPv3 المشفر","Return to encrypted SNMPv3"))}
             OutlinedButton(onClick={monitoring=true},enabled=enabled && !busy,modifier=Modifier.fillMaxWidth()){
                 Text(phrase("المراقبة الدورية والتنبيهات","Periodic monitoring and alerts"))
             }
