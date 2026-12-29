@@ -18,7 +18,7 @@ object CommentCodec {
     private const val MAX_LENGTH = 250
 
     fun fmtFee(d: Double): String =
-        if (d % 1.0 == 0.0) d.toLong().toString() else d.toString()
+        if(d.isFinite())java.math.BigDecimal.valueOf(d).stripTrailingZeros().toPlainString() else d.toString()
 
     fun parse(comment: String): PayInfo {
         var name = ""

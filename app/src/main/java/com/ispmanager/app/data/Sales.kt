@@ -126,9 +126,9 @@ class SalesStore private constructor(context: Context, router:String?) {
     fun recordCards(list: List<HotspotCard>): List<SaleEntry> {
         val entries = list.mapNotNull { c ->
             val first = c.firstTime ?: return@mapNotNull null
-            val price = CardCodec.priceNumber(c.price)?.takeIf{validBillingAmount(it)} ?: return@mapNotNull null
-            val unit=CardCodec.priceUnit(c.price)
-            if(unit.isNotEmpty() && !validUnit(unit))return@mapNotNull null
+            val parsed = parsePrice(c.price,"¤") ?: return@mapNotNull null
+            val price=parsed.amount
+            val unit=parsed.unit.takeUnless{it=="¤"}.orEmpty()
             SaleEntry("hs:" + c.name + ":" + c.batch, first.toLocalDate().toString(), SaleEntry.HOTSPOT, price, c.name,unit)
         }
         return addNew(entries)

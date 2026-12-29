@@ -86,6 +86,8 @@ fun DashboardScreen(
     val error by vm.dashError.collectAsStateWithLifecycle()
     val language by vm.language.collectAsStateWithLifecycle()
     val salesList by vm.sales.collectAsStateWithLifecycle()
+    val pendingBilling by vm.pendingBilling.collectAsStateWithLifecycle()
+    val ledgerIssue by vm.salesLedgerIssue.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val owner = LocalLifecycleOwner.current
     val route by vm.routeState.collectAsStateWithLifecycle()
@@ -126,8 +128,12 @@ fun DashboardScreen(
     val unpaid = active.filter { payStatus(it.info).kind == PayKind.UNPAID }
     val dueSoon = active.count { payStatus(it.info).kind == PayKind.SOON }
     val amounts=active.groupBy{it.info.currency}.map{(unit,rows)->
-        val paid=rows.filter{it.info.isPaid(today.year,today.monthValue)==true}.sumOf{it.info.net?:0.0}
-        com.ispmanager.app.data.priced(paid,unit)+" / "+com.ispmanager.app.data.priced(rows.sumOf{it.info.net?:0.0},unit)
+        fun total(items:List<com.ispmanager.app.data.Subscriber>):String {
+            val number=items.mapNotNull{it.info.net}.fold(java.math.BigDecimal.ZERO){sum,value->sum.add(java.math.BigDecimal.valueOf(value))}
+                .stripTrailingZeros().toPlainString()
+            return if(unit=="$")"$"+number else number+" "+unit
+        }
+        total(rows.filter{it.info.isPaid(today.year,today.monthValue)==true})+" / "+total(rows)
     }.joinToString(" · ").ifBlank{"0"}
 
 
@@ -249,7 +255,8 @@ fun DashboardScreen(
                     line("Online now", online.toString(), Ui.Good, onOpenClients)
                     line("Offline", offline.toString() + " · " + tr("%s disabled", disabled), Ui.Bad, onOpenClients)
                     line("Unpaid", unpaid.size.toString() + " · " + tr("%s due soon", dueSoon), Ui.Warn, onOpenClients)
-                    line("Collected", amounts, Ui.Primary, onOpenSales)
+                    line("Current month paid / total", amounts, Ui.Primary, onOpenSales)
+                    if(pendingBilling!=null || ledgerIssue)Text(phrase("تنبيه: دفتر التحصيل بحاجة إلى مراجعة.","Sales ledger needs review."),color=Ui.Bad,fontSize=12.sp,modifier=Modifier.clickable(onClick=onOpenSales))
                     line("Today's sales", tr("%s payments", bb.size) + " · " + totals(bb), Ui.Primary, onOpenSales)
                 }
                 SectionCard {

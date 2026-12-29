@@ -59,8 +59,18 @@ fun FormScreen(
     val profiles by vm.profiles.collectAsStateWithLifecycle()
     val sectors by vm.sectors.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
-    val existing = id?.let { key -> subs.firstOrNull { it.id == key } }
-    val isNew = existing == null
+    val activeRouter by vm.activeId.collectAsStateWithLifecycle()
+    val formRouter=remember(id){activeRouter}
+    // Freeze the original row. A background refresh must not authorize overwriting fields from a stale form.
+    val existing = remember(id){id?.let { key -> subs.firstOrNull { it.id == key } }}
+    val isNew = id == null
+    if(activeRouter!=formRouter || !isNew && existing==null){
+        Column(Modifier.fillMaxSize()){
+            Bar("Edit subscriber",onBack=onBack)
+            Text(if(vm.language.value==com.ispmanager.app.data.Lang.AR)"تغير الراوتر أو اختفى المشترك. ارجع وافتح السجل من جديد." else "Router or subscriber changed. Go back and open the record again.",modifier=Modifier.padding(16.dp),color=Ui.Bad)
+        }
+        return
+    }
 
     var name by remember { mutableStateOf(existing?.info?.name.orEmpty()) }
     var phone by remember { mutableStateOf(existing?.info?.phone.orEmpty()) }
@@ -164,6 +174,7 @@ fun FormScreen(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     error = when {
+                        vm.activeId.value!=formRouter -> if(vm.language.value==com.ispmanager.app.data.Lang.AR)"تغير الراوتر. أعد فتح النموذج." else "Router changed; reopen the form."
                         username.isBlank() -> tr("Enter a username.")
                         isNew && password.isBlank() -> tr("Enter a password.")
                         profile.isBlank() -> tr("Choose a speed profile.")

@@ -1129,6 +1129,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         require(f.fee.isBlank() || com.ispmanager.app.data.parsePrice(f.fee)!=null){"Invalid fee"}
         require(com.ispmanager.app.data.validBillingInput(f.discount)){"Invalid discount"}
         require(f.day.isBlank() || f.day.toIntOrNull()?.let{it in 1..31}==true){"Invalid payment day"}
+        check(a.listSecrets().none{it.optString("name")==f.username.trim()}){phrase("اسم المشترك موجود مسبقاً.","Subscriber username already exists.")}
         a.addSecret(
             f.username.trim(), f.password, f.profile,
             withBillingIdentity(com.ispmanager.app.data.checkedSubscriberComment(f.toInfo(null))), !f.enabled
@@ -1146,6 +1147,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if(f.username.trim()!=s.username && billingIdentity(s.rawComment)==null)check(!salesStore.hasLegacyPayments(s.username)){
             phrase("لا يمكن تغيير اسم دخول مشترك له تحصيلات قديمة مرتبطة باسمه دون مراجعة دفتر التحصيل.","Cannot rename a subscriber with legacy username-linked sales without reviewing the ledger.")
         }
+        if(f.username.trim()!=s.username)check(a.listSecrets().none{it.optString("name")==f.username.trim()}){phrase("اسم المشترك موجود مسبقاً.","Subscriber username already exists.")}
         val fields = mutableMapOf(
             "name" to f.username.trim(),
             "profile" to f.profile,

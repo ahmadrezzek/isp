@@ -92,6 +92,7 @@ internal fun validateBillingHistory(raw:String) {
                 "currency"->require(validUnit(value)){"Invalid subscriber currency; review comment"}
                 "day"->require(value.toIntOrNull()?.let{it in 1..31}==true){"Invalid due day; review comment"}
                 "until"->require(runCatching{LocalDate.parse(value)}.isSuccess){"Invalid grace date; review comment"}
+                else->Unit
             }
         }
         val y=yearField.matchEntire(part) ?: continue

@@ -255,6 +255,7 @@ object ArabicStrings {
         "Online" to "متصل",
         "Unpaid" to "غير مدفوع",
         "Paid" to "مدفوع",
+        "Current month paid / total" to "قيمة المدفوع / الإجمالي للشهر الحالي",
         "Collected" to "المحصّل",
         "of %s total" to "من أصل %s",
         "%s disabled" to "%s معطّل",
