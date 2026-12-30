@@ -40,7 +40,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.time.Instant
 
-private data class ServerBackup(val router:Int,val copy:Long,val serial:String,val time: Long?, val kind: String, val sizeBytes: Long, val source: String, val note: String,val version:String)
+private data class ServerBackup(val router:Int,val copy:Long,val serial:String,val time: Long?, val kind: String, val sizeBytes: Long, val source: String, val note: String,val version:String,val currentSerial:String)
 
 private class BackupList(val rows: List<ServerBackup>, val checkedAt: Long?)
 
@@ -56,9 +56,9 @@ private fun loadBackups(token: String, tunnel:String?): BackupList {
     val arr = answer.optJSONArray("backups") ?: JSONArray()
     val rows = (0 until arr.length()).map { i ->
         val b = arr.getJSONObject(i)
-        ServerBackup(row.getInt("id"),b.getLong("id"),row.getString("serial"),
+        ServerBackup(row.getInt("id"),b.getLong("id"),b.optString("origin_serial").takeUnless{b.isNull("origin_serial")}.orEmpty(),
             runCatching { Instant.parse(b.optString("created_at")).toEpochMilli() }.getOrNull(),
-            b.optString("kind"), b.optLong("size"), b.optString("source"), b.optString("note"),b.optString("ros_version").takeUnless{b.isNull("ros_version")}.orEmpty()
+            b.optString("kind"), b.optLong("size"), b.optString("source"), b.optString("note"),b.optString("ros_version").takeUnless{b.isNull("ros_version")}.orEmpty(),row.optString("serial")
         )
     }
     val checked = if (answer.isNull("checked_at")) null else runCatching { Instant.parse(answer.optString("checked_at")).toEpochMilli() }.getOrNull()
@@ -155,12 +155,13 @@ private fun BackupContent(vm:AppViewModel,tunnel:String?,onBack:()->Unit){
                                 Text(b.time?.let { ago(it) } ?: "-", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                 Text((if (b.kind == "backup") "BACKUP" else "RSC") + "  " + com.ispmanager.app.data.TrafficText.volume(b.sizeBytes), color = Ui.Muted, fontSize = 12.sp)
                             }
+                            Text(if(b.serial.isBlank()) phrase("الرقم التسلسلي الأصلي غير مؤكد","Unknown original serial") else b.serial, color=if(b.serial==b.currentSerial) Ui.Muted else Ui.Warn,fontSize=12.sp)
                             Text(sourceText(b.source), color = if (b.source == "external") Ui.Warn else Ui.Muted, fontSize = 13.sp)
                             if (b.note.isNotBlank()) Text(b.note, fontSize = 13.sp)
                             if(b.kind=="backup"){
                                 if(backupVersion(b.version))Text("RouterOS "+b.version,color=Ui.Muted,fontSize=12.sp)
                                 else Text(phrase("إصدار RouterOS الأصلي غير مؤكد؛ الاستعادة التلقائية غير متاحة لهذه النسخة.","Original RouterOS version is unknown; automatic restore is unavailable."),color=Ui.Warn,fontSize=12.sp)
-                                if(journal!=null && pending==null && journalRead.isSuccess && backupVersion(b.version))
+                                if(journal!=null && pending==null && journalRead.isSuccess && backupVersion(b.version) && b.serial.isNotBlank() && b.serial==b.currentSerial)
                                     RestoreCopy(vm,b,session,journal,restoreInProgress,{restoreInProgress=it},{journalRead=runCatching{journal.read()}})
                             }
                         }

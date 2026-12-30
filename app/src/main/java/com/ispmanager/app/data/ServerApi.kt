@@ -128,8 +128,9 @@ object ServerApi {
         call("POST","/routers/$id/removal-grant",body,token=token)
     }
 
-    internal fun unlinkExact(token:String,id:Int) {
-        call("DELETE","/routers/$id",token=token)
+    internal fun unlinkExact(token:String,id:Int,revision:String) {
+        require(revision.matches(Regex("[a-f0-9]{64}")))
+        call("DELETE","/routers/$id",JSONObject().put("expected_revision",revision),token=token)
     }
 
     fun support(token:String,chat:Boolean,body:String?=null)=call(if(body==null)"GET" else "POST","/support?chat="+(if(chat)"1" else "0"),body?.let{JSONObject().put("body",it)},token)

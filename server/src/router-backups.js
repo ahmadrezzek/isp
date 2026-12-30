@@ -195,12 +195,14 @@ export function createRouterBackups(db, cfg, { clientActions, changingRouters = 
 
   const readPlain=row=>readVerifiedRouterBackup(cfg,row);
 
-  const lastOf = (routerId, kind) => db.prepare('SELECT * FROM router_backups WHERE router_id = ? AND kind = ? ORDER BY id DESC LIMIT 1').get(routerId, kind);
+  const originOf=id=>db.prepare('SELECT serial FROM backup_origin WHERE copy=?').get(id)?.serial??null;
+  const copiesOf=(router,kind)=>db.prepare('SELECT b.* FROM router_backups b JOIN backup_origin o ON o.copy=b.id WHERE b.router_id=? AND b.kind=? AND o.serial=? ORDER BY b.id DESC').all(router.id,kind,router.serial);
+  const lastOf=(router,kind)=>copiesOf(router,kind)[0];
 
   async function prune(router, kind) {
     const keep=kind==='backup'?cfg.routerBackupKeepBinary:cfg.routerBackupKeep;
     if(!Number.isSafeInteger(keep)||keep<1)return;
-    const rows=db.prepare('SELECT * FROM router_backups WHERE router_id=? AND kind=? ORDER BY id DESC').all(router.id,kind);
+    const rows=copiesOf(router,kind);
     if(rows.length<=keep)return;
     // Do not evict potentially good recovery points when the retained set is damaged.
     try {for(const row of rows.slice(0,keep))await readPlain(row);requireUploader(router)}
@@ -239,7 +241,7 @@ export function createRouterBackups(db, cfg, { clientActions, changingRouters = 
           configHash??null,plain.length,packed.length,digest,version??null,nowIso()).lastInsertRowid);
         const path=join(dir,`${id}.enc`);
         if(occupied(path)){db.prepare('DELETE FROM router_backups WHERE id=?').run(id);continue}
-        if(kind==='backup'&&router.serial)db.prepare('INSERT INTO backup_origin VALUES(?,?)').run(id,router.serial);
+        if(router.serial)db.prepare('INSERT INTO backup_origin VALUES(?,?)').run(id,router.serial);
         linkSync(pending,path);
         syncDirectory(dir);
         db.exec('COMMIT');inTransaction=false;
@@ -260,14 +262,19 @@ export function createRouterBackups(db, cfg, { clientActions, changingRouters = 
   }
 
   /** The caller holds the router lifecycle lock, blocking new uploads during deletion. */
-  async function removeAll(routerId) {
+  async function quiesce(routerId) {
     for(const key of uploads.keys())if(key.startsWith(`${routerId}:`))uploads.delete(key);
     for(const key of completed.keys())if(key.startsWith(`${routerId}:`))completed.delete(key);
     for(const [key,t] of tickets)if(t.router===routerId)tickets.delete(key);
-    await oneAtATime(routerId,async()=>{
-      await rm(dirOf(routerId),{recursive:true,force:true});
-      db.prepare('DELETE FROM router_backups WHERE router_id=?').run(routerId);
-    });
+    await oneAtATime(routerId,async()=>{});
+  }
+
+  // Called ONLY after the router row has been committed as deleted. A filesystem
+  // failure leaves an encrypted orphan, never a database row pointing to a missing file.
+  async function cleanupDirectory(routerId) {
+    if(db.prepare('SELECT 1 FROM routers WHERE id=?').get(routerId))throw Error('router still exists');
+    try{await rm(dirOf(routerId),{recursive:true,force:true});}
+    catch(e){console.error('Router backup directory cleanup pending',routerId,e.code||'unknown');}
   }
 
   // ---- what the list and the API show -----------------------------------------------
@@ -285,6 +292,7 @@ export function createRouterBackups(db, cfg, { clientActions, changingRouters = 
   const publicRow = (r) => ({
     id: r.id,
     kind: r.kind,
+    origin_serial: originOf(r.id),
     reason: r.reason,
     source: sourceOf(r),
     note: r.note,
@@ -344,7 +352,7 @@ export function createRouterBackups(db, cfg, { clientActions, changingRouters = 
   async function acceptFile(router, body, kind, trigger, note, res, version=null) {
     requireUploader(router);
     if(!body.length)throw new BackupError('the upload was empty');
-    const latest=lastOf(router.id,kind);
+    const latest=lastOf(router,kind);
     let last=latest, lastBytes=null;
     if(last)try{lastBytes=await readPlain(last)}catch(e){if(!(e instanceof BackupError))throw e;last=null}
     requireUploader(router);
@@ -517,14 +525,19 @@ export function createRouterBackups(db, cfg, { clientActions, changingRouters = 
   }
 
   async function compare(res, router, query, authorize) {
-    const rscs = db.prepare("SELECT * FROM router_backups WHERE router_id = ? AND kind = 'rsc' ORDER BY id DESC").all(router.id);
+    const rscs=copiesOf(router,'rsc');
     let to; let from;
     if (query.get('to')) to = find(router.id, Number(query.get('to')));
     else to = rscs[0];
     if (query.get('from')) from = find(router.id, Number(query.get('from')));
-    else if (to) from = rscs.find((r) => r.id < to.id);
+    else if(to) {
+      const origin=originOf(to.id);
+      if(origin)from=copiesOf({...router,serial:origin},'rsc').find(r=>r.id<to.id);
+    }
     if (!from || !to) throw new BackupError('two exports are needed to compare', 404);
     if (from.kind !== 'rsc' || to.kind !== 'rsc') throw new BackupError('only exports (.rsc) can be compared');
+    const origin=originOf(to.id);
+    if(!origin||originOf(from.id)!==origin)throw new BackupError('exports do not have the same verified router origin',409);
 
     const [oldText, newText] = await Promise.all([readPlain(from), readPlain(to)]).then((b) => b.map((x) => x.toString('utf8')));
     authorize();
@@ -564,7 +577,7 @@ export function createRouterBackups(db, cfg, { clientActions, changingRouters = 
     audit(router.account_id, actor, 'backup.download', `#${row.id} ${row.kind}`);
     res.writeHead(200, {
       'Content-Type': row.kind === 'rsc' ? 'text/plain; charset=utf-8' : 'application/octet-stream',
-      'Content-Disposition': `attachment; filename="${safeName(router.serial ?? `router-${router.id}`)}-${stamp}.${ext}"`,
+      'Content-Disposition': `attachment; filename="${safeName(originOf(row.id) ?? `router-${router.id}-unknown`)}-${stamp}.${ext}"`,
       'Content-Length': data.length,
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
@@ -685,5 +698,5 @@ export function createRouterBackups(db, cfg, { clientActions, changingRouters = 
     });
   }
 
-  return { handleRouterPath, handleOwnerPath, removeAll };
+  return { handleRouterPath, handleOwnerPath, quiesce, cleanupDirectory };
 }

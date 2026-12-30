@@ -617,7 +617,7 @@ describe('keeping the newest only', () => {
 describe('removing a router', () => {
   test('deleting it removes its exports too, rows and files', async () => {
     assert.ok(filesOf(routerB).length > 0);
-    const res = await call('DELETE', `/routers/${routerB.id}`, { headers: clientAuth(routerB) });
+    const res = await call('DELETE', `/routers/${routerB.id}`, { body:JSON.stringify({expected_revision:(await call('GET',`/routers/${routerB.id}`,{headers:clientAuth(routerB)})).body.identity_revision}),headers: clientAuth(routerB) });
     assert.equal(res.status, 200, res.text);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM router_backups WHERE router_id = ?').get(routerB.id).n, 0);
     assert.equal(existsSync(join(dir, String(routerB.id))), false);
@@ -626,7 +626,7 @@ describe('removing a router', () => {
   test('the owner deleting a router does the same', async () => {
     const before = filesOf(routerA).length;
     assert.ok(before > 0);
-    const res = await call('DELETE', `/owner/api/routers/${routerA.id}`, { headers: { Cookie: ownerCookie } });
+    const res = await call('DELETE', `/owner/api/routers/${routerA.id}`, { body:JSON.stringify({expected_revision:(await call('GET',`/routers/${routerA.id}`,{headers:clientAuth(routerA)})).body.identity_revision}),headers: { Cookie: ownerCookie } });
     assert.equal(res.status, 200, res.text);
     assert.equal(existsSync(join(dir, String(routerA.id))), false);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM router_backups WHERE router_id = ?').get(routerA.id).n, 0);
@@ -716,4 +716,35 @@ describe('backup integrity and interrupted uploads',()=>{
     assert.equal(again.body.why,'already_received');
     assert.equal(db.prepare('SELECT count(*) AS n FROM router_backups WHERE router_id=?').get(r.id).n,1);
   });
+});
+
+test('replacement preserves original export identity without reusing or pruning old snapshots',async()=>{
+  const r=makeClient('replacement-backup@example.com','963933900078','REPLACE078','rb-token-78','cb-token-78');
+  const original=exportText({rules:['add chain=input action=drop']});
+  const first=await push(r,original);
+  assert.equal(first.status,201,first.text);
+  const row=(await call('GET','/routers/'+r.id,{headers:clientAuth(r)})).body;
+  const swap=await call('POST','/routers/'+r.id+'/replace',{headers:clientAuth(r),body:JSON.stringify({serial:'REPLACE079',expected_revision:row.identity_revision})});
+  assert.equal(swap.status,200,swap.text);
+  db.prepare('UPDATE routers SET public_key=?,router_token_hash=? WHERE id=?').run(Buffer.alloc(32,78).toString('base64'),sha256('new-router-78'),r.id);
+  r.token='new-router-78';
+  const oldKeep=cfg.routerBackupKeep;
+  cfg.routerBackupKeep=1;
+  let fresh;
+  try{
+    fresh=await push(r,original);
+    assert.equal(fresh.status,201,fresh.text);
+    assert.notEqual(fresh.body.id,first.body.id);
+    assert.equal(fresh.body.reason,'first');
+    const latest=await push(r,exportText({rules:['add chain=input action=accept']}));
+    assert.equal(latest.status,201,latest.text);
+    const copies=(await call('GET','/routers/'+r.id+'/backups',{headers:clientAuth(r)})).body.backups;
+    assert.deepEqual(copies.map(b=>b.origin_serial),['REPLACE079','REPLACE078']);
+    assert.ok(filesOf(r).includes(first.body.id+'.enc'));
+    const diff=await call('GET','/routers/'+r.id+'/backups/diff?from='+first.body.id+'&to='+latest.body.id,{headers:clientAuth(r)});
+    assert.equal(diff.status,409,diff.text);
+    const download=await call('GET','/routers/'+r.id+'/backups/'+first.body.id,{headers:clientAuth(r),raw:true});
+    assert.equal(download.status,200);
+    assert.ok(download.headers.get('content-disposition').includes('REPLACE078'));
+  }finally{cfg.routerBackupKeep=oldKeep;}
 });

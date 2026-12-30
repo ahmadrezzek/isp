@@ -419,7 +419,7 @@ describe('routers and client activity', () => {
     const missing = await call('DELETE', '/owner/api/routers/999999', undefined, { Cookie: ownerCookie });
     assert.equal(missing.status, 404);
 
-    const r = await call('DELETE', `/owner/api/routers/${routerId}`, undefined, { Cookie: ownerCookie });
+    const r = await call('DELETE', `/owner/api/routers/${routerId}`, {expected_revision:before.body.find(x=>x.id===routerId).identity_revision}, { Cookie: ownerCookie });
     assert.equal(r.status, 200, r.text);
 
     const after = await call('GET', '/routers', undefined, { Authorization: `Bearer ${clientToken}` });

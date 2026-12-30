@@ -925,7 +925,7 @@
       box.append(armedButton(label,'تأكيد '+label,async()=>{
         if(!cancel && (serial.value.trim()!==r.serial || (account && email.value.trim()!==r.email)))
           throw new Error('تحقق من بيانات التأكيد');
-        await api('POST','/routers/'+r.id+'/removal',{serial:r.serial,scope:g.scope,owner:r.account_id,email:email.value.trim(),cancel});
+        await api('POST','/routers/'+r.id+'/removal',{serial:r.serial,scope:g.scope,owner:r.account_id,email:email.value.trim(),cancel,generation:g.generation});
         say(cancel?'أُلغي الطلب':'أُرسل الطلب. حدّث تبويب الراوترات لمتابعة الحالة.');
         await loadRouters();
       }));
@@ -948,7 +948,7 @@
       clearTimeout(resetTimer);
       btn.disabled = true;
       try {
-        await api('DELETE', `/routers/${r.id}`);
+        await api('DELETE', `/routers/${r.id}`,{expected_revision:r.identity_revision});
         say(`حُذف الراوتر ${r.serial ?? r.id}`);
         loadRouters();
       } catch (err) {
@@ -1200,7 +1200,7 @@
       bk.list = data.backups;
       $('#backupChecked').textContent = data.checked_at ? `آخر مرة عرض فيها الراوتر نسخة: ${when(data.checked_at)}` : 'لم يرفع الراوتر أي نسخة بعد';
       bk.cats = new Set();
-      const rscs = bk.list.filter((x) => x.kind === 'rsc');
+      const rscs = bk.list.filter((x) => x.kind === 'rsc' && x.origin_serial===bk.router.serial);
       bk.to = rscs[0]?.id ?? null;
       bk.from = rscs[1]?.id ?? null;
       $('#backupTitle').textContent = `نسخ الراوتر ${r.serial ?? r.id} — ${r.network_name}`;
@@ -1223,11 +1223,12 @@
     };
     $('#backupRows').replaceChildren(...bk.list.map((b) => {
       const isRsc = b.kind === 'rsc';
+      const comparable=isRsc&&!!b.origin_serial;
       return el('tr', {},
-        el('td', {}, isRsc ? radio('bkfrom', b.id, b.id === bk.from, (id) => { bk.from = id; }) : ''),
-        el('td', {}, isRsc ? radio('bkto', b.id, b.id === bk.to, (id) => { bk.to = id; }) : ''),
+        el('td', {}, comparable ? radio('bkfrom', b.id, b.id === bk.from, (id) => { bk.from = id; }) : ''),
+        el('td', {}, comparable ? radio('bkto', b.id, b.id === bk.to, (id) => { bk.to = id; }) : ''),
         el('td', { text: when(b.created_at) }),
-        el('td', { text: isRsc ? 'RSC' : 'Backup' }),
+        el('td', {}, el('div',{text:isRsc?'RSC':'Backup'}),el('small',{text:b.origin_serial||'الرقم الأصلي غير مؤكد'})),
         el('td', {},
           el('div', { text: REASON[b.reason] ?? b.reason }),
           SOURCE[b.source] ? el('div', { class: b.source === 'external' ? 'bad' : 'ok', text: SOURCE[b.source] }) : '',
@@ -1245,6 +1246,8 @@
   async function runCompare() {
     if (!bk.from || !bk.to) return say('اختر نسختين للمقارنة', true);
     if (bk.from === bk.to) return say('اختر نسختين مختلفتين', true);
+    const from=bk.list.find(b=>b.id===bk.from),to=bk.list.find(b=>b.id===bk.to);
+    if(!from?.origin_serial||from.origin_serial!==to?.origin_serial)return say('اختر نسختين لهما نفس الرقم التسلسلي الأصلي',true);
     const q = new URLSearchParams({ from: bk.from, to: bk.to });
     if (bk.cats.size) q.set('category', [...bk.cats].join(','));
     try {

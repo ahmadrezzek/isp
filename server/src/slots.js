@@ -1,3 +1,4 @@
+import {identityRevision} from './router-lifecycle.js';
 // Zero-day legacy trial = expired. Blank timestamps are only for unstarted grants.
 export function issue(db,owner,days,plan='trial') {
   if(expiredAccount(db,owner)) db.prepare('DELETE FROM devices WHERE account_id=?').run(owner);
@@ -34,7 +35,7 @@ export function eligible(db,r) {
 
 export function listRouters(db, accountId) {
   const rows = db.prepare(`
-    SELECT r.id, r.name, r.serial, r.tunnel_ip, r.public_key, r.enrolled_at,
+    SELECT r.id, r.account_id, r.router_token_hash, r.enroll_hash, r.name, r.serial, r.tunnel_ip, r.public_key, r.enrolled_at,
            r.last_seen, r.latency_ms, r.api_port, r.api_scheme,
            m.cpu, m.mem_free_kb, m.mem_total_kb, l.id AS licence_id,
            NULLIF(l.expires_at,'') AS licence_expires_at,
@@ -47,7 +48,11 @@ export function listRouters(db, accountId) {
     WHERE r.account_id=? ORDER BY r.id
   `).all(accountId);
   // Preserve the previous JSON shape for a router without a seat.
-  for (const row of rows) if (row.licence_id === null) delete row.licence_id;
+  for (const row of rows) {
+    if (row.licence_id === null) delete row.licence_id;
+    row.identity_revision=identityRevision(row);
+    delete row.account_id; delete row.router_token_hash; delete row.enroll_hash;
+  }
   return rows;
 }
 export function activate(db,r,now) {

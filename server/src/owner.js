@@ -1,3 +1,4 @@
+import {currentRouter,identityRevision} from './router-lifecycle.js';
 import {RequestError,readJsonObject,ownerOriginAllowed} from './request-auth.js';
 import {clientAddress} from './account-controls.js';
 import {parsePlans} from './config.js';
@@ -62,7 +63,7 @@ export function createOwner(db, cfg, email, password) {
 }
 
 import {observeLogin,serverStatus} from './account-cloud.js';
-export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions, failedLogins, controls, changingRouters=new Set() } = {}) {
+export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions, failedLogins, controls, changingRouters=new Set(), forgetTraffic=()=>{} } = {}) {
   function reportedVersions(id=null) {
     const groups=new Map();
     const rows=db.prepare(`SELECT d.id,d.account_id,d.name,d.created_at,d.last_seen,p.build,r.version_name,
@@ -132,14 +133,15 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
   }
 
   /** Returns true when the request was handled. */
-  async function purgeAccount(accountId,actor) {
+  async function purgeAccount(accountId,actor,check=()=>{}) {
       if(purgingAccounts.has(accountId))return null;
       purgingAccounts.add(accountId);
       const locked=[];
       try{
+        check();
         db.prepare('UPDATE accounts SET disabled = 1 WHERE id = ?').run(accountId);
         db.prepare('DELETE FROM devices WHERE account_id = ?').run(accountId);
-        const routers=db.prepare('SELECT id,public_key FROM routers WHERE account_id=?').all(accountId);
+        const routers=db.prepare('SELECT * FROM routers WHERE account_id=?').all(accountId);
         if(routers.some(r=>changingRouters.has(r.id))) {
           vpnAccess?.syncSoon(accountId);
           audit(accountId,actor,'account.delete_blocked','router change in progress; account disabled');
@@ -156,7 +158,9 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
           audit(accountId,actor,'account.delete_blocked','WireGuard cleanup failed; account disabled and sessions revoked');
           return null;
         }
-        if(routerBackups)for(const r of routers)await routerBackups.removeAll(r.id);
+        if(routerBackups)for(const r of routers)await routerBackups.quiesce(r.id);
+        check();
+        if(routers.some(r=>!currentRouter(db,r))||db.prepare('SELECT count(*) n FROM routers WHERE account_id=?').get(accountId).n!==routers.length) return null;
         db.exec('BEGIN');
         try{
           db.prepare('DELETE FROM audit WHERE account_id=?').run(accountId);
@@ -164,6 +168,8 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
           audit(null,actor,'account.delete',`account #${accountId} deleted with ${routers.length} router(s)`);
           db.exec('COMMIT');
         }catch(e){db.exec('ROLLBACK');throw e;}
+        for(const r of routers)forgetTraffic(r.id);
+        if(routerBackups)for(const r of routers)await routerBackups.cleanupDirectory(r.id);
         return routers;
       }finally{
         for(const id of locked)changingRouters.delete(id);
@@ -306,7 +312,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
     if (removal && method==='POST' && parts[2]==='routers' && parts.length===5 && parts[4]==='removal') {
       const id=Number(parts[3]);
       const b=await readJson(req);
-      if(!removal.queue(id,actor,b)) return fail(res,409,'تحقق من التفويض والرقم التسلسلي وحالة الطلب'),true;
+      if(changingRouters.has(id)||purgingAccounts.has(b.owner)||!removal.queue(id,actor,b)) return fail(res,409,'تحقق من التفويض والرقم التسلسلي وحالة الطلب'),true;
       audit(b.owner,actor,b.cancel?'removal.cancel':'removal.queue',id+' '+b.scope);
       send(res,200,removal.status(id));
       return true;
@@ -458,8 +464,12 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
         return fail(res,400,'البريد غير مطابق لبريد الحساب'),true;
 
       let routers;
-      try { routers=await purgeAccount(accountId,actor); }
+      try { routers=await purgeAccount(accountId,actor,()=>{
+        if(session(req)?.id!==s.id)throw new RequestError(401,'owner session revoked');
+        if(db.prepare('SELECT email FROM accounts WHERE id=?').get(accountId)?.email!==account.email)throw new RequestError(409,'account changed');
+      }); }
       catch(e){
+        if(e instanceof RequestError)throw e;
         console.error('owner account deletion',accountId,e.code||'unknown');
         return fail(res,500,['EACCES','EPERM','EROFS'].includes(e.code)?
           'تعذّر حذف النسخ. تحقّق من أذونات مجلد النسخ الاحتياطية على الخادم.':
@@ -581,10 +591,10 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
 
     if (method === 'GET' && parts[2] === 'routers' && parts.length === 3) {
       const rows = db.prepare(`
-        SELECT r.id, r.name, r.serial, r.tunnel_ip, r.enrolled_at, r.last_seen, r.latency_ms,
+        SELECT r.id, r.name, r.serial, r.tunnel_ip, r.enrolled_at, r.last_seen, r.latency_ms, r.public_key,r.router_token_hash,r.enroll_hash,
                a.id AS account_id, a.email, a.network_name,
                EXISTS(SELECT 1 FROM router_sync WHERE router=r.id) synced,
-               EXISTS(SELECT 1 FROM router_backups WHERE router_id=r.id) backed_up,
+               EXISTS(SELECT 1 FROM router_backups b JOIN backup_origin o ON o.copy=b.id WHERE b.router_id=r.id AND o.serial=r.serial) backed_up,
                m.cpu, m.mem_free_kb, m.mem_total_kb
         FROM routers r JOIN accounts a ON a.id = r.account_id
         LEFT JOIN metrics m ON m.id=(SELECT id FROM metrics WHERE router_id=r.id ORDER BY id DESC LIMIT 1)
@@ -592,10 +602,11 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       `).all();
       const limit = cfg.onlineSeconds * 1000;
       const now = Date.now();
-      send(res, 200, rows.map((r) => ({
-        ...r, removal:removal?.status(r.id),
-        online: !!r.last_seen && now - Date.parse(r.last_seen) < limit,
-      })));
+      send(res, 200, rows.map((r) => {
+        const identity_revision=identityRevision(r);
+        const {public_key,router_token_hash,enroll_hash,...visible}=r;
+        return {...visible,identity_revision,removal:removal?.status(r.id),online:!!r.last_seen&&now-Date.parse(r.last_seen)<limit};
+      }));
       return true;
     }
 
@@ -603,16 +614,27 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const routerId = Number(parts[3]);
       const router = db.prepare('SELECT * FROM routers WHERE id = ?').get(routerId);
       if (!router) return fail(res, 404, 'router not found'), true;
-      if(changingRouters.has(routerId)||purgingAccounts.has(router.account_id))return fail(res,409,'router change in progress'),true;
+      const body=await readJson(req,1024);
+      if(changingRouters.has(routerId)||purgingAccounts.has(router.account_id)||!currentRouter(db,router)||body.expected_revision!==identityRevision(router))return fail(res,409,'router changed; refresh and confirm again'),true;
       changingRouters.add(routerId);
       try{
         if(router.public_key){
           try{await wgAdapter.removePeer({publicKey:router.public_key});}
           catch{return fail(res,502,'could not remove the peer from the hub; try again'),true;}
         }
-        if(routerBackups)await routerBackups.removeAll(routerId);
-        if(!db.prepare('DELETE FROM routers WHERE id=? AND account_id=? AND serial IS ? AND public_key IS ?').run(routerId,router.account_id,router.serial,router.public_key).changes)
-          return fail(res,409,'router changed'),true;
+        try{
+          if(routerBackups)await routerBackups.quiesce(routerId);
+          authorize();
+          if(!currentRouter(db,router)||!db.prepare('DELETE FROM routers WHERE id=? AND account_id=?').run(routerId,router.account_id).changes)throw new RequestError(409,'router changed');
+        }catch(e){
+          if(router.public_key&&currentRouter(db,router)&&slots.eligible(db,router)?.status==='active'){
+            try{await wgAdapter.addPeer({publicKey:router.public_key,tunnelIp:router.tunnel_ip});}
+            catch{return fail(res,502,'router unchanged; peer recovery required'),true;}
+          }
+          throw e;
+        }
+        forgetTraffic(routerId);
+        if(routerBackups)await routerBackups.cleanupDirectory(routerId);
         audit(router.account_id,actor,'router.remove',router.serial??router.name);
         vpnAccess?.syncSoon(router.account_id);
         send(res,200,{message:'router removed'});return true;
@@ -645,7 +667,7 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       const g=removal.claim(id);
       if(!g) return;
       if(g.scope==='account') {
-        if(!await purgeAccount(g.owner,g.actor)) removal.review(id);
+        if(!await purgeAccount(g.owner,g.actor,()=>{if(!removal.stillFinalizing(g,true))throw Error('removal changed');})) removal.review(id);
         return;
       }
       if(changingRouters.has(id)){removal.review(id);return;}
@@ -655,9 +677,12 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
       if(!db.prepare('SELECT id FROM routers WHERE id=? AND account_id=? AND serial=? AND public_key=? AND router_token_hash=?').get(id,g.owner,g.serial,g.pub,g.token_hash)) {
         removal.review(id); return;
       }
-      if(routerBackups) await routerBackups.removeAll(id);
+      if(routerBackups) await routerBackups.quiesce(id);
+      if(!removal.stillFinalizing(g)){removal.review(id);return;}
       const del=db.prepare('DELETE FROM routers WHERE id=? AND account_id=? AND serial=? AND public_key=? AND router_token_hash=?').run(id,g.owner,g.serial,g.pub,g.token_hash);
       if(!del.changes) { removal.review(id); return; }
+      forgetTraffic(id);
+      if(routerBackups)await routerBackups.cleanupDirectory(id);
       audit(g.owner,g.actor,'removal.complete',String(id));
       vpnAccess?.syncSoon(g.owner);
       }finally{changingRouters.delete(id);}

@@ -150,7 +150,10 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     val target=requireNotNull(removal)
                     val pin=requireNotNull(target.certFingerprint)
                     require(target.useHttps && host==target.host && pin.isNotBlank())
-                    val api=com.ispmanager.app.data.RouterApi(target.copy(username=adminUser.trim(),password=adminPass))
+                    val removalToken=session.token
+                    val removalAccount=session.accountId
+                    val api=com.ispmanager.app.data.RouterApi(target.copy(username=adminUser.trim(),password=adminPass),
+                        routeCurrent={session.token==removalToken && session.accountId==removalAccount})
                     api.systemSummary()
                     check(pin.equals(api.seenFingerprint,true))
                     if(!applyRemoval) {
@@ -160,7 +163,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                         confirmation=""; unlink=false
                     } else {
                         val p=requireNotNull(plan)
-                        check(confirmation=="YES")
+                        check(confirmation==p.serial)
                         plan=null
                         if(grant.isNotEmpty()) {
                             RemoteRemoval.delegate(api,session,p,grant)
@@ -364,13 +367,13 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                     Text(p.actions.groupingBy { it.path }.eachCount().entries.joinToString("\n") { it.key+" × "+it.value })
                     if(p.review.isNotEmpty()) Text(tr("Review manually")+" · "+p.review.joinToString(),color=Ui.Warn)
                     Text("Back up first. Removing expiry scripts stops automatic card expiry. Other settings may remain.",color=Ui.Bad)
-                    if(p.serverId!=null) {
+                    if(p.serverId!=null && p.serverRevision!=null && p.review.isEmpty() && p.actions.none{it.path=="/ip/service"}) {
                         TextButton(onClick={unlink=!unlink},enabled=!running) {
                             Text((if(unlink) "☑ " else "☐ ")+tr("Delete server record and backups")+" #"+p.serverId,color=Ui.Bad)
                         }
                     } else Text(phrase("سيبقى سجل الراوتر ونسخه الاحتياطية","Router record and backups retained"))
-                    OutlinedTextField(confirmation,{confirmation=it},enabled=!running,singleLine=true,label={Text(phrase("اكتب YES للتأكيد","Type YES to confirm"))})
-                    Button(onClick={confirmDelete=true},enabled=!running && host==p.host && confirmation=="YES" &&
+                    OutlinedTextField(confirmation,{confirmation=it},enabled=!running,singleLine=true,label={Text(phrase("اكتب الرقم التسلسلي للتأكيد","Type the serial number to confirm"))})
+                    Button(onClick={confirmDelete=true},enabled=!running && host==p.host && confirmation==p.serial &&
                         (p.actions.isNotEmpty() || unlink)) { Text("Remove ARAM-TEK completely") }
                 }
                 if(p.serverId!=null && p.key.isNotEmpty()) {
@@ -380,7 +383,7 @@ fun SetupWizardScreen(vm: AppViewModel, onDone: () -> Unit, onManual: () -> Unit
                         Text(approved.groupingBy { it.path }.eachCount().entries.joinToString("\n") { it.key+" × "+it.value },fontSize=13.sp)
                         grantNames.forEach { (key,label) ->
                             OutlinedButton(onClick={delegation=key},enabled=!running && host==p.host &&
-                                confirmation=="YES",modifier=Modifier.fillMaxWidth()) {
+                                confirmation==p.serial,modifier=Modifier.fillMaxWidth()) {
                                 Text(label,color=if(key=="account") Ui.Bad else Ui.Primary)
                             }
                         }

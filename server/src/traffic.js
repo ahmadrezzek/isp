@@ -107,5 +107,5 @@ export function trafficStore(db) {
     cache.clear()
     batches.clear()
   }
-  return {receive,report,prune,close}
+  return {receive,report,prune,close,forget(id){cache.delete(id);batches.delete(id)}}
 }

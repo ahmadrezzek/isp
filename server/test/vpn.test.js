@@ -372,7 +372,7 @@ describe('a phone reaches only its own routers', () => {
     const r = (await call('POST', '/routers', { serial: 'VPNLATE0001', name: 'late' }, c.auth)).body;
     await vpn.idle();
     assert.deepEqual([...wg.access.get(phone)], [r.tunnel_ip]);
-    await call('DELETE', `/routers/${r.id}`, undefined, c.auth);
+    await call('DELETE', `/routers/${r.id}`, {expected_revision:(await call('GET',`/routers/${r.id}`,undefined,c.auth)).body.identity_revision}, c.auth);
     await vpn.idle();
     assert.equal(wg.access.get(phone), undefined);
   });

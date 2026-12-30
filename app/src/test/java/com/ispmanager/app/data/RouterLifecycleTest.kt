@@ -24,4 +24,11 @@ class RouterLifecycleTest {
         assertFalse(RouterLifecycle.owned("/user",JSONObject().put("name","admin").put("group","full")))
         assertFalse(RouterLifecycle.owned("/ip/route",JSONObject().put("comment","ARAM-TEK return").put("gateway","JOUD-TECH-1")))
     }
+    @Test fun removalFingerprintDetectsChangedFieldsButNotCounters() {
+        val row=JSONObject().put("name","test").put("comment","owned").put("bytes","10")
+        val fields=listOf("comment","name")
+        val before=RouterLifecycle.fingerprint(row,fields)
+        assertEquals(before,RouterLifecycle.fingerprint(row.put("bytes","50"),fields))
+        assertNotEquals(before,RouterLifecycle.fingerprint(row.put("comment","changed"),fields))
+    }
 }

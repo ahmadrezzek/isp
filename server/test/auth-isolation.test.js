@@ -143,7 +143,8 @@ test('all hub adapters reserve router keys before async enrollment and reject fo
   assert.equal((await rotating).status,200);
   assert.equal((await enroll(rb,retry,key(11))).status,409);
   hub.removePeer=async()=>{throw Error('hub unavailable');};
-  assert.equal((await f.call('DELETE','/owner/api/routers/'+ra,undefined,{Cookie:o.cookie})).status,502);
+  const expected_revision=(await f.call('GET','/routers/'+ra,undefined,a.headers)).body.identity_revision;
+  assert.equal((await f.call('DELETE','/owner/api/routers/'+ra,{expected_revision},{Cookie:o.cookie})).status,502);
   assert.equal((await f.call('GET','/routers/'+ra,undefined,a.headers)).status,200);
   assert.equal((await f.call('GET','/routers/'+rb,undefined,a.headers)).status,404);
   assert.equal((await f.call('DELETE','/routers/'+rb,undefined,a.headers)).status,404);
