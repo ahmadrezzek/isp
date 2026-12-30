@@ -166,7 +166,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun requestSshApproval(e:Throwable,scope:com.ispmanager.app.data.SectorData){
         if(scope!==sectorData || e !is com.ispmanager.app.data.SshApprovalRequired)return
         val candidate=e.approval
-        if(candidate !in sshApprovals.value)sshApprovals.value=(sshApprovals.value+candidate).take(64)
+        if(candidate !in sshApprovals.value)sshApprovals.value=(sshApprovals.value+candidate).take(256)
+    }
+    internal fun resolveSshApprovals(candidates:List<com.ispmanager.app.data.SshApproval>,approve:Boolean){
+        val shown=candidates.filter{it in sshApprovals.value}
+        sshApprovals.value=sshApprovals.value.filterNot{it in shown}
+        if(!approve||shown.isEmpty())return
+        val saved=shown.count{runCatching{sectorSecrets.approve(it)}.getOrDefault(false)}
+        message.value=phrase("حُفظت $saved من ${shown.size} موافقات. اضغط إعادة الفحص.","Saved $saved of ${shown.size} approvals. Check again.")
     }
     internal fun resolveSshApproval(candidate:com.ispmanager.app.data.SshApproval,approve:Boolean){
         if(candidate !in sshApprovals.value)return
@@ -826,6 +833,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         verifyDishes(ips.map { com.ispmanager.app.data.radioKey(it) }, user, password)
     }
 
+    /** Checks again only the radios that failed; the ones already picked and verified are kept. */
+    internal fun retryRadios(ips: List<String>, user: String, password: String) {
+        if (outside.value || activeId.value != radioRouter) return
+        verifyDishes(ips.map { com.ispmanager.app.data.radioKey(it) }, user, password)
+    }
+
     internal fun dishPasswordChanged(key: String) = key in dishChanged
 
     private fun setRun(key: String, r: DishRun) { dishRuns.value = dishRuns.value + (key to r) }
@@ -921,6 +934,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val scope=sectorData
         dishJob(users, { dishTarget(it) }, { dishChanged[it]=newPassword }) { host, c, sec ->
             com.ispmanager.app.data.DishSsh.changePassword(host, c, newPassword, sec)
+            scope.secrets.get(host)?.takeIf { it.user == c.user && it.port == c.port }
+                ?.let { scope.secrets.put(host, it.copy(password = newPassword)) }
             if(scope===sectorData)logAct(tr("Dish password changed on %s", host), "dish.password")
             DishRun(2, tr("Password changed"))
         }

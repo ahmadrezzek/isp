@@ -1,5 +1,6 @@
 package com.ispmanager.app.ui
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -368,6 +369,26 @@ private fun androidx.compose.foundation.layout.RowScope.TabItem(
 @Composable
 private fun SshApprovalDialog(vm:AppViewModel){
     val requests by vm.sshApprovals.collectAsStateWithLifecycle()
+    val batch=com.ispmanager.app.data.batchApprovals(requests)
+    if(batch.size>1){
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest={vm.resolveSshApprovals(batch,false)},
+            title={Text(phrase("تحقق من هوية ${batch.size} أجهزة","Verify ${batch.size} SSH devices"))},
+            text={androidx.compose.foundation.layout.Column(verticalArrangement=androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)){
+                Text(phrase("راجع العناوين والبصمات. لم تُرسل كلمة المرور. وافق فقط إذا كنت تثق بهذه الشبكة.","Review the addresses and fingerprints. No password was sent. Approve only on a network you trust."))
+                if(batch.any{it.legacy})Text(phrase("الأجهزة المعلّمة «تشفير قديم» سيُسمح لها بخوارزميات أضعف.","Devices marked legacy will be allowed weaker algorithms."),color=Ui.Warn)
+                androidx.compose.foundation.lazy.LazyColumn(androidx.compose.ui.Modifier.heightIn(max=280.dp)){
+                    items(batch.size){i->
+                        val c=batch[i]
+                        Text(c.host+":"+c.port+"  "+(if(c.legacy)phrase("تشفير قديم","legacy") else c.fingerprint.orEmpty()),fontSize=12.sp)
+                    }
+                }
+            }},
+            confirmButton={androidx.compose.material3.TextButton(onClick={vm.resolveSshApprovals(batch,true)}){Text(phrase("أوافق على الكل (${batch.size})","Approve all (${batch.size})"))}},
+            dismissButton={androidx.compose.material3.TextButton(onClick={vm.resolveSshApprovals(batch,false)}){Text("Cancel")}}
+        )
+        return
+    }
     val candidate=requests.firstOrNull() ?: return
     androidx.compose.material3.AlertDialog(
         onDismissRequest={vm.resolveSshApproval(candidate,false)},

@@ -104,6 +104,8 @@ internal fun RadioInventoryScreen(vm:AppViewModel){
                     }
                     if(checked.isNotEmpty()){
                         Text("تم التحقق "+ok.size+" · فشل "+failed+" · بقي "+(checked.size-ok.size-failed))
+                        if(failed>0)OutlinedButton(onClick={vm.retryRadios(checked.filter{runs[radioKey(it)]?.state==3},user,oldPass)},
+                            enabled=!busy&&!outside&&oldPass.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("إعادة فحص الفاشلة ("+failed+")")}
                         Button(onClick={approve=true},enabled=!busy&&ok.isNotEmpty(),modifier=Modifier.fillMaxWidth()){
                             Text("متابعة مع الأجهزة المتحقق منها ("+ok.size+")")
                         }
@@ -132,6 +134,7 @@ private fun NewRadioPassword(vm:AppViewModel,ips:List<String>,runs:Map<String,Ap
     var newPass by remember{mutableStateOf("")}
     var second by remember(newPass){mutableStateOf("")}
     var first by remember{mutableStateOf<String?>(null)} // the radio that was changed first, as a test
+    var skipped by remember{mutableStateOf(setOf<String>())}
     val safe=DishSsh.cleanValue(newPass,6,40)
     val valid=safe&&newPass==second
     val keys=ips.map{radioKey(it)}
@@ -143,17 +146,24 @@ private fun NewRadioPassword(vm:AppViewModel,ips:List<String>,runs:Map<String,Ap
         OutlinedTextField(second,{second=it},enabled=first==null&&!busy,singleLine=true,label={Text("تأكيد كلمة المرور الجديدة")},
             isError=second.isNotEmpty()&&newPass!=second,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
         val test=first
+        val next=keys.firstOrNull{it !in skipped}
         if(test==null){
-            Button(onClick={first=keys.first();vm.changeDishPassword(listOf(keys.first()),newPass)},
-                enabled=valid&&!busy,modifier=Modifier.fillMaxWidth()){Text("تغيير على جهاز واحد أولاً ("+ips.first()+")")}
+            if(next==null){
+                Text("تخطيت جميع الأجهزة.",color=Ui.Warn)
+                OutlinedButton(onClick={skipped=emptySet()}){Text("البدء من جديد")}
+            }else Button(onClick={first=next;vm.changeDishPassword(listOf(next),newPass)},
+                enabled=valid&&!busy,modifier=Modifier.fillMaxWidth()){Text("تغيير على جهاز واحد أولاً ("+ips[keys.indexOf(next)]+")")}
         }else{
             val done=vm.dishPasswordChanged(test)
-            val rest=keys.filter{!vm.dishPasswordChanged(it)}
+            val rest=keys.filter{!vm.dishPasswordChanged(it) && it !in skipped}
             if(done)Button(onClick={vm.changeDishPassword(rest,newPass)},
                 enabled=valid&&!busy&&rest.isNotEmpty(),modifier=Modifier.fillMaxWidth()){
-                Text(if(rest.isEmpty())"تم تغيير جميع الأجهزة" else "تغيير على البقية ("+rest.size+")")
+                Text(if(rest.isNotEmpty())"تغيير على البقية ("+rest.size+")" else if(skipped.isEmpty())"تم تغيير جميع الأجهزة" else "انتهى · تم تخطي "+skipped.size)
             }
-            if(!done&&!busy)OutlinedButton(onClick={first=null}){Text("إعادة المحاولة")}
+            if(!done&&!busy){
+                OutlinedButton(onClick={first=null},modifier=Modifier.fillMaxWidth()){Text("إعادة المحاولة")}
+                OutlinedButton(onClick={skipped=skipped+test;first=null},modifier=Modifier.fillMaxWidth()){Text("تخطَّ هذا الجهاز")}
+            }
         }
         ips.forEach{RunRow(it,it,runs[radioKey(it)])}
     }

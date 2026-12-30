@@ -36,6 +36,9 @@ internal class StrictSshRepository(expected:String?):HostKeyRepository {
 
 /** A challenge applies to exactly one host and port, and is never automatically accepted. */
 internal data class SshApproval(val host:String,val port:Int,val fingerprint:String?,val previous:String?,val legacy:Boolean=false)
+/** New identities and legacy requests can be reviewed together. A changed fingerprint never is. */
+internal fun batchApprovals(all:List<SshApproval>)=all.filter{it.previous==null}
+
 internal class SshApprovalRequired(val approval:SshApproval):Exception(
     if(approval.legacy)tr("Review legacy SSH compatibility before retrying.") else tr("Verify the SSH host fingerprint before retrying."))
 
