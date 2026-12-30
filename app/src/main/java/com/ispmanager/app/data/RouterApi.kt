@@ -1226,6 +1226,41 @@ class RouterApi(
         return o.put("comment", RouterTags.rule(rule.comment))
     }
 
+    private suspend fun shamCashRows(): List<JSONObject> {
+        val path = "/ip/firewall/address-list?list=${Addons.SHAM_LIST}&.proplist=.id,list,address,comment,dynamic,disabled"
+        val hosts = requireNotNull(Addons.specs.getValue(Addons.SHAM_CASH).hosts)
+        return objects(call("GET", path)).filter {
+            it.optString("list") == hosts.list && it.optString("comment") == Addons.SHAM_TAG &&
+                !it.optBoolean("dynamic") && it.optString("address") in hosts.domains
+        }
+    }
+
+    private suspend fun ensureShamCashHosts() {
+        val rows = shamCashRows()
+        val hosts = requireNotNull(Addons.specs.getValue(Addons.SHAM_CASH).hosts)
+        for (host in hosts.domains) {
+            val matches = rows.filter { it.optString("address") == host }
+            if (matches.isEmpty()) {
+                call("PUT", "/ip/firewall/address-list", JSONObject().put("list", hosts.list)
+                    .put("address", host).put("comment", Addons.SHAM_TAG))
+            } else if (matches.all { it.optBoolean("disabled") }) {
+                call("PATCH", "/ip/firewall/address-list/" + matches.first().getString(".id"),
+                    JSONObject().put("disabled", "no"))
+            }
+        }
+    }
+
+    private suspend fun removeOldShamCashDns() {
+        val path = "/ip/dns/static"
+        for (row in objects(call("GET", "$path?.proplist=.id,type,address-list,comment,name"))) {
+            if (row.optString("comment") == RouterTags.dns(Addons.SHAM_LIST) &&
+                row.optString("address-list") == Addons.SHAM_LIST && row.optString("type") == "FWD" &&
+                row.optString("name") in setOf("shamcash.sy", "shamcash.com")) {
+                call("DELETE", "$path/" + row.getString(".id"))
+            }
+        }
+    }
+
     /** Reads what the router has for all the add-ons in a few requests. */
     suspend fun addonSnapshot(): AddonSnapshot {
         val dns = HashMap<String, MutableSet<String>>()
@@ -1259,7 +1294,8 @@ class RouterApi(
             queues = queues,
             natComments = nat.filter { it.isNotBlank() }.toSet(),
             ttlInterfaces = ttl.distinct(),
-            profilesFirst = profilesFirst
+            profilesFirst = profilesFirst,
+            shamCashHosts = shamCashRows().filterNot { it.optBoolean("disabled") }.map { it.getString("address") }.toSet()
         )
     }
 
@@ -1428,6 +1464,7 @@ class RouterApi(
         migrateTags()
         val snapshot=addonSnapshot()
         val states = Addons.states(snapshot)
+        if (states[Addons.SHAM_CASH] == AddonState.PARTIAL) enableAddon(Addons.SHAM_CASH)
         for ((id, rules) in Addons.legacyRules) {
             if (rules.any { it.comment in snapshot.mangleComments }) enableAddon(id)
         }
@@ -1484,6 +1521,7 @@ class RouterApi(
             removeAddonParts(Addons.specs.getValue(other), setOfNotNull(spec.dns?.list))
         }
         if (spec.queue != null) placeCardQueuesLast()
+        if (id == Addons.SHAM_CASH) ensureShamCashHosts()
         spec.dns?.let { d ->
             val have = snap.dns[d.list].orEmpty()
             if (d.domains.any { it !in have }) {
@@ -1506,6 +1544,7 @@ class RouterApi(
         for (r in spec.filter.filter { it.comment !in snap.filterComments }) {
             labelled(tr("Could not add the rule \"%s\"", r.comment)) { addFirst("/ip/firewall/filter", ruleBody(r)) }
         }
+        if (id == Addons.SHAM_CASH && Addons.SHAM_LIST in snap.dns) removeOldShamCashDns()
         removeLegacyMatchers(id)
         if (Addons.state(spec, addonSnapshot()) != AddonState.ON) {
             throw RouterException(tr("The router did not finish setting this up. Open it again to finish."))
@@ -1517,11 +1556,15 @@ class RouterApi(
         val spec = Addons.specs[id] ?: throw RouterException(tr("Unknown add-on."))
         removeLegacyMatchers(id)
         removeAddonParts(spec, keepLists)
+        if (id == Addons.SHAM_CASH) {
+            removeOldShamCashDns()
+            for (row in shamCashRows()) call("DELETE", "/ip/firewall/address-list/" + row.getString(".id"))
+        }
         val snap = addonSnapshot()
         val left = spec.mangle.count { it.comment in snap.mangleComments } +
             spec.filter.count { it.comment in snap.filterComments } +
             (if (spec.queue != null && snap.queues[spec.queue.name]?.split(',')?.contains(spec.queue.mark) == true) 1 else 0)
-        if (left > 0) throw RouterException(tr("The router did not remove everything. Try again."))
+        if (left > 0 || (id == Addons.SHAM_CASH && snap.shamCashHosts.isNotEmpty())) throw RouterException(tr("The router did not remove everything. Try again."))
     }
 
     /** Stops a phone from sharing the hotspot connection: packets that leave through [iface] get a time-to-live of 1. */

@@ -9,7 +9,8 @@ class SpeedExemptionsTest {
         return AddonSnapshot(
             spec.dns?.let { mapOf(it.list to it.domains.toSet()) }.orEmpty(),
             spec.mangle.map { it.comment }.toSet() + extra, emptySet(),
-            mapOf(queue.name to queue.mark), emptySet(), emptyList()
+            mapOf(queue.name to queue.mark), emptySet(), emptyList(),
+            shamCashHosts = spec.hosts?.domains.orEmpty().toSet()
         )
     }
 
@@ -39,6 +40,19 @@ class SpeedExemptionsTest {
         }
     }
 
+    @Test fun shamCashNeedsAllSevenHosts() {
+        val spec = Addons.specs.getValue(Addons.SHAM_CASH)
+        assertNull(spec.dns)
+        val hosts = requireNotNull(spec.hosts)
+        assertEquals(7, hosts.domains.toSet().size)
+        val full = snapshot(spec)
+        for (missing in hosts.domains) {
+            val partial = AddonSnapshot(emptyMap(), full.mangleComments, emptySet(), full.queues,
+                emptySet(), emptyList(), shamCashHosts = full.shamCashHosts - missing)
+            assertEquals(AddonState.PARTIAL, Addons.state(spec, partial))
+        }
+    }
+
     @Test fun newExemptionsAreIndependent() {
         val ids = listOf(Addons.SHAM_CASH, Addons.TELEGRAM, Addons.AI)
         for (id in ids) {
@@ -46,9 +60,9 @@ class SpeedExemptionsTest {
             val states = Addons.states(snapshot(spec))
             assertEquals(AddonState.ON, states[id])
             assertTrue(states.filterKeys { it != id }.values.all { it == AddonState.OFF })
-            assertEquals(id != Addons.TELEGRAM, spec.needsDns)
+            assertEquals(id == Addons.AI, spec.needsDns)
             val fields = spec.mangle.map { it.fields.toMap() }
-            val suffix = if (spec.needsDns) "address-list" else "address"
+            val suffix = if (id != Addons.TELEGRAM) "address-list" else "address"
             val sources = fields.mapNotNull { it["src-$suffix"] }
             assertTrue(sources.isNotEmpty())
             assertEquals(sources, fields.mapNotNull { it["dst-$suffix"] })
