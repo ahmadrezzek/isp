@@ -29,7 +29,7 @@
  * is at least ROUTER_BACKUP_EVERY_HOURS minus one hour old).
  *
  * Every copy gets a note: the note= the caller sent, or else what the client changed in the app since the previous
- * copy (client-actions.js). A configuration change with no note was not made in the app: the list says 'external'.
+ * copy (client-actions.js). A configuration change with no scoped note has unknown attribution (legacy API label 'external').
  *
  * Reading (client app with its device token, or the owner panel):
  *   GET .../backups                         list, newest first, with a summary of what changed
@@ -273,8 +273,8 @@ export function createRouterBackups(db, cfg, { clientActions, changingRouters = 
   // ---- what the list and the API show -----------------------------------------------
 
   /**
-   * Where the change came from, for people: 'app' (the client did it in the app, and the note says what),
-   * 'external' (the configuration changed and the app reported nothing: Winbox, SSH or a script),
+   * Where the change came from, for people: 'app' (there is a reported change note; not proof of the source),
+   * 'external' (no matching report, origin unknown; legacy API label),
    * 'schedule', 'first' or 'manual'.
    */
   const sourceOf = (r) => {
@@ -316,7 +316,7 @@ export function createRouterBackups(db, cfg, { clientActions, changingRouters = 
   const markChecked = (router) => db.prepare('UPDATE routers SET backup_checked_at = ? WHERE id = ?').run(nowIso(), router.id);
 
   /** A note given by the caller wins; otherwise what the client changed in the app since the previous copy. */
-  const noteFor = (router, last, given) => given || (last && clientActions ? clientActions.noteSince(router.account_id, last.created_at) : '');
+  const noteFor = (router, last, given) => given || (last && clientActions ? clientActions.noteSince(router, last.created_at) : '');
 
   async function ingest(router, req, res, query) {
     const kind = query.get('kind') || 'rsc';

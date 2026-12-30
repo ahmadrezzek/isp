@@ -1166,7 +1166,7 @@
 
   // ---- router backups: list, pick two, compare --------------------------------------
   const REASON = { first: 'أول نسخة', config_change: 'تغيّر في الإعدادات', scheduled: 'نسخة مجدولة', manual: 'يدوية' };
-  const SOURCE = { app: 'من التطبيق', external: 'تعديل من خارج التطبيق (Winbox أو غيره)' };
+  const SOURCE = { app: 'توجد ملاحظة عن التغيير', external: 'تغيير دون مصدر مؤكد' };
   const CATEGORY = {
     users: 'المستخدمون', passwords: 'كلمات المرور', interfaces: 'الواجهات', firewall: 'Firewall', ip_pools: 'IP Pools',
     hotspot: 'Hotspot', pppoe: 'PPPoE', routes: 'Routes', network: 'الشبكة', wireless: 'اللاسلكي',

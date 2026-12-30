@@ -340,7 +340,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if(!current() || session.token!=token)return@launch
                 val text = fixed.joinToString(" · ") { SetupHealth.label(it) }
                 message.value = tr("The router's setup was corrected: %s", text)
-                logAct(tr("Corrected the router's setup: %s", text), "router.setup.repair", true)
+                logAct(tr("Corrected the router's setup: %s", text), "router.setup.repair", true,a)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: com.ispmanager.app.data.RouterUnreachable) {
@@ -418,15 +418,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * Writes what the person did to the local log and sends it to the server in the background.
      * [action] is a short code, [router] says the router configuration changed (cards and broadband subscribers do not count).
      */
-    fun logAct(text: String, action: String = "app.change", router: Boolean = false) {
-        activityLog.add(text, action, router)
-        activity.value = activityLog.all()
-        syncActions()
+    fun logAct(text:String,action:String="app.change",router:Boolean=false,source:RouterApi?=null) {
+        val token=session.token?:return
+        if(!activityLog.belongsTo(application,session,token))return
+        // Attribution is optional. Only the connection that actually ran the operation may supply it.
+        if(source!=null && (apiCache?.second!==source||runCatching{source.ensureCurrentRoute()}.isFailure))return
+        val serial=if(router&&source!=null && source.connection().useHttps && source.seenFingerprint!=null)
+            source.connection().certFingerprint?.let{session.knownBoard(it)}?.uppercase(java.util.Locale.ROOT) else null
+        try {
+            activityLog.add(text,action,router,serial)
+            activity.value=activityLog.all()
+            syncActions()
+        }catch(_:Exception){
+            message.value=phrase("تعذر حفظ سجل العملية محلياً. راجع مساحة التخزين والمزامنة.","Could not save activity locally. Check storage and sync.")
+        }
     }
 
     fun clearActivity() {
-        activityLog.clear()
-        activity.value = activityLog.all()
+        val token=session.token?:return
+        if(!activityLog.belongsTo(application,session,token))return
+        runCatching{activityLog.clear()}.onFailure{
+            message.value=phrase("تعذر حفظ سجل النشاط.","Could not save activity history.")
+        }
+        activity.value=activityLog.all()
     }
 
     private val session by lazy { com.ispmanager.app.data.Session(application) }
@@ -439,15 +453,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun syncActions() {
         if (syncing) { syncAgain = true; return }
         val token: String? = try { session.token } catch (e: Exception) { null }
-        if (token == null) return
+        if(token==null || !activityLog.belongsTo(application,session,token))return
         syncing = true
         viewModelScope.launch {
             try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    com.ispmanager.app.data.ActionSync.run(activityLog, token)
+                    com.ispmanager.app.data.ActionSync.run(activityLog,token,application,session)
                 }
-                activity.value = activityLog.all()
-            } catch (e: Exception) {
+                if(activityLog.belongsTo(application,session,token))activity.value=activityLog.all()
+            } catch (e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) {
                 // Offline or the server said no: the entries stay unsent and go out with the next action or the next start.
             } finally {
                 syncing = false
@@ -728,13 +742,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun saveFree(name: String, target: String, time: String, active: Boolean, msg: String) = exec(msg) { a ->
         val ex = freeQueues.value.firstOrNull { it.name == name }
         a.saveFreeQueue(ex?.id, name, target, time, !active)
-        logAct(tr("Open speed saved: %s", name), "free.save", true)
+        logAct(tr("Open speed saved: %s", name), "free.save", true,a)
         freeQueues.readFor(a){a.listFreeQueues()}
     }
 
     fun removeFree(q: com.ispmanager.app.data.FreeQueue) = exec(tr("Removed")) { a ->
         a.deleteQueue(q.id)
-        logAct(tr("Open speed removed: %s", q.name), "free.remove", true)
+        logAct(tr("Open speed removed: %s", q.name), "free.remove", true,a)
         freeQueues.readFor(a){a.listFreeQueues()}
     }
 
@@ -1266,7 +1280,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         hotspotLastBackupId.value=backup?.id
                     }
                     check(apiCache?.second===a && sectorData===trustScope)
-                    logAct(tr("Hotspot pages pushed to the router"),"hotspot.pages_push",true)
+                    logAct(tr("Hotspot pages pushed to the router"),"hotspot.pages_push",true,a)
                     onDone(Result.success(Unit))
                 } finally {operationLock.unlock()}
             } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) {
@@ -1304,7 +1318,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         a,conn,backup,com.ispmanager.app.data.SshCreds(conn.username,conn.password,22),trustScope.secrets
                     )
                     check(apiCache?.second===a && sectorData===trustScope)
-                    logAct(tr("Hotspot pages restored"),"hotspot.pages_restore",true)
+                    logAct(tr("Hotspot pages restored"),"hotspot.pages_restore",true,a)
                     onDone(Result.success(Unit))
                 } finally {operationLock.unlock()}
             } catch(e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) {
@@ -1324,37 +1338,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveHsProfile(existingId: String?, name: String, rate: String, shared: String, onDone: () -> Unit = {}) =
         exec(tr("Saved"), onDone) { a ->
-            logAct(tr("Hotspot package saved: %s", name), "hotspot.package_save", true)
             a.saveHotspotProfile(existingId, name.trim(), rate.trim(), shared.trim())
+            logAct(tr("Hotspot package saved: %s", name), "hotspot.package_save", true,a)
             hotspotInfo.readFor(a){ a.hotspotInfo() }
         }
 
     fun deleteHsProfile(p: com.ispmanager.app.data.HotspotProfile) = exec(tr("Removed")) { a ->
-        logAct(tr("Hotspot package removed: %s", p.name), "hotspot.package_remove", true)
         a.deleteHotspotProfile(p.id)
+        logAct(tr("Hotspot package removed: %s", p.name), "hotspot.package_remove", true,a)
         hotspotInfo.readFor(a){ a.hotspotInfo() }
     }
 
     fun setLoginScript(p: com.ispmanager.app.data.HotspotProfile, on: Boolean) =
         exec(if (on) tr("Card script installed on %s", p.name) else tr("Card script removed from %s", p.name)) { a ->
-            logAct(if (on) tr("Card script installed on %s", p.name) else tr("Card script removed from %s", p.name), "hotspot.card_script", true)
             if (on) a.installLoginScript(p) else a.removeLoginScript(p)
+            logAct(if (on) tr("Card script installed on %s", p.name) else tr("Card script removed from %s", p.name), "hotspot.card_script", true,a)
             hotspotInfo.readFor(a){ a.hotspotInfo() }
         }
 
     /** One step: the first-login script on every package that lacks it, and the monitor that ends expired cards. */
     fun activateValidity() = exec(tr("Validity activated")) { a ->
-        logAct(tr("Validity activated"), "hotspot.validity", true)
         routerBatch(a.listHotspotProfiles().filter { !it.hasOurScript },{apiCache?.second===a},{a.installLoginScript(it)})
         if(apiCache?.second!==a)return@exec
         a.installMonitor()
+        logAct(tr("Validity activated"), "hotspot.validity", true,a)
         monitorInstalled.readFor(a){ a.monitorInstalled() }
         hotspotInfo.readFor(a){ a.hotspotInfo() }
     }
 
     fun setExpiryMonitor(on: Boolean) = exec(if (on) tr("Expiry monitor installed") else tr("Expiry monitor removed")) { a ->
-        logAct(if (on) tr("Expiry monitor installed") else tr("Expiry monitor removed"), "hotspot.monitor", true)
         if (on) a.installMonitor() else a.removeMonitor()
+        logAct(if (on) tr("Expiry monitor installed") else tr("Expiry monitor removed"), "hotspot.monitor", true,a)
         monitorInstalled.readFor(a){ a.monitorInstalled() }
     }
 
@@ -1603,14 +1617,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveBinding(id: String?, address: String, mac: String, comment: String, onDone: () -> Unit = {}) =
         exec(tr("Saved"), onDone) { a ->
-            logAct(tr("Hotspot bypass saved: %s", address.ifBlank { mac }), "hotspot.bypass_save", true)
             a.saveBinding(id, address.trim(), CommentCodec.normalizeMac(mac).takeIf { mac.isNotBlank() }.orEmpty(), "bypassed", comment.trim())
+            logAct(tr("Hotspot bypass saved: %s", address.ifBlank { mac }), "hotspot.bypass_save", true,a)
             bindings.readFor(a){ a.listBindings() }
         }
 
     fun removeBinding(b: com.ispmanager.app.data.Binding) = exec(tr("Removed")) { a ->
-        logAct(tr("Hotspot bypass removed: %s", b.address.ifBlank { b.mac }), "hotspot.bypass_remove", true)
         a.deleteBinding(b.id)
+        logAct(tr("Hotspot bypass removed: %s", b.address.ifBlank { b.mac }), "hotspot.bypass_remove", true,a)
         bindings.readFor(a){ a.listBindings() }
     }
 
@@ -1621,14 +1635,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addDhcpGuard(iface: String, extraValid: List<String>) = exec(tr("DHCP guard added on %s", iface)) { a ->
-        logAct(tr("DHCP guard added on %s", iface), "hotspot.dhcp_guard_add", true)
         a.addDhcpGuard(iface, extraValid)
+        logAct(tr("DHCP guard added on %s", iface), "hotspot.dhcp_guard_add", true,a)
         dhcpGuards.readFor(a){ a.listDhcpGuards() }
     }
 
     fun removeDhcpGuard(g: com.ispmanager.app.data.DhcpGuard) = exec(tr("Removed")) { a ->
-        logAct(tr("DHCP guard removed on %s", g.iface), "hotspot.dhcp_guard_remove", true)
         a.deleteDhcpGuard(g.id)
+        logAct(tr("DHCP guard removed on %s", g.iface), "hotspot.dhcp_guard_remove", true,a)
         dhcpGuards.readFor(a){ a.listDhcpGuards() }
         rogueNow.readFor(a){ a.rogueDhcp() }
     }
@@ -1835,7 +1849,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             else if (existing.host != ip) { a.updateDish(existing.id, ip, s.username); updated++ }
         }
         message.value = tr("Dish monitoring: %s added, %s updated.", added, updated)
-        if (added + updated > 0) logAct(tr("Dish monitoring: %s added, %s updated.", added, updated), "dish.sync", true)
+        if (added + updated > 0) logAct(tr("Dish monitoring: %s added, %s updated.", added, updated), "dish.sync", true,a)
         load(a)
     }
 
@@ -2070,13 +2084,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveProfile(p: Profile) = exec(tr("Profile saved")) { a ->
         if (p.id.isBlank()) a.addProfile(p) else a.updateProfile(p)
-        logAct(tr("Speed profile saved: %s", p.name), "speed.profile_save", true)
+        logAct(tr("Speed profile saved: %s", p.name), "speed.profile_save", true,a)
         load(a)
     }
 
     fun deleteProfile(p: Profile) = exec(tr("Profile deleted")) { a ->
         a.deleteProfile(p.id)
-        logAct(tr("Speed profile removed: %s", p.name), "speed.profile_remove", true)
+        logAct(tr("Speed profile removed: %s", p.name), "speed.profile_remove", true,a)
         load(a)
     }
 
@@ -2357,7 +2371,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (!outside.value || !phone.startsWith("10.99.200.") || a.connection().host != host)
                 throw IllegalStateException(tr("Reconnect the phone VPN first."))
             val o = a.openDeviceTemporarily(ip.trim(), port, minutes, phone)
-            logAct(tr("Opened %s for %s minutes", ip, minutes), "device.open", true)
+            logAct(tr("Opened %s for %s minutes", ip, minutes), "device.open", true,a)
             tempOpenings.value = a.listTempOpenings()
             url = (if (port == 443) "https" else "http") + "://" + host + ":" + o.listenPort + "/"
         }
@@ -2366,7 +2380,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun closeOpening(token: String) = exec(tr("Closed")) { a ->
         val ip = tempOpenings.value.firstOrNull { it.token == token }?.deviceIp.orEmpty()
         a.closeTempOpening(token)
-        logAct(tr("Closed the opening of %s", ip), "device.close", true)
+        logAct(tr("Closed the opening of %s", ip), "device.close", true,a)
         tempOpenings.value = a.listTempOpenings()
     }
 

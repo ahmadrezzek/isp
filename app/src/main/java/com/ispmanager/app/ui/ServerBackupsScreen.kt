@@ -66,8 +66,8 @@ private fun loadBackups(token: String, tunnel:String?): BackupList {
 }
 
 private fun sourceText(source: String) = when (source) {
-    "app" -> tr("Changed from the app")
-    "external" -> tr("Changed outside the app (WinBox or another tool)")
+    "app" -> phrase("توجد ملاحظة مرتبطة بتغييرات الإعداد","Reported configuration change")
+    "external" -> phrase("تغيير دون مصدر مؤكد","Change without confirmed source")
     "first" -> tr("First copy")
     "manual" -> tr("Requested by hand")
     else -> tr("Daily copy")

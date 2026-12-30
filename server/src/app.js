@@ -441,22 +441,33 @@ export function createApp(db, cfg, wgAdapter) {
         res.setHeader('Cache-Control','private, no-store');
         if(method==='GET'&&parts[1]==='policy')return ok(res,{...setupCenter.current(),signed_enrollment:1,tls_binding:1});
         if(method==='POST'&&parts[1]==='events'){
-          const status=setupCenter.record(req.account.id,await readBody(req,1024));
+          const body=await readBody(req,1024);
+          if(!authenticate(req,db))return err(res,401,'unauthorised');
+          const status=setupCenter.record(req.account.id,body);
           return status===200?ok(res,{ok:true}):err(res,status,'invalid or excessive setup events');
         }
         return err(res,404,'not found');
       }
       if(parts[0]==='push-device'&&parts.length===1){
         if(!authenticate(req,db))return err(res,401,'unauthorised');
-        if(method==='DELETE')db.prepare('DELETE FROM push_devices WHERE device=?').run(req.device.id);
-        else if(method!=='POST'||!push.register(req.device.id,await readBody(req)))return err(res,400,'invalid registration');
+        res.setHeader('Cache-Control','private, no-store');
+        if(method==='DELETE'){
+          if(!push.unregister(req.device.id))return err(res,409,'registration protocol changed');
+        } else if(method==='POST'){
+          const body=await readBody(req,16384);
+          if(!authenticate(req,db))return err(res,401,'unauthorised');
+          const result=push.updateRegistration(req.device.id,body);
+          if(result!==200)return err(res,result,'invalid or stale registration');
+        }else return err(res,405,'method');
         return ok(res,{ok:true});
       }
       if(parts[0]==='support' && parts.length===1){
         if(!authenticate(req,db))return err(res,401,'unauthorised');
         const id=req.account.id;
         if(method==='POST'){
-          const body=String((await readBody(req)).body??'').trim();
+          const input=await readBody(req,8192);
+          if(!authenticate(req,db)||req.account.id!==id)return err(res,401,'unauthorised');
+          const body=typeof input.body==='string'?input.body.trim():'';
           if(!body||body.length>1500)return err(res,400,'invalid message');
           if(db.prepare('SELECT count(*) n FROM support_chat WHERE account_id=? AND staff=0 AND stamp>?').get(id,Date.now()-60000).n>=12)return err(res,429,'try later');
           db.prepare('INSERT INTO support_chat(account_id,staff,body,stamp) VALUES(?,0,?,?)').run(id,body,Date.now());
@@ -508,7 +519,8 @@ export function createApp(db, cfg, wgAdapter) {
             return ok(res, clientActions.list(req.account.id, { limit: q.get('limit'), before: q.get('before') }));
           }
           const body = await readBody(req, 131072);
-          return ok(res, clientActions.record(req.account.id, req.device.name, body.events));
+          if(!authenticate(req,db))return err(res,401,'unauthorised');
+          return ok(res, clientActions.record(req.account.id, req.device.name, body.events,body.protocol));
         } catch (e) {
           if (e instanceof ActionError) return err(res, e.status, e.message);
           throw e;
@@ -556,7 +568,8 @@ export function createApp(db, cfg, wgAdapter) {
         const body=method==='POST'?await readBody(req,32768):null;
         if(!authenticate(req,db))return err(res,401,'unauthorised');
         if(method==='POST' && (!body || !Object.hasOwn(body,'value')))return err(res,400,'missing value');
-        const result=cloud(db,req.account.id,parts[1],body?.value);
+        const result=cloud(db,req.account.id,parts[1],body?.value,body?.base_revision);
+        if(result?.conflict)return err(res,409,'cloud revision changed; read again');
         return result?ok(res,result):err(res,400,'invalid settings or note');
       }
 

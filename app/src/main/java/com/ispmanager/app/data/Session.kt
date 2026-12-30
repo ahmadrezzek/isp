@@ -98,6 +98,7 @@ class Session(private val context: Context) {
     fun waitForApproval(ticket:String,message:String,key:String?) = synchronized(Session::class.java) {
         prefs.edit().remove("wait-retry").putString("wait-ticket",ticket).putString("wait-message",message)
             .putString("wait-key",key).remove("token").remove("licences").remove("verified-account").remove("sync-v1").apply()
+        com.ispmanager.app.service.PushReceiver.reset(context)
     }
 
     // Called under approvalExchange. Persist before sending the first exchange attempt.
@@ -114,11 +115,13 @@ class Session(private val context: Context) {
         require(raw.isNotBlank())
         check(prefs.edit().putString("token",raw).putString("sync-v1",key).remove("licences").remove("verified-account")
             .remove("wait-retry").remove("wait-ticket").remove("wait-message").remove("wait-key").commit())
+        com.ispmanager.app.service.PushReceiver.reset(context)
     }
 
     fun clearSession() = synchronized(Session::class.java) {
         forgetWait()
         prefs.edit().remove("sync-v1").remove("token").remove("licences").remove("verified-account").apply()
+        com.ispmanager.app.service.PushReceiver.reset(context)
     }
 
     /** The phone's WireGuard private key. Generated on this phone and never sent anywhere. */

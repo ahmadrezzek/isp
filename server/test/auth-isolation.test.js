@@ -175,3 +175,43 @@ test('malformed and non-object JSON rejected without mutation',async t=>{
   assert.equal((await f.call('POST','/owner/api/accounts/'+a.id+'/disabled',[],h)).status,400);
   assert.equal(f.db.prepare('SELECT disabled FROM accounts WHERE id=?').get(a.id).disabled,0);
 });
+
+test('revocation during a streamed registration, activity, support or setup request prevents mutation',async t=>{
+  const f=await fixture(t);
+  const cases=[
+    ['/push-device',{token:'F'.repeat(70),binding:'12345678-1234-1234-1234-123456789abc',build:3,revision:1},'push_devices'],
+    ['/account/actions',{protocol:2,events:[{id:'pending_event1',at:new Date().toISOString(),action:'app.change',label:'x'}]},'client_actions'],
+    ['/support',{body:'old message'},'support_chat'],
+    ['/setup/events',{run:'a'.repeat(32),seq:1,revision:1,mode:0,stage:'Check',state:'Done',reason:'none'},'setup_event']
+  ];
+  for(let i=0;i<cases.length;i++){
+    const [path,body,table]=cases[i],a=f.account(80+i);
+    const complete=await f.slow('POST',path,body,a.headers);
+    await f.call('DELETE','/auth/device',undefined,a.headers);
+    assert.equal((await complete()).status,401,path);
+    assert.equal(f.db.prepare('SELECT count(*) n FROM '+table).get().n,0,table);
+  }
+});
+
+test('cloud revision prevents lost concurrent settings and note deletion resurrection',async t=>{
+  const f=await fixture(t),a=f.account(90),b=f.account(91);
+  const settings='/account-cloud/settings',note='/account-cloud/note-'+'d'.repeat(64);
+  const get=path=>f.call('GET',path,undefined,a.headers);
+  const post=(path,value,base_revision)=>f.call('POST',path,{value,base_revision},a.headers);
+  const s=(await get(settings)).body;
+  assert.equal(s.revision,0);
+  assert.equal((await post(settings,{theme:2},0)).status,200);
+  assert.equal((await post(settings,{font:2},0)).status,409);
+  assert.equal((await post(settings,{font:2},1)).status,200);
+  assert.deepEqual((await get(settings)).body.value,{theme:2,font:2});
+  assert.equal((await f.call('POST',settings,{value:{theme:1}},a.headers)).status,409);
+  assert.equal((await post(note,'first',0)).body.revision,1);
+  assert.equal((await post(note,'',1)).body.revision,2);
+  assert.deepEqual((await get(note)).body,{value:null,revision:2});
+  assert.equal((await post(note,'old offline',1)).status,409);
+  assert.equal((await f.call('POST',note,{value:'legacy overwrite'},a.headers)).status,409);
+  assert.deepEqual((await f.call('GET',note,undefined,b.headers)).body,{value:null,revision:0});
+  await f.stop();await f.start();
+  assert.deepEqual((await get(note)).body,{value:null,revision:2});
+  assert.equal((await post(note,'explicitly restored',2)).status,200);
+});

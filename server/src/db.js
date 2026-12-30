@@ -133,6 +133,9 @@ CREATE TABLE IF NOT EXISTS client_actions (
   action TEXT NOT NULL,
   label TEXT NOT NULL DEFAULT '',
   router_change INTEGER NOT NULL DEFAULT 0,
+  router_id INTEGER,
+  router_serial TEXT,
+  event_hash TEXT,
   UNIQUE (account_id, event_id)
 );
 CREATE INDEX IF NOT EXISTS client_actions_account ON client_actions(account_id, id);
@@ -174,6 +177,10 @@ function migrate(db) {
   const backupCols=db.prepare('PRAGMA table_info(router_backups)').all().map(c=>c.name);
   if(!backupCols.includes('content_hash'))db.exec('ALTER TABLE router_backups ADD COLUMN content_hash TEXT');
   if(!backupCols.includes('ros_version'))db.exec('ALTER TABLE router_backups ADD COLUMN ros_version TEXT');
+  const actionCols=db.prepare('PRAGMA table_info(client_actions)').all().map(c=>c.name);
+  for(const [name,type] of [['router_id','INTEGER'],['router_serial','TEXT'],['event_hash','TEXT']])
+    if(!actionCols.includes(name))db.exec('ALTER TABLE client_actions ADD COLUMN '+name+' '+type);
+  db.exec('CREATE INDEX IF NOT EXISTS client_actions_router ON client_actions(account_id,router_id,router_serial,received_at)');
   // Databases created before these columns existed get them added in place.
   const cols = db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name);
   if (!cols.includes('device_limit')) db.exec('ALTER TABLE accounts ADD COLUMN device_limit INTEGER');

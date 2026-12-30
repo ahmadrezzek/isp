@@ -87,13 +87,12 @@ fun AccountGate(content: @Composable () -> Unit) {
             exiting=true
             state=GateState.Checking
             warning=""
-            com.ispmanager.app.service.PushReceiver.reset(context)
+            val old=session.token
+            session.clearSession()
             MonitorService.stop(context)
             (context as? androidx.fragment.app.FragmentActivity)?.viewModelStore?.clear()
             scope.launch {
                 withContext(Dispatchers.IO) {
-                    val old=session.token
-                    session.clearSession()
                     runCatching { if(PhoneVpn.isUp(context)) PhoneVpn.down(context) }
                     if(old!=null) runCatching { ServerApi.logout(old) }
                 }

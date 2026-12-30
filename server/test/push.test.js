@@ -37,13 +37,14 @@ test('private push is isolated, tokens encrypted, broadcast targets all and logo
 test('new build only, down transitions, repeat down ignored, recovery rearms',async t=>{
   const {p,sent,db,activate}=setup(t);
   db.exec("INSERT INTO routers(account_id,name,serial,tunnel_index,tunnel_ip,public_key,created_at) VALUES(1,'Test','ABC',2,'10.99.0.2','pub','2025')");
+  db.exec("INSERT INTO licences(account_id,serial,plan,status,starts_at,expires_at,created_at) VALUES(1,'ABC','paid','active','2025-01-01','2099-01-01','2025')");
   const r=db.prepare('SELECT * FROM routers').get();
   activate({version_code:2,version_name:'2.0'});
   p.scan();p.scan();
   p.watch(r,'S*1,D*2,');p.watch(r,'S*1,D*2,');p.watch(r,'unknown');p.watch(r,'');p.watch(r,'D*2,');
   await p.flush();
   assert.equal(sent.filter(x=>x.kind==='update').length,1);
-  assert.equal(sent.filter(x=>x.kind==='watch').length,3);
+  assert.equal(sent.filter(x=>x.kind==='watch').length,1);
   assert.ok(sent.every(x=>x.token.startsWith('1')));
 });
 
@@ -154,4 +155,55 @@ test('a queued outage is dropped if the router licence ends before delivery',asy
   await p.flush();
   assert.equal(sent.length,0);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM push_queue WHERE event LIKE 'router:%'").get().n,0);
+});
+
+test('registration revisions reject obsolete enable, disable and cross-account token transfer',async t=>{
+  const {p,db}=setup(t);
+  const token='X'.repeat(70),b1=randomUUID(),b2=randomUUID();
+  const update=(id,revision,binding,value=token)=>p.updateRegistration(id,{revision,binding,token:value,build:4});
+  assert.equal(update(1,100,b1),200);
+  p.queue(1,'direct','private');
+  assert.equal(update(1,101,b1,null),200);
+  assert.equal(update(1,100,b1),409);
+  assert.equal(p.unregister(1),false);
+  assert.equal(db.prepare('SELECT count(*) n FROM push_queue WHERE device=1').get().n,0);
+  assert.equal(update(2,102,b2),200);
+  assert.equal(update(1,101,b1),409);
+  assert.equal(update(2,102,b2),200);
+  assert.equal(update(2,102,b1),409);
+  assert.equal(db.prepare('SELECT count(*) n FROM push_devices WHERE device=2').get().n,1);
+  db.exec("UPDATE devices SET token_hash='new-session' WHERE id=2");
+  assert.equal(db.prepare('SELECT count(*) n FROM push_registration_state WHERE device=2').get().n,0);
+  assert.equal(update(2,103,b2),200);
+});
+
+test('late FCM failure cannot remove the new token or lose its queued event',async t=>{
+  let start,finish;const began=new Promise(r=>start=r),wait=new Promise(r=>finish=r);
+  const seen=[];
+  const {p,db}=setup(t,async(token,data)=>{seen.push({token,data});if(seen.length===1){start();await wait;return 'gone'}return 'sent'});
+  const binding=randomUUID();
+  assert.equal(p.updateRegistration(1,{token:'A'.repeat(65),binding,build:3,revision:1}),200);
+  p.queue(1,'direct','pending');
+  const run=p.flush();await began;
+  try{assert.equal(p.updateRegistration(1,{token:'B'.repeat(65),binding,build:3,revision:2}),200)}finally{finish()}
+  await run;await p.flush();
+  assert.deepEqual(seen.map(x=>x.token),['A'.repeat(65),'B'.repeat(65)]);
+  assert.equal(seen[0].data.event,seen[1].data.event);
+  assert.equal(db.prepare('SELECT count(*) n FROM push_devices WHERE device=1').get().n,1);
+});
+
+test('watch delivery excludes recovered devices, old identity and expired snapshots',async t=>{
+  const {p,db,sent}=setup(t);
+  db.exec("INSERT INTO routers(account_id,name,serial,tunnel_index,tunnel_ip,public_key,router_token_hash,created_at) VALUES(1,'Test','ABC',2,'10.99.0.2','pub','token','2025')");
+  db.exec("INSERT INTO licences(account_id,serial,plan,status,starts_at,expires_at,created_at) VALUES(1,'ABC','paid','active','2025-01-01','2099-01-01','2025')");
+  const r=()=>db.prepare('SELECT * FROM routers').get();
+  p.watch(r(),'D*1,D*2,');p.watch(r(),'D*2,');
+  await p.flush();
+  assert.equal(sent.length,1);assert.match(sent[0].text,/بعدد 1 /);
+  assert.ok(!Object.hasOwn(sent[0],'meta'));
+  p.watch(r(),'D*1,D*2,');
+  db.exec("UPDATE routers SET router_token_hash='rotated'");
+  await p.flush();assert.equal(sent.length,1);
+  p.watch(r(),'D*1,');db.exec('UPDATE push_watch SET stamp=0');
+  await p.flush();assert.equal(sent.length,1);
 });

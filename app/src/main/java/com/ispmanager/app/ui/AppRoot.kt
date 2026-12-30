@@ -139,7 +139,7 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
                     LockScreen(onUnlocked = { locked = false })
                 } else {
                     var checking by remember {mutableStateOf(connections.isEmpty())}
-                    AccountSync(vm)
+                    AccountSync(vm,screen==Screen.Settings)
                     RestoreRouters(vm,connections,{checking=false}) {
                         if(screen==Screen.SetupWizard)screen=Screen.Home
                     }
