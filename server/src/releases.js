@@ -321,6 +321,9 @@ export function createReleases(db, cfg, analytics) {
         throw e;
       }
       finalPath = destination;
+      // Remove the staging name before making the committed release visible or
+      // returning success. The durable directory must contain only the APK.
+      await rm(tmp, { force: true });
       await syncPath(cfg.apkDir);
       authorize();
 
