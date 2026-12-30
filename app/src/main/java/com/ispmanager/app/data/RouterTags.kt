@@ -32,7 +32,7 @@ internal object RouterTags {
         if(row.optString("comment") !in setOf(r.comment,rule(r.comment)) || row.optBoolean("dynamic")) return false
         return r.fields.all { (k,v) ->
             val a=row.optString(k)
-            a==v || (v=="no" && a=="false") || (k=="port" && v.split(',').sorted()==a.split(',').sorted())
+            a==v || (v=="no" && a=="false") || (k in setOf("port", "src-port", "dst-port") && v.split(',').sorted()==a.split(',').sorted())
         }
     }
     fun known(row:JSONObject):String? = Addons.specs.values.asSequence().flatMap { (it.mangle+it.filter).asSequence() }

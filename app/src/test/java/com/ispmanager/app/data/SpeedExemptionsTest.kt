@@ -18,14 +18,23 @@ class SpeedExemptionsTest {
             val spec = Addons.specs.getValue(id)
             assertFalse(spec.needsDns)
             assertNull(spec.dns)
-            assertEquals(2, spec.mangle.size)
+            assertEquals(4, spec.mangle.size)
             assertEquals(setOf("tcp", "udp"), spec.mangle.map { it.fields.toMap()["protocol"] }.toSet())
             for (rule in spec.mangle) {
-                assertTrue(rule.fields.toMap().getValue("port").isNotBlank())
+                val fields = rule.fields.toMap()
+                assertFalse("port" in fields)
+                for (key in listOf("src-port", "dst-port")) {
+                    for (token in fields.getValue(key).split(',')) {
+                        val range = token.substringBefore('-').toInt()..token.substringAfter('-').toInt()
+                        assertFalse(80 in range || 443 in range)
+                    }
+                }
                 assertFalse(rule.fields.any { it.first.contains("address") })
             }
             val old = Addons.legacyRules.getValue(id).map { it.comment }.toSet()
-            assertEquals(AddonState.PARTIAL, Addons.state(spec, snapshot(spec, old)))
+            for (comment in old) {
+                assertEquals(AddonState.PARTIAL, Addons.state(spec, snapshot(spec, setOf(comment))))
+            }
             assertEquals(AddonState.ON, Addons.state(spec, snapshot(spec)))
         }
     }

@@ -121,14 +121,32 @@ object Addons {
     )
     val legacyRules = mapOf(
         WHATSAPP to listOf(
+                mark("FREE: WhatsApp TCP ports", "WhatsApp", "protocol" to "tcp", "port" to "4244,5222,5223,5228"),
+                mark("FREE: WhatsApp UDP ports", "WhatsApp", "protocol" to "udp", "port" to "3478,45395,50318,59234"),
                 mark("FREE: Whatsapp download", "WhatsApp", "src-address-list" to WA_LIST),
                 mark("FREE: Whatsapp upload", "WhatsApp", "dst-address-list" to WA_LIST),
         ),
         PUBG to listOf(
+                mark("FREE: PUBG UDP ports", "Game", "protocol" to "udp", "port" to "10000-10100,17500,20000-20002,11140,17000"),
+                mark("FREE: PUBG TCP ports", "Game", "protocol" to "tcp", "port" to "8011,8085,8086,9030,10012,17500,15692,20371"),
                 mark("FREE: PUBG download", "Game", "src-address-list" to PUBG_LIST),
                 mark("FREE: PUBG upload", "Game", "dst-address-list" to PUBG_LIST),
         )
     )
+
+    // A single "port" matcher would also exempt e.g. 5222 -> 443.
+    private const val PEER_PORTS = "1-79,81-442,444-65535"
+
+    private fun portRules(app: String, packetMark: String, tcp: String, udp: String) =
+        listOf("tcp" to tcp, "udp" to udp).flatMap { (protocol, ports) ->
+            val title = "FREE: $app ${protocol.uppercase()} ports"
+            listOf(
+                mark("$title upload", packetMark, "protocol" to protocol,
+                    "src-port" to PEER_PORTS, "dst-port" to ports),
+                mark("$title download", packetMark, "protocol" to protocol,
+                    "src-port" to ports, "dst-port" to PEER_PORTS)
+            )
+        }
 
     private fun domainExemption(id: String, name: String, vararg domains: String): AddonSpec {
         val list = "ARAMTEK-$name"
@@ -152,17 +170,17 @@ object Addons {
         AddonSpec(
             WHATSAPP,
             queue = AddonQueue("Whatsapp", "WhatsApp"),
-            mangle = listOf(
-                mark("FREE: WhatsApp TCP ports", "WhatsApp", "protocol" to "tcp", "port" to "4244,5222,5223,5228"),
-                mark("FREE: WhatsApp UDP ports", "WhatsApp", "protocol" to "udp", "port" to "3478,45395,50318,59234")
+            mangle = portRules("WhatsApp", "WhatsApp",
+                tcp = "4244,5222,5223,5228,5242",
+                udp = "3478,45395,50318,59234"
             )
         ),
         AddonSpec(
             PUBG,
             queue = AddonQueue("Game", "Game"),
-            mangle = listOf(
-                mark("FREE: PUBG UDP ports", "Game", "protocol" to "udp", "port" to "10000-10100,17500,20000-20002,11140,17000"),
-                mark("FREE: PUBG TCP ports", "Game", "protocol" to "tcp", "port" to "8011,8085,8086,9030,10012,17500,15692,20371")
+            mangle = portRules("PUBG", "Game",
+                tcp = "8011,8085,8086,9030,10012,15692,17500,20371",
+                udp = "10000-10100,10491,10612,11140,11455,12235,13748,13894,13972,17000,17500,20000-20002"
             )
         ),
         AddonSpec(
