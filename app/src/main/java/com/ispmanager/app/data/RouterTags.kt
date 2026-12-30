@@ -16,6 +16,7 @@ internal object RouterTags {
         "Whatsapp" -> "WhatsApp Speed Bypass"
         "Game" -> "PUBG Speed Bypass"
         "Speedtest" -> "Speedtest Bypass"
+        "FreeFire", "Telegram", "ShamCash" -> "$name Speed Bypass"
         "free-all" -> "Unlimited Speed All"
         else -> "Unlimited Speed - " + name.removePrefix("free-u-").removePrefix("free-h-")
     }
@@ -34,7 +35,7 @@ internal object RouterTags {
             a==v || (v=="no" && a=="false") || (k=="port" && v.split(',').sorted()==a.split(',').sorted())
         }
     }
-    fun known(row:JSONObject):String? = Addons.specs.values.asSequence().flatMap { (it.mangle+it.filter).asSequence() }
+    fun known(row:JSONObject):String? = Addons.specs.values.asSequence().flatMap { (it.mangle+it.filter+it.retired).asSequence() }
         .firstOrNull { matches(row,it) }?.comment
 
     // Refresh active IPs in RAM, never write a static entry for each login.

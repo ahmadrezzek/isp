@@ -17,6 +17,9 @@ class AddonDns(val list: String, val domains: List<String>)
 /** A simple queue that matches one packet mark and has no target, with a 1G limit (so it never slows the traffic). */
 class AddonQueue(val name: String, val mark: String)
 
+/** Fixed addresses (networks or host names) the app keeps in a firewall address list. [comments] tag the entries it may remove. */
+class AddonAddresses(val list: String, val entries: List<String>, val comments: Set<String>)
+
 class AddonSpec(
     val id: String,
     val dns: AddonDns? = null,
@@ -26,10 +29,14 @@ class AddonSpec(
     /** Needs the router to answer the customers' DNS itself (see [Addons.dnsSettings]). */
     val needsDns: Boolean = false,
     /** Another add-on that cannot be on at the same time. */
-    val conflict: String? = null
+    val conflict: String? = null,
+    val addresses: AddonAddresses? = null,
+    /** Rules and names an earlier version of this add-on made: still recognised, and removed. */
+    val retired: List<AddonRule> = emptyList(),
+    val retiredDns: AddonDns? = null
 ) {
     /** How many things this add-on puts on the router (domains, rules and the queue), used for the on / partly / off state. */
-    val itemCount: Int get() = (dns?.domains?.size ?: 0) + mangle.size + filter.size + (if (queue != null) 1 else 0)
+    val itemCount: Int get() = (dns?.domains?.size ?: 0) + mangle.size + filter.size + (addresses?.entries?.size ?: 0) + (if (queue != null) 1 else 0)
 }
 
 enum class AddonState { OFF, PARTIAL, ON }
@@ -46,7 +53,9 @@ class AddonSnapshot(
     /** The interfaces the hotspot-sharing rule covers. */
     val ttlInterfaces: List<String>,
     /** Hotspot card profiles with a speed limit whose customers' queues are put at the top of the queue list (above the exemption queues). */
-    val profilesFirst: List<String> = emptyList()
+    val profilesFirst: List<String> = emptyList(),
+    /** address list name -> the fixed entries in it */
+    val addresses: Map<String, Set<String>> = emptyMap()
 )
 
 object Addons {
@@ -56,13 +65,18 @@ object Addons {
     const val SPEED_BLOCK = "speed-block"
     const val PORN = "porn"
     const val TTL = "hotspot-ttl"
+    const val TELEGRAM = "telegram"
+    const val FREEFIRE = "freefire"
+    const val SHAMCASH = "shamcash"
+    const val TELEGRAM_LIST = "Telegram IPs"
+    const val SHAMCASH_LIST = "ShamCash IPs"
 
     const val DNS_TCP = "ARAM-TEK - Force DNS TCP"
     const val DNS_UDP = "ARAM-TEK - Force DNS UDP"
     const val TTL_COMMENT = "ARAM-TEK - Prevent Hotspot Sharing"
     const val FALLBACK_DNS_SERVERS = "8.8.8.8,8.8.4.4"
 
-    val ids = listOf(WHATSAPP, PUBG, SPEED_FREE, SPEED_BLOCK, PORN)
+    val ids = listOf(WHATSAPP, PUBG, FREEFIRE, TELEGRAM, SHAMCASH, SPEED_FREE, SPEED_BLOCK, PORN)
 
     private fun mark(comment: String, mark: String, vararg extra: Pair<String, String>) = AddonRule(
         comment,
@@ -80,6 +94,24 @@ object Addons {
 
     private val pubgDomains = listOf(
         "pubgmobile.com", "igamecj.com", "proximabeta.net", "gpubgm.com", "pubg.com", "krafton.com", "gcloud.qq.com"
+    )
+
+    /** Telegram's own published networks (core.telegram.org/resources/cidr.txt). */
+    private val telegramNetworks = listOf(
+        "91.105.192.0/23", "91.108.4.0/22", "91.108.8.0/22", "91.108.12.0/22", "91.108.16.0/22",
+        "91.108.20.0/22", "91.108.56.0/22", "149.154.160.0/20", "185.76.151.0/24"
+    )
+
+    private val shamCashHosts = listOf("", "www.", "api.", "api-02.", "api-03.", "bank.", "payment.").map { it + "shamcash.sy" }
+
+    private fun byList(id: String, name: String, list: String, entries: List<String>, extraComment: String? = null) = AddonSpec(
+        id,
+        queue = AddonQueue(name, name),
+        addresses = AddonAddresses(list, entries, setOfNotNull("ARAM-TEK - $name Speed Bypass", extraComment)),
+        mangle = listOf(
+            mark("FREE: $name download", name, "src-address-list" to list),
+            mark("FREE: $name upload", name, "dst-address-list" to list)
+        )
     )
 
     private val speedTestDomains = listOf(
@@ -113,27 +145,41 @@ object Addons {
 
     val specs: Map<String, AddonSpec> = listOf(
         AddonSpec(
-            WHATSAPP, needsDns = true,
-            dns = AddonDns(WA_LIST, whatsappDomains),
+            WHATSAPP,
             queue = AddonQueue("Whatsapp", "WhatsApp"),
             mangle = listOf(
-                mark("FREE: Whatsapp download", "WhatsApp", "src-address-list" to WA_LIST),
-                mark("FREE: Whatsapp upload", "WhatsApp", "dst-address-list" to WA_LIST),
                 mark("FREE: WhatsApp TCP ports", "WhatsApp", "protocol" to "tcp", "port" to "4244,5222,5223,5228"),
                 mark("FREE: WhatsApp UDP ports", "WhatsApp", "protocol" to "udp", "port" to "3478,45395,50318,59234")
-            )
+            ),
+            retired = listOf(
+                mark("FREE: Whatsapp download", "WhatsApp", "src-address-list" to WA_LIST),
+                mark("FREE: Whatsapp upload", "WhatsApp", "dst-address-list" to WA_LIST)
+            ),
+            retiredDns = AddonDns(WA_LIST, whatsappDomains)
         ),
         AddonSpec(
-            PUBG, needsDns = true,
-            dns = AddonDns(PUBG_LIST, pubgDomains),
+            PUBG,
             queue = AddonQueue("Game", "Game"),
             mangle = listOf(
-                mark("FREE: PUBG download", "Game", "src-address-list" to PUBG_LIST),
-                mark("FREE: PUBG upload", "Game", "dst-address-list" to PUBG_LIST),
                 mark("FREE: PUBG UDP ports", "Game", "protocol" to "udp", "port" to "10000-10100,17500,20000-20002,11140,17000"),
                 mark("FREE: PUBG TCP ports", "Game", "protocol" to "tcp", "port" to "8011,8085,8086,9030,10012,17500,15692,20371")
+            ),
+            retired = listOf(
+                mark("FREE: PUBG download", "Game", "src-address-list" to PUBG_LIST),
+                mark("FREE: PUBG upload", "Game", "dst-address-list" to PUBG_LIST)
+            ),
+            retiredDns = AddonDns(PUBG_LIST, pubgDomains)
+        ),
+        AddonSpec(
+            FREEFIRE,
+            queue = AddonQueue("FreeFire", "FreeFire"),
+            mangle = listOf(
+                mark("FREE: FreeFire TCP ports", "FreeFire", "protocol" to "tcp", "port" to "6006,6674,7006,7889,8001-8012,9006,10000-10012,11000-11019,12008,13006,39003,39006,39698,39779,39800"),
+                mark("FREE: FreeFire UDP ports", "FreeFire", "protocol" to "udp", "port" to "6006,6008,7008,8008,9008,10000-10013,10100,11000-11019,12008,13008")
             )
         ),
+        byList(TELEGRAM, "Telegram", TELEGRAM_LIST, telegramNetworks),
+        byList(SHAMCASH, "ShamCash", SHAMCASH_LIST, shamCashHosts, "SHAM-CASH"),
         AddonSpec(
             SPEED_FREE, needsDns = true, conflict = SPEED_BLOCK,
             dns = AddonDns(SPEED_LIST, speedTestDomains),
@@ -197,7 +243,8 @@ object Addons {
             (if (spec.queue != null && snap.queues[spec.queue.name]?.split(',')?.contains(spec.queue.mark) == true) 1 else 0)
         if (ownFound == 0) return AddonState.OFF
         val dnsFound = spec.dns?.let { d -> d.domains.count { it in snap.dns[d.list].orEmpty() } } ?: 0
-        return if (ownFound + dnsFound >= spec.itemCount) AddonState.ON else AddonState.PARTIAL
+        val addressFound = spec.addresses?.let { a -> a.entries.count { it in snap.addresses[a.list].orEmpty() } } ?: 0
+        return if (ownFound + dnsFound + addressFound >= spec.itemCount) AddonState.ON else AddonState.PARTIAL
     }
 
     fun states(snap: AddonSnapshot): Map<String, AddonState> = ids.associateWith { state(specs.getValue(it), snap) }

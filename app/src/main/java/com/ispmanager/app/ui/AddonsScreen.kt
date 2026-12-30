@@ -34,6 +34,9 @@ private class AddonInfo(val id:String,val title:String)
 private val addonInfos=listOf(
     AddonInfo(Addons.WHATSAPP,"Exempt WhatsApp from the account speed"),
     AddonInfo(Addons.PUBG,"Exempt PUBG Mobile from the account speed"),
+    AddonInfo(Addons.FREEFIRE,"Exempt Free Fire from the account speed"),
+    AddonInfo(Addons.TELEGRAM,"Exempt Telegram from the account speed"),
+    AddonInfo(Addons.SHAMCASH,"Exempt Sham Cash from the account speed"),
     AddonInfo(Addons.SPEED_FREE,"Exempt speed-test apps from the account speed"),
     AddonInfo(Addons.SPEED_BLOCK,"Block speed-test apps"),
     AddonInfo(Addons.PORN,"Block porn sites")
@@ -88,6 +91,8 @@ fun AddonsScreen(vm: AppViewModel) {
             addonInfos.forEach { info ->
                 val spec = Addons.specs.getValue(info.id)
                 val state = states?.get(info.id)
+                // The porn block is no longer offered; it stays visible only on a router that has it, so it can be removed.
+                if (info.id == Addons.PORN && (state == null || state == AddonState.OFF)) return@forEach
                 SectionCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

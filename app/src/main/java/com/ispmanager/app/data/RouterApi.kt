@@ -921,7 +921,7 @@ class RouterApi(
                         old=="aramtek-rest" && o.optString("action")=="accept" && o.optString("in-interface")=="wg-isp" && o.optString("chain")=="input" && o.optString("protocol")=="tcp" -> "ARAM-TEK - Management REST"
                         else -> RouterTags.known(o)?.let { RouterTags.rule(it) }
                     }
-                    "/ip/dns/static" -> if(old==o.optString("address-list") && o.optString("type")=="FWD" && Addons.specs.values.any { it.dns?.list==old && it.dns.domains.contains(name) }) RouterTags.dns(old) else null
+                    "/ip/dns/static" -> if(old==o.optString("address-list") && o.optString("type")=="FWD" && Addons.specs.values.flatMap { listOfNotNull(it.dns,it.retiredDns) }.any { it.list==old && name in it.domains }) RouterTags.dns(old) else null
                     "/queue/simple" -> if((old=="isp-free" && (name=="free-all" || name.startsWith("free-u-"))) ||
                         (old=="FREE: "+name && Addons.specs.values.any { it.queue?.name==name && it.queue.mark==o.optString("packet-marks") })) RouterTags.queue(name) else null
                     "/system/scheduler" -> if(old.isEmpty() && name in setOf("aramtek-heartbeat","aramtek-backup","aramtek-backup-bin","aramtek-traffic",TempOpen.SWEEP,HotspotScripts.MONITOR) &&
@@ -1252,7 +1252,11 @@ class RouterApi(
         } catch (e: RouterException) {
             emptyList()
         }
+        val addresses = Addons.specs.values.mapNotNull { it.addresses }.associate { a ->
+            a.list to addressRows(a.list).map { it.optString("address").lowercase() }.toSet()
+        }
         return AddonSnapshot(
+            addresses = addresses,
             dns = dns,
             mangleComments = mangle.mapNotNull { RouterTags.known(it) }.filter { it.isNotBlank() }.toSet(),
             filterComments = filter.filter { it.isNotBlank() }.toSet(),
@@ -1261,6 +1265,19 @@ class RouterApi(
             ttlInterfaces = ttl.distinct(),
             profilesFirst = profilesFirst
         )
+    }
+
+    /** The fixed entries of one address list (not the ones the router resolves or times out by itself). */
+    private suspend fun addressRows(list: String): List<JSONObject> =
+        objects(call("GET", "/ip/firewall/address-list?list=" + enc(list) + "&.proplist=.id,list,address,comment,dynamic"))
+            .filter { !it.optBoolean("dynamic") && it.optString("list") == list }
+
+    /** Removes what an earlier version of this add-on made and the current one no longer uses. */
+    private suspend fun removeRetired(spec: AddonSpec) {
+        labelled(tr("Could not remove the firewall rules")) {
+            removeByComment("/ip/firewall/mangle", spec.retired.map { it.comment }.toSet())
+        }
+        spec.retiredDns?.let { d -> labelled(tr("Could not remove the DNS names")) { removeDnsNames(d.list) } }
     }
 
     // Reconcile only ARAM-TEK rules. Replace a legacy list matcher rather than
@@ -1360,7 +1377,7 @@ class RouterApi(
     /** Removes every name that carries the list's comment. */
     private suspend fun removeDnsNames(list: String) {
         val ids = objects(call("GET", "/ip/dns/static?.proplist=.id,name,type,address-list,comment"))
-            .filter { it.optString("comment") in setOf(list,RouterTags.dns(list)) && it.optString("address-list")==list && it.optString("type")=="FWD" && Addons.specs.values.any { spec -> spec.dns?.list==list && spec.dns.domains.contains(it.optString("name")) } }.map { it.optString(".id") }
+            .filter { it.optString("comment") in setOf(list,RouterTags.dns(list)) && it.optString("address-list")==list && it.optString("type")=="FWD" && Addons.specs.values.flatMap { s -> listOfNotNull(s.dns,s.retiredDns) }.any { d -> d.list==list && it.optString("name") in d.domains } }.map { it.optString(".id") }
         for (chunk in ids.chunked(4)) {
             coroutineScope { chunk.map { id -> async { call("DELETE", "/ip/dns/static/$id") } }.awaitAll() }
         }
@@ -1436,12 +1453,13 @@ class RouterApi(
         val active = Addons.specs.values.filter { refreshed[it.id] == AddonState.ON }
         if (active.any { it.needsDns }) ensureDnsPrereqs()
         if (active.any { it.queue != null }) placeCardQueuesLast()
+        active.forEach { removeRetired(it) }
     }
 
     /** Removes what the add-on made. A DNS list that another add-on still needs stays. */
     private suspend fun removeAddonParts(spec: AddonSpec, keepLists: Set<String>) {
         labelled(tr("Could not remove the firewall rules")) {
-            removeByComment("/ip/firewall/mangle", spec.mangle.map { it.comment }.toSet())
+            removeByComment("/ip/firewall/mangle", (spec.mangle + spec.retired).map { it.comment }.toSet())
             removeByComment("/ip/firewall/filter", spec.filter.map { it.comment }.toSet())
         }
         spec.queue?.let { q ->
@@ -1453,6 +1471,13 @@ class RouterApi(
         }
         spec.dns?.let { d ->
             if (d.list !in keepLists) labelled(tr("Could not remove the DNS names")) { removeDnsNames(d.list) }
+        }
+        spec.retiredDns?.let { d -> labelled(tr("Could not remove the DNS names")) { removeDnsNames(d.list) } }
+        spec.addresses?.let { a ->
+            labelled(tr("Could not remove the addresses")) {
+                addressRows(a.list).filter { it.optString("comment") in a.comments }
+                    .forEach { call("DELETE", "/ip/firewall/address-list/" + it.optString(".id")) }
+            }
         }
     }
 
@@ -1486,6 +1511,15 @@ class RouterApi(
                 }
             }
         }
+        spec.addresses?.let { a ->
+            val have = snap.addresses[a.list].orEmpty()
+            for (entry in a.entries.filter { it !in have }) {
+                labelled(tr("Could not add the address %s", entry)) {
+                    call("PUT", "/ip/firewall/address-list",
+                        JSONObject().put("list", a.list).put("address", entry).put("comment", a.comments.first()))
+                }
+            }
+        }
         spec.queue?.let { q ->
             if (snap.queues[q.name]?.split(',')?.contains(q.mark) != true) {
                 labelled(tr("Could not add the queue %s", q.name)) { addExemptQueue(q) }
@@ -1497,6 +1531,7 @@ class RouterApi(
         for (r in spec.filter.filter { it.comment !in snap.filterComments }) {
             labelled(tr("Could not add the rule \"%s\"", r.comment)) { addFirst("/ip/firewall/filter", ruleBody(r)) }
         }
+        removeRetired(spec)
         if (Addons.state(spec, addonSnapshot()) != AddonState.ON) {
             throw RouterException(tr("The router did not finish setting this up. Open it again to finish."))
         }

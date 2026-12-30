@@ -28,7 +28,7 @@ internal object RouterLifecycle {
         "dst-address","src-address-list","dst-address-list","src-port","dst-port","to-addresses","to-ports",
         "in-interface","out-interface","in-interface-list","out-interface-list","connection-state",
         "connection-mark","packet-mark","new-packet-mark","passthrough","new-ttl","routing-table","gateway",
-        "distance","type","address-list","forward-to","packet-marks","target","max-limit","limit-at","queue",
+        "distance","type","list","address-list","forward-to","packet-marks","target","max-limit","limit-at","queue",
         "parent","group","common-name","certificate","port","insert-queue-before","install-hotspot-queue","on-login")
     internal fun fingerprint(row:JSONObject,fields:List<String>):String {
         val values=org.json.JSONArray()
@@ -72,7 +72,9 @@ internal object RouterLifecycle {
             "/ip/firewall/mangle" -> RouterTags.known(o)!=null ||
                 c in setOf(Addons.TTL_COMMENT,"BLOCK: Hotspot sharing (TTL)") &&
                 o.hasFields("chain" to "postrouting","action" to "change-ttl","new-ttl" to "set:1")
-            "/ip/dns/static" -> o.v("type")=="FWD" && Addons.specs.values.mapNotNull { it.dns }.any {
+            "/ip/firewall/address-list" -> Addons.specs.values.mapNotNull { it.addresses }.any {
+                it.list==o.v("list") && o.v("address") in it.entries && c in it.comments }
+            "/ip/dns/static" -> o.v("type")=="FWD" && Addons.specs.values.flatMap { listOfNotNull(it.dns,it.retiredDns) }.any {
                 it.list==o.v("address-list") && n in it.domains && c==RouterTags.dns(it.list) }
             "/queue/simple" -> Addons.specs.values.mapNotNull { it.queue }.any {
                 it.name==n && it.mark==o.v("packet-marks") && c in setOf(RouterTags.queue(n),"FREE: $n") } ||
@@ -225,7 +227,7 @@ internal object RouterLifecycle {
         val was=baseline?.optJSONObject("dns")
         val activeDns=dns.v("allow-remote-requests") !in setOf("no","false")
         val paths=listOf("/system/scheduler","/system/script","/ip/firewall/nat","/ip/firewall/filter",
-            "/ip/firewall/mangle","/queue/simple","/ip/dns/static","/ip/route","/ip/address",
+            "/ip/firewall/mangle","/ip/firewall/address-list","/queue/simple","/ip/dns/static","/ip/route","/ip/address",
             "/interface/wireguard/peers","/interface/wireguard")
         val items=paths.associateWith { path ->
             when(path) {

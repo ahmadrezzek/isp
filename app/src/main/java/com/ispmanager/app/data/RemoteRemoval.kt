@@ -11,7 +11,7 @@ internal object RemoteRemoval {
     const val JOB="aramtek-removal"
     const val TAG="ARAM-TEK - Approved removal"
     private val menus=setOf("/system/scheduler","/system/script","/ip/firewall/nat","/ip/firewall/filter",
-        "/ip/firewall/mangle","/queue/simple","/ip/dns/static","/ip/route","/ip/address",
+        "/ip/firewall/mangle","/ip/firewall/address-list","/queue/simple","/ip/dns/static","/ip/route","/ip/address",
         "/interface/wireguard/peers","/interface/wireguard","/user","/user/group")
     fun included(t:RemovalItem)=t.path in menus && t.change==null &&
         t.label !in setOf(JOB,"aramtek-dns-clients",HotspotScripts.MONITOR) &&
@@ -41,7 +41,7 @@ internal object RemoteRemoval {
             require(t.id.matches(Regex("[*][A-Fa-f0-9]+")) && t.label.isNotBlank())
             val path=t.path.replace('/',' ').trim()
             val field=when(t.path) {
-                "/ip/firewall/nat","/ip/firewall/filter","/ip/firewall/mangle","/ip/address","/ip/route","/interface/wireguard/peers" -> "comment"
+                "/ip/firewall/nat","/ip/firewall/filter","/ip/firewall/mangle","/ip/firewall/address-list","/ip/address","/ip/route","/interface/wireguard/peers" -> "comment"
                 else -> "name"
             }
             val prop=quote(t.label)
