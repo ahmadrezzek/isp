@@ -15,6 +15,11 @@ on:
         description: "Optional: explicit code above the highest code in the owner panel (empty = run number + 100)"
         required: false
         default: ""
+      publish_build_scan:
+        description: "Share unsigned release diagnostics with scans.gradle.com (accept Gradle Terms of Use: https://gradle.com/terms-of-service)"
+        type: boolean
+        required: false
+        default: false
 
 # Production signing is an explicit main-branch operation, never a PR job.
 concurrency:
@@ -76,6 +81,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
+          # Opt-in only: the public Build Scan is for pre-signing diagnostics.
+          build-scan-publish: ${{ inputs.publish_build_scan }}
+          build-scan-terms-of-use-url: https://gradle.com/terms-of-service
+          build-scan-terms-of-use-agree: ${{ inputs.publish_build_scan && 'yes' || '' }}
+          develocity-capture-file-fingerprints: false
+          add-job-summary: always
 
       - name: Server release regression tests
         working-directory: server
@@ -89,6 +100,8 @@ jobs:
 
       - name: Build the release APK using the existing official key
         env:
+          # Do not load Develocity or upload diagnostics with production keys present.
+          DEVELOCITY_INJECTION_ENABLED: "false"
           S_FILE: ${{ secrets.ARAMTEK_KEYSTORE_BASE64 }}
           ARAMTEK_KEYSTORE_PASSWORD: ${{ secrets.ARAMTEK_KEYSTORE_PASSWORD }}
           ARAMTEK_KEY_ALIAS: ${{ secrets.ARAMTEK_KEY_ALIAS }}
@@ -105,7 +118,7 @@ jobs:
           printf '%s' "$S_FILE" | base64 -d > "$KS_FILE"
           unset S_FILE
           export ARAMTEK_KEYSTORE_FILE="$KS_FILE"
-          gradle --no-daemon assembleRelease --stacktrace -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME"
+          gradle --no-daemon --no-scan assembleRelease --stacktrace -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME"
 
       - name: Verify universal APK and 16 KB support
         run: python3 deploy/check-android-apk.py app/build/outputs/apk/release/app-release.apk
