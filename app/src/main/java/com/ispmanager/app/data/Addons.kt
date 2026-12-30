@@ -26,12 +26,10 @@ class AddonSpec(
     /** Needs the router to answer the customers' DNS itself (see [Addons.dnsSettings]). */
     val needsDns: Boolean = false,
     /** Another add-on that cannot be on at the same time. */
-    val conflict: String? = null,
-    /** Static hostnames under /ip/firewall/address-list, without subscriber DNS redirects. */
-    val hosts: AddonDns? = null
+    val conflict: String? = null
 ) {
     /** How many things this add-on puts on the router (domains, rules and the queue), used for the on / partly / off state. */
-    val itemCount: Int get() = (hosts?.domains?.size ?: 0) + (dns?.domains?.size ?: 0) + mangle.size + filter.size + (if (queue != null) 1 else 0)
+    val itemCount: Int get() = (dns?.domains?.size ?: 0) + mangle.size + filter.size + (if (queue != null) 1 else 0)
 }
 
 enum class AddonState { OFF, PARTIAL, ON }
@@ -49,7 +47,7 @@ class AddonSnapshot(
     val ttlInterfaces: List<String>,
     /** Hotspot card profiles with a speed limit whose customers' queues are put at the top of the queue list (above the exemption queues). */
     val profilesFirst: List<String> = emptyList(),
-    val shamCashHosts: Set<String> = emptySet()
+    val legacyShamCashHosts: Set<String> = emptySet()
 )
 
 object Addons {
@@ -131,27 +129,31 @@ object Addons {
                 mark("FREE: Whatsapp download", "WhatsApp", "src-address-list" to WA_LIST),
                 mark("FREE: Whatsapp upload", "WhatsApp", "dst-address-list" to WA_LIST),
         ),
-        PUBG to listOf(
+        PUBG to (portPair("FREE: PUBG UDP ports", "Game", "udp",
+            "10000-10100,10491,10612,11140,11455,12235,13748,13894,13972,17000,17500,20000-20002") + listOf(
                 mark("FREE: PUBG UDP ports", "Game", "protocol" to "udp", "port" to "10000-10100,17500,20000-20002,11140,17000"),
                 mark("FREE: PUBG TCP ports", "Game", "protocol" to "tcp", "port" to "8011,8085,8086,9030,10012,17500,15692,20371"),
                 mark("FREE: PUBG download", "Game", "src-address-list" to PUBG_LIST),
                 mark("FREE: PUBG upload", "Game", "dst-address-list" to PUBG_LIST),
-        )
+        ))
     )
 
     // A single "port" matcher would also exempt e.g. 5222 -> 443.
     private const val PEER_PORTS = "1-79,81-442,444-65535"
 
-    private fun portRules(app: String, packetMark: String, tcp: String, udp: String) =
-        listOf("tcp" to tcp, "udp" to udp).flatMap { (protocol, ports) ->
-            val title = "FREE: $app ${protocol.uppercase()} ports"
-            listOf(
-                mark("$title upload", packetMark, "protocol" to protocol,
-                    "src-port" to PEER_PORTS, "dst-port" to ports),
-                mark("$title download", packetMark, "protocol" to protocol,
-                    "src-port" to ports, "dst-port" to PEER_PORTS)
-            )
-        }
+    private fun portPair(title: String, packetMark: String, protocol: String, ports: String) = listOf(
+        mark("$title upload", packetMark, "protocol" to protocol,
+            "src-port" to PEER_PORTS, "dst-port" to ports),
+        mark("$title download", packetMark, "protocol" to protocol,
+            "src-port" to ports, "dst-port" to PEER_PORTS)
+    )
+
+    private fun portRules(app: String, packetMark: String, tcp: String, udp: List<String>) =
+        portPair("FREE: $app TCP ports", packetMark, "tcp", tcp) +
+            udp.flatMapIndexed { index, ports ->
+                val suffix = if (udp.size == 1) "" else " ${index + 1}"
+                portPair("FREE: $app UDP ports$suffix", packetMark, "udp", ports)
+            }
 
     private fun domainExemption(id: String, name: String, vararg domains: String): AddonSpec {
         val list = "ARAMTEK-$name"
@@ -177,7 +179,7 @@ object Addons {
             queue = AddonQueue("Whatsapp", "WhatsApp"),
             mangle = portRules("WhatsApp", "WhatsApp",
                 tcp = "4244,5222,5223,5228,5242",
-                udp = "3478,45395,50318,59234"
+                udp = listOf("3478,45395,50318,59234")
             )
         ),
         AddonSpec(
@@ -185,7 +187,9 @@ object Addons {
             queue = AddonQueue("Game", "Game"),
             mangle = portRules("PUBG", "Game",
                 tcp = "8011,8085,8086,9030,10012,15692,17500,20371",
-                udp = "10000-10100,10491,10612,11140,11455,12235,13748,13894,13972,17000,17500,20000-20002"
+                // Leave room for the six peer-port endpoints within the 15-number limit.
+                udp = listOf("10000-10100,10491,10612,11140,11455,12235",
+                    "13748,13894,13972,17000,17500,20000-20002")
             )
         ),
         AddonSpec(
@@ -198,18 +202,10 @@ object Addons {
                 )
             }
         ),
-        AddonSpec(
-            SHAM_CASH,
-            hosts = AddonDns(SHAM_LIST, listOf(
-                "shamcash.sy", "www.shamcash.sy", "api.shamcash.sy",
-                "api-02.shamcash.sy", "api-03.shamcash.sy",
-                "bank.shamcash.sy", "payment.shamcash.sy"
-            )),
-            queue = AddonQueue(SHAM_LIST, SHAM_LIST),
-            mangle = listOf(
-                mark("FREE: ShamCash download", SHAM_LIST, "src-address-list" to SHAM_LIST),
-                mark("FREE: ShamCash upload", SHAM_LIST, "dst-address-list" to SHAM_LIST)
-            )
+        domainExemption(SHAM_CASH, "ShamCash",
+            "shamcash.sy", "www.shamcash.sy", "api.shamcash.sy",
+            "api-02.shamcash.sy", "api-03.shamcash.sy",
+            "bank.shamcash.sy", "payment.shamcash.sy"
         ),
         domainExemption(AI, "AI",
             "chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com",
@@ -275,8 +271,8 @@ object Addons {
      */
     fun state(spec: AddonSpec, snap: AddonSnapshot): AddonState {
         if (legacyRules[spec.id].orEmpty().any { it.comment in snap.mangleComments }) return AddonState.PARTIAL
-        val hostCount = spec.hosts?.domains?.count { it in snap.shamCashHosts } ?: 0
-        val ownFound = hostCount + spec.mangle.count { it.comment in snap.mangleComments } +
+        if (spec.id == SHAM_CASH && snap.legacyShamCashHosts.isNotEmpty()) return AddonState.PARTIAL
+        val ownFound = spec.mangle.count { it.comment in snap.mangleComments } +
             spec.filter.count { it.comment in snap.filterComments } +
             (if (spec.queue != null && snap.queues[spec.queue.name]?.split(',')?.contains(spec.queue.mark) == true) 1 else 0)
         if (ownFound == 0) return AddonState.OFF
