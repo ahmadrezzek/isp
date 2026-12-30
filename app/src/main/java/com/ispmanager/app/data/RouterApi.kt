@@ -1258,7 +1258,7 @@ class RouterApi(
         return AddonSnapshot(
             addresses = addresses,
             dns = dns,
-            mangleComments = mangle.mapNotNull { RouterTags.known(it) }.filter { it.isNotBlank() }.toSet(),
+            mangleComments = mangle.mapNotNull { RouterTags.current(it) }.filter { it.isNotBlank() }.toSet(),
             filterComments = filter.filter { it.isNotBlank() }.toSet(),
             queues = queues,
             natComments = nat.filter { it.isNotBlank() }.toSet(),
@@ -1275,7 +1275,9 @@ class RouterApi(
     /** Removes what an earlier version of this add-on made and the current one no longer uses. */
     private suspend fun removeRetired(spec: AddonSpec) {
         labelled(tr("Could not remove the firewall rules")) {
-            removeByComment("/ip/firewall/mangle", spec.retired.map { it.comment }.toSet())
+            // Matched by every field: an old port rule carries the same comment as the new one.
+            objects(call("GET", "/ip/firewall/mangle")).filter { RouterTags.retired(it, spec) }
+                .forEach { call("DELETE", "/ip/firewall/mangle/" + it.optString(".id")) }
         }
         spec.retiredDns?.let { d -> labelled(tr("Could not remove the DNS names")) { removeDnsNames(d.list) } }
     }
@@ -1443,6 +1445,9 @@ class RouterApi(
 
     suspend fun refreshAddonSettings() {
         migrateTags()
+        // A router that still has an earlier version's rules gets the current ones first, then loses the old ones.
+        val old = objects(call("GET", "/ip/firewall/mangle"))
+        Addons.specs.values.filter { spec -> old.any { RouterTags.retired(it, spec) } }.forEach { enableAddon(it.id) }
         val snapshot=addonSnapshot()
         val states = Addons.states(snapshot)
         if(listOf(Addons.SPEED_FREE,Addons.SPEED_BLOCK).any { states[it]==AddonState.PARTIAL }) {

@@ -24,9 +24,25 @@ class AddonSetTest {
 
     @Test fun rulesOfTheEarlierVersionAreStillRecognised() {
         for (id in listOf(Addons.WHATSAPP, Addons.PUBG)) {
-            assertEquals(2, spec(id).retired.size)
+            assertEquals(4, spec(id).retired.size)
             spec(id).retired.forEach {
                 assertEquals(it.comment, RouterTags.known(row(it, RouterTags.rule(it.comment))))
+            }
+        }
+    }
+
+    @Test fun oldPortRulesAreReplacedNotCounted() {
+        for (id in listOf(Addons.WHATSAPP, Addons.PUBG)) {
+            val s = spec(id)
+            s.retired.forEach {
+                val old = row(it, RouterTags.rule(it.comment))
+                assertTrue(RouterTags.retired(old, s))
+                assertNull(RouterTags.current(old))
+            }
+            s.mangle.forEach {
+                val now = row(it, RouterTags.rule(it.comment))
+                assertTrue(!RouterTags.retired(now, s))
+                assertEquals(it.comment, RouterTags.current(now))
             }
         }
     }

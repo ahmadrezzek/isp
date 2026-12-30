@@ -35,6 +35,10 @@ internal object RouterTags {
             a==v || (v=="no" && a=="false") || (k=="port" && v.split(',').sorted()==a.split(',').sorted())
         }
     }
+    /** Whether [row] is one of the rules the add-on makes today, not one an earlier version made. */
+    fun current(row:JSONObject):String? = Addons.specs.values.asSequence().flatMap { (it.mangle+it.filter).asSequence() }
+        .firstOrNull { matches(row,it) }?.comment
+    fun retired(row:JSONObject,spec:AddonSpec):Boolean = spec.retired.any { matches(row,it) }
     fun known(row:JSONObject):String? = Addons.specs.values.asSequence().flatMap { (it.mangle+it.filter+it.retired).asSequence() }
         .firstOrNull { matches(row,it) }?.comment
 

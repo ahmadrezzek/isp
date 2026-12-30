@@ -148,12 +148,14 @@ object Addons {
             WHATSAPP,
             queue = AddonQueue("Whatsapp", "WhatsApp"),
             mangle = listOf(
-                mark("FREE: WhatsApp TCP ports", "WhatsApp", "protocol" to "tcp", "port" to "4244,5222,5223,5228"),
-                mark("FREE: WhatsApp UDP ports", "WhatsApp", "protocol" to "udp", "port" to "3478,45395,50318,59234")
+                mark("FREE: WhatsApp TCP ports", "WhatsApp", "protocol" to "tcp", "port" to "4244,5222-5228,5242,50318,59234"),
+                mark("FREE: WhatsApp UDP ports", "WhatsApp", "protocol" to "udp", "port" to "3478-3497,34784,45395,50318,59234")
             ),
             retired = listOf(
                 mark("FREE: Whatsapp download", "WhatsApp", "src-address-list" to WA_LIST),
-                mark("FREE: Whatsapp upload", "WhatsApp", "dst-address-list" to WA_LIST)
+                mark("FREE: Whatsapp upload", "WhatsApp", "dst-address-list" to WA_LIST),
+                mark("FREE: WhatsApp TCP ports", "WhatsApp", "protocol" to "tcp", "port" to "4244,5222,5223,5228"),
+                mark("FREE: WhatsApp UDP ports", "WhatsApp", "protocol" to "udp", "port" to "3478,45395,50318,59234")
             ),
             retiredDns = AddonDns(WA_LIST, whatsappDomains)
         ),
@@ -161,12 +163,14 @@ object Addons {
             PUBG,
             queue = AddonQueue("Game", "Game"),
             mangle = listOf(
-                mark("FREE: PUBG UDP ports", "Game", "protocol" to "udp", "port" to "10000-10100,17500,20000-20002,11140,17000"),
-                mark("FREE: PUBG TCP ports", "Game", "protocol" to "tcp", "port" to "8011,8085,8086,9030,10012,17500,15692,20371")
+                mark("FREE: PUBG UDP ports", "Game", "protocol" to "udp", "port" to "7086-7995,8011,9030,10000-10100,10491,10612,11140,11455,12070-12460,13748,13894,13972,17000,17500,20000-20002,41182-41192"),
+                mark("FREE: PUBG TCP ports", "Game", "protocol" to "tcp", "port" to "8011,8085,8086,9030,10012,13004,14000,15692,17000,17500,18081,20000-20002,20371")
             ),
             retired = listOf(
                 mark("FREE: PUBG download", "Game", "src-address-list" to PUBG_LIST),
-                mark("FREE: PUBG upload", "Game", "dst-address-list" to PUBG_LIST)
+                mark("FREE: PUBG upload", "Game", "dst-address-list" to PUBG_LIST),
+                mark("FREE: PUBG UDP ports", "Game", "protocol" to "udp", "port" to "10000-10100,17500,20000-20002,11140,17000"),
+                mark("FREE: PUBG TCP ports", "Game", "protocol" to "tcp", "port" to "8011,8085,8086,9030,10012,17500,15692,20371")
             ),
             retiredDns = AddonDns(PUBG_LIST, pubgDomains)
         ),
