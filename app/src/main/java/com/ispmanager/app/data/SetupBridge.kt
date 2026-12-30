@@ -3,8 +3,6 @@ package com.ispmanager.app.data
 import com.jcraft.jsch.*
 import java.io.*
 import java.net.*
-import java.security.MessageDigest
-import java.util.Base64
 
 
 enum class SetupMethod { Auto, HTTPS, HTTP, API, SSH }
@@ -91,6 +89,7 @@ internal class ApiWire(private val input:DataInputStream,private val out:DataOut
 }
 
 internal fun apiService(i:SetupInput):ServiceControl {
+    require(i.allowPlainHttp && privateSetupHost(i.host)){"Unencrypted setup requires approval and a private network address."}
     val ms=i.policy.timeout*1000
     val socket=Socket()
     val api:ApiWire
@@ -118,29 +117,16 @@ internal fun apiService(i:SetupInput):ServiceControl {
 internal class VerifySsh(val fingerprint:String):Exception()
 internal fun sshService(i:SetupInput):ServiceControl {
     val ms=i.policy.timeout*1000
-    var pending:String?=null
-    val j=JSch()
-    j.setHostKeyRepository(object:HostKeyRepository {
-        override fun check(host:String,key:ByteArray):Int {
-            val fp="SHA256:"+Base64.getEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(key))
-            if(fp==i.sshFingerprint)return HostKeyRepository.OK
-            pending=fp
-            return HostKeyRepository.NOT_INCLUDED
-        }
-        override fun add(k:HostKey,u:UserInfo?) {}
-        override fun remove(h:String,t:String?) {}
-        override fun remove(h:String,t:String?,k:ByteArray?) {}
-        override fun getKnownHostsRepositoryID()="ARAM-TEK"
-        override fun getHostKey()=emptyArray<HostKey>()
-        override fun getHostKey(h:String?,t:String?)=emptyArray<HostKey>()
-    })
+    val repo=StrictSshRepository(i.sshFingerprint)
+    val j=JSch().apply{setHostKeyRepository(repo)}
     val s=j.getSession(i.adminUser.trim(),i.host,i.httpsPort?:22)
     s.setConfig("StrictHostKeyChecking","yes")
+    modernSsh(s)
     s.setConfig("PreferredAuthentications","password")
     s.setPassword(i.adminPassword)
     try { s.connect(ms) } catch(e:Exception) {
         s.disconnect()
-        pending?.let { throw VerifySsh(it) }
+        repo.seen?.takeIf{it!=canonicalSshPin(i.sshFingerprint)}?.let { throw VerifySsh(it) }
         throw e
     }
     return object:ServiceControl {

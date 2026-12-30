@@ -38,7 +38,10 @@ class HotspotUpdateTest {
     }
     @Test fun scriptUpgrade() {
         val old = "# custom\n# isp-app:begin\n# old\n# isp-app:end"
-        val once = HotspotScripts.withOurs(old)
+        assertFalse(HotspotScripts.hasOurs(old))
+        assertTrue(runCatching{HotspotScripts.withOurs(old)}.isFailure)
+        assertTrue(runCatching{HotspotScripts.strip(old)}.isFailure)
+        val once = HotspotScripts.withOurs("# custom")
         assertEquals(once, HotspotScripts.withOurs(once))
         assertEquals("# custom",HotspotScripts.strip(once))
         assertFalse((once + HotspotScripts.MONITOR_SOURCE).contains("/tool fetch"))

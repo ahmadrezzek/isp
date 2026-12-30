@@ -1,3 +1,5 @@
+import {identityRevision,currentRouter,routerRevision} from './router-lifecycle.js';
+import {RequestError,readJsonObject} from './request-auth.js';
 import {accountControls,clientAddress} from './account-controls.js';
 import * as slots from './slots.js';
 import { trafficStore } from './traffic.js';
@@ -40,7 +42,7 @@ import { render as renderEnrollment } from './script-editor.js';
 import { createVersions } from './script-versions.js';
 import { createHmac, sign, timingSafeEqual } from 'node:crypto';
 import { loadSigningKeys, signLicence } from './licence.js';
-import { hashPassword, verifyPassword, sha256, token, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, tunnelIpFor } from './util.js';
+import { hashPassword, verifyPassword, DUMMY_HASH, sha256, token, nowIso, normalizeEmail, normalizePhone, cleanName, Limiter, tunnelIpFor } from './util.js';
 import { createOwnerRoutes } from './owner.js';
 import { createWebRoutes } from './web.js';
 import { createVpnAccess } from './vpn.js';
@@ -63,16 +65,6 @@ const json = (res, status, body) => {
 };
 const ok = (res, body) => json(res, 200, body);
 const err = (res, status, msg) => json(res, status, { error: msg });
-
-function readBody(req, maxBytes = 65536) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let total = 0;
-    req.on('data', (c) => { total += c.length; if (total > maxBytes) reject(new Error('body too large')); else chunks.push(c); });
-    req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString())); } catch { resolve({}); } });
-    req.on('error', reject);
-  });
-}
 
 // Split "GET /routers/5/enroll" into { method, parts: ['routers','5','enroll'] }.
 function parse(req) {
@@ -97,6 +89,7 @@ function authenticate(req, db) {
   const auth = req.headers['authorization'] ?? '';
   if (!auth.startsWith('Bearer ')) return null;
   const raw = auth.slice(7).trim();
+  if(!raw||raw.length>256)return null;
   const h = sha256(raw);
   const device = db.prepare('SELECT * FROM devices WHERE token_hash = ?').get(h);
   if (!device) return null;
@@ -156,18 +149,21 @@ export function createApp(db, cfg, wgAdapter) {
   const keys = loadSigningKeys(cfg.licenceKeyPath);
   // Rate limiters are per app instance, so each server (and each test server) keeps its own counts.
   const loginLimiter = new Limiter(cfg.loginPerMinute, 60_000);
+  const signupLimiter=new Limiter(cfg.loginPerMinute,60000);
+  const activationLimiter=new Limiter(Math.max(120,cfg.loginPerMinute),60_000);
   const versions=createVersions(db);
   const guards=enrollmentGuards(db);
   const setupCenter=createSetupCenter(db);
   const analytics = createAnalytics(db);
   const releases = createReleases(db, cfg, analytics);
   const clientActions = createClientActions(db, cfg);
-  const routerBackups = createRouterBackups(db, cfg, { clientActions });
+  const routerBackups = createRouterBackups(db, cfg, { clientActions, changingRouters });
   const vpnAccess = createVpnAccess(db, cfg, wgAdapter);
   const removal = removals(db);
+  removal.recoverInterrupted();
   const push=pushService(db,cfg,releases.active);
   const failedLogins=loginFailures(db);
-  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions, failedLogins, controls });
+  const ownerRoutes = createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups, vpnAccess, clientActions, removal, push, analytics, setupCenter, versions, failedLogins, controls, changingRouters, forgetTraffic:traffic.forget });
   const webRoutes = createWebRoutes(db, cfg, releases, analytics);
 
   // Constant-time check of the owner's admin key.
@@ -207,6 +203,7 @@ export function createApp(db, cfg, wgAdapter) {
     const now = nowIso();
     if (existing) {
       db.prepare('UPDATE devices SET token_hash = ?, name = ?, last_seen = ?, client_id=? WHERE id = ?').run(h, deviceName, now, clientId, existing.id);
+      if(existing.token_hash!==h) vpnAccess.syncSoon(account.id);
     } else {
       db.prepare('INSERT INTO devices (account_id, client_id, name, token_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)').run(account.id, clientId, deviceName, h, now, now);
     }
@@ -220,11 +217,25 @@ export function createApp(db, cfg, wgAdapter) {
     return ok(res, { token: raw });
   }
 
+  function currentDevice(req) {
+    const device=req.device;
+    if(!device)return false;
+    return !!db.prepare(`SELECT 1 FROM devices d JOIN accounts a ON a.id=d.account_id
+      WHERE d.id=? AND d.account_id=? AND d.token_hash=? AND a.disabled=0 AND a.activated_at IS NOT NULL`)
+      .get(device.id,req.account.id,device.token_hash) && !slots.expiredAccount(db,req.account.id);
+  }
+  async function readBody(req,maxBytes=65536) {
+    const body=await readJsonObject(req,maxBytes);
+    if(req.device && !currentDevice(req))throw new RequestError(401,'device session revoked');
+    return body;
+  }
+
   async function handle(req, res) {
     const ip = clientAddress(req);
 
     try {
       const { method, parts } = parse(req);
+      if(req.headers.authorization || req.headers['x-admin-key'] || ['auth','owner','admin'].includes(parts[0]))res.setHeader('Cache-Control','private, no-store');
 
       // ---- health -------------------------------------------------------------------
       if (method === 'GET' && parts[0] === 'health') {
@@ -313,8 +324,9 @@ export function createApp(db, cfg, wgAdapter) {
       }
 
       // ---- self sign-up: the account stays pending until the owner activates it ------
-      if (method === 'POST' && parts[0] === 'auth' && parts[1] === 'signup') {
-        if (loginLimiter.blocked(ip)) return err(res, 429, 'too many attempts');
+      if (method === 'POST' && parts[0] === 'auth' && parts[1] === 'signup' && parts.length===2) {
+        if (signupLimiter.blocked(ip)) return err(res, 429, 'too many attempts');
+        signupLimiter.hit(ip);
         const body = await readBody(req);
         const email = normalizeEmail(body.email);
         const phone = normalizePhone(body.phone);
@@ -327,7 +339,6 @@ export function createApp(db, cfg, wgAdapter) {
         if (!networkName) return err(res, 400, 'network name is required');
         if (pass.length < Math.max(8, cfg.minPassword)) return err(res, 400, 'password must be at least 8 characters');
         if (db.prepare('SELECT id FROM accounts WHERE email = ? OR phone = ?').get(email, phone)) {
-          loginLimiter.hit(ip);
           return err(res, 409, 'email or phone already registered');
         }
         const id = Number(db.prepare(
@@ -344,7 +355,9 @@ export function createApp(db, cfg, wgAdapter) {
 
       if (method === 'POST' && parts.length === 2 && parts[0] === 'auth' && parts[1] === 'activation') {
         res.setHeader('Cache-Control', 'no-store');
-        const body = (await readBody(req, 2048)) ?? {};
+        if(activationLimiter.blocked(ip))return err(res,429,'too many activation requests');
+        activationLimiter.hit(ip);
+        const body = await readBody(req, 2048);
         const clientId = cleanName(body.client_id ?? '', 60);
         const ticket = body.activation_ticket;
         if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) return err(res,401,'invalid activation');
@@ -352,7 +365,10 @@ export function createApp(db, cfg, wgAdapter) {
           WHERE w.digest=? AND w.client_id=? AND w.expires>?`).get(sha256(ticket),clientId,Date.now());
         if (!account || account.disabled) return err(res,401,'invalid activation');
         if (body.cancel === true) {
-          if (account.issued_hash) db.prepare('DELETE FROM devices WHERE token_hash=?').run(account.issued_hash);
+          if (account.issued_hash) {
+            db.prepare('DELETE FROM devices WHERE token_hash=?').run(account.issued_hash);
+            vpnAccess.syncSoon(account.id);
+          }
           db.prepare('DELETE FROM activation_wait WHERE digest=?').run(sha256(ticket));
           return ok(res,{cancelled:true});
         }
@@ -376,7 +392,7 @@ export function createApp(db, cfg, wgAdapter) {
       }
 
       // ---- login -------------------------------------------------------------------
-      if (method === 'POST' && parts[0] === 'auth' && parts[1] === 'login') {
+      if (method === 'POST' && parts[0] === 'auth' && parts[1] === 'login' && parts.length===2) {
         const event=observeLogin(db,res,'app',ip);
         const rejectLogin=(status,message,reason,id=null,address=null)=>{
           try { failedLogins.record(id,address,reason); }
@@ -384,12 +400,13 @@ export function createApp(db, cfg, wgAdapter) {
           return err(res,status,message);
         };
         if (loginLimiter.blocked(ip)) return rejectLogin(429,'too many login attempts','limited');
-        const body = (await readBody(req))??{};
+        const body = await readBody(req);
+        if(loginLimiter.blocked(ip))return rejectLogin(429,'too many login attempts','limited');
         const email = normalizeEmail(body.email);
         const clientId = cleanName(body.client_id ?? 'unknown', 60);
         const deviceName = cleanName(body.device_name ?? 'unknown', 60);
         const pass = String(body.password ?? '');
-        if (!email) { loginLimiter.hit(ip); return rejectLogin(400,'invalid email','invalid'); }
+        if (!email || typeof body.password!=='string') { loginLimiter.hit(ip); return rejectLogin(400,'invalid login fields','invalid'); }
         const account = db.prepare('SELECT * FROM accounts WHERE email = ?').get(email);
         const entered=typeof body.email==='string'&&body.email.trim()!==pass.trim()?body.email.trim():null;
         event.email=account?.email??'';
@@ -403,7 +420,7 @@ export function createApp(db, cfg, wgAdapter) {
         const until=account && controls.until(account.id);
         if(until>Date.now())return blocked(until);
         // Always verify to avoid timing oracle.
-        const hash = account?.password_hash ?? hashPassword('dummy');
+        const hash = account?.password_hash ?? DUMMY_HASH;
         const passOk = verifyPassword(pass, hash);
         if (!account || !passOk) {
           loginLimiter.hit(ip);
@@ -426,22 +443,33 @@ export function createApp(db, cfg, wgAdapter) {
         res.setHeader('Cache-Control','private, no-store');
         if(method==='GET'&&parts[1]==='policy')return ok(res,{...setupCenter.current(),signed_enrollment:1,tls_binding:1});
         if(method==='POST'&&parts[1]==='events'){
-          const status=setupCenter.record(req.account.id,await readBody(req,1024));
+          const body=await readBody(req,1024);
+          if(!authenticate(req,db))return err(res,401,'unauthorised');
+          const status=setupCenter.record(req.account.id,body);
           return status===200?ok(res,{ok:true}):err(res,status,'invalid or excessive setup events');
         }
         return err(res,404,'not found');
       }
       if(parts[0]==='push-device'&&parts.length===1){
         if(!authenticate(req,db))return err(res,401,'unauthorised');
-        if(method==='DELETE')db.prepare('DELETE FROM push_devices WHERE device=?').run(req.device.id);
-        else if(method!=='POST'||!push.register(req.device.id,await readBody(req)))return err(res,400,'invalid registration');
+        res.setHeader('Cache-Control','private, no-store');
+        if(method==='DELETE'){
+          if(!push.unregister(req.device.id))return err(res,409,'registration protocol changed');
+        } else if(method==='POST'){
+          const body=await readBody(req,16384);
+          if(!authenticate(req,db))return err(res,401,'unauthorised');
+          const result=push.updateRegistration(req.device.id,body);
+          if(result!==200)return err(res,result,'invalid or stale registration');
+        }else return err(res,405,'method');
         return ok(res,{ok:true});
       }
       if(parts[0]==='support' && parts.length===1){
         if(!authenticate(req,db))return err(res,401,'unauthorised');
         const id=req.account.id;
         if(method==='POST'){
-          const body=String((await readBody(req)).body??'').trim();
+          const input=await readBody(req,8192);
+          if(!authenticate(req,db)||req.account.id!==id)return err(res,401,'unauthorised');
+          const body=typeof input.body==='string'?input.body.trim():'';
           if(!body||body.length>1500)return err(res,400,'invalid message');
           if(db.prepare('SELECT count(*) n FROM support_chat WHERE account_id=? AND staff=0 AND stamp>?').get(id,Date.now()-60000).n>=12)return err(res,429,'try later');
           db.prepare('INSERT INTO support_chat(account_id,staff,body,stamp) VALUES(?,0,?,?)').run(id,body,Date.now());
@@ -454,7 +482,8 @@ export function createApp(db, cfg, wgAdapter) {
       if (method === 'DELETE' && parts[0] === 'auth' && parts[1] === 'device') {
         if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
         db.prepare('DELETE FROM devices WHERE id = ?').run(req.device.id);
-        return ok(res, { message: 'device revoked' });
+        const syncResult=await vpnAccess.syncSoon(req.account.id);
+        return ok(res, { message: 'device revoked', vpn_pending:syncResult?.failures!==0 });
       }
 
       // ---- account info ------------------------------------------------------------
@@ -492,7 +521,8 @@ export function createApp(db, cfg, wgAdapter) {
             return ok(res, clientActions.list(req.account.id, { limit: q.get('limit'), before: q.get('before') }));
           }
           const body = await readBody(req, 131072);
-          return ok(res, clientActions.record(req.account.id, req.device.name, body.events));
+          if(!authenticate(req,db))return err(res,401,'unauthorised');
+          return ok(res, clientActions.record(req.account.id, req.device.name, body.events,body.protocol));
         } catch (e) {
           if (e instanceof ActionError) return err(res, e.status, e.message);
           throw e;
@@ -540,7 +570,8 @@ export function createApp(db, cfg, wgAdapter) {
         const body=method==='POST'?await readBody(req,32768):null;
         if(!authenticate(req,db))return err(res,401,'unauthorised');
         if(method==='POST' && (!body || !Object.hasOwn(body,'value')))return err(res,400,'missing value');
-        const result=cloud(db,req.account.id,parts[1],body?.value);
+        const result=cloud(db,req.account.id,parts[1],body?.value,body?.base_revision);
+        if(result?.conflict)return err(res,409,'cloud revision changed; read again');
         return result?ok(res,result):err(res,400,'invalid settings or note');
       }
 
@@ -551,7 +582,7 @@ export function createApp(db, cfg, wgAdapter) {
         const routers=db.prepare(`SELECT r.id,r.account_id,r.serial,r.public_key,r.tunnel_ip,t.digest
           FROM routers r JOIN router_tls_binding t ON t.router=r.id
           WHERE r.account_id=? AND r.public_key IS NOT NULL AND r.tunnel_ip IS NOT NULL`).all(req.account.id)
-          .filter(r=>slots.eligible(db,r)?.status==='active').map(r=>{
+          .filter(r=>!changingRouters.has(r.id)&&slots.eligible(db,r)?.status==='active').map(r=>{
             const binding=JSON.stringify([r.account_id,r.id,r.serial,r.public_key,r.tunnel_ip,r.digest]);
             const saved=db.prepare('SELECT payload,revision FROM router_sync WHERE router=? AND binding=?').get(r.id,binding);
             return {...r,binding,revision:saved?.revision??'',payload:saved?.payload??''};
@@ -614,7 +645,7 @@ export function createApp(db, cfg, wgAdapter) {
         const pub = String(body.public_key ?? '');
         if (!/^[A-Za-z0-9+/]{43}=$/.test(pub)) return err(res, 400, 'invalid public key');
         // Only an account with an active licence may use the VPN; vpn.js adds or restores the phone on the hub.
-        const reg = await vpnAccess.register(req.account, pub);
+        const reg = await vpnAccess.register(req.account, pub, req.device);
         if (reg.error) return err(res, reg.status, reg.error);
         return ok(res, {
           tunnel_ip: reg.tunnelIp,
@@ -633,12 +664,15 @@ export function createApp(db, cfg, wgAdapter) {
 
         if(method==='POST' && parts.length===3 && parts[2]==='tls-binding'){
           if(!authenticate(req,db))return err(res,401,'unauthorised');
-          const status=guards.check(req.account.id,routerId,await readBody(req,1024));
+          const body=await readBody(req,1024);
+          if(changingRouters.has(routerId))return err(res,409,'router change in progress');
+          const status=guards.check(req.account.id,routerId,body);
           return status===200?ok(res,{verified:true}):err(res,status,'router identity or certificate conflict');
         }
         if(method==='POST' && parts.length===3 && parts[2]==='removal-grant') {
           if(!authenticate(req,db)) return err(res,401,'unauthorised');
           const body=await readBody(req);
+          if(changingRouters.has(routerId))return err(res,409,'router change in progress');
           if(!removal.grant(routerId,req.account.id,body)) return err(res,409,'Check serial, key, heartbeat and removal status');
           audit(req.account.id,req.account.email,'removal.'+body.scope,String(routerId));
           return ok(res,{ok:true});
@@ -646,6 +680,7 @@ export function createApp(db, cfg, wgAdapter) {
         if(method==='POST' && parts.length===4 && parts[2]==='heartbeat' && parts[3]==='removal') {
           const m=/^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization||'');
           const body=await readBody(req);
+          if(changingRouters.has(routerId))return err(res,409,'router change in progress');
           const reply=m && removal.beat(routerId,m[1],body.phase);
           if(!reply) return err(res,403,'inactive grant');
           res.writeHead(200,{'Content-Type':'text/plain','Cache-Control':'no-store'});
@@ -667,13 +702,16 @@ export function createApp(db, cfg, wgAdapter) {
           // Direct WireGuard socket only. Public reverse proxy and forwarded headers are never trusted.
           const remote=(req.socket.remoteAddress??'').replace(/^::ffff:/,'')
           const local=req.socket.localAddress?.replace(/^::ffff:/,'')
-          if(local!==cfg.wgServerAddress || !db.prepare(`SELECT r.id FROM routers r JOIN accounts a ON a.id=r.account_id
+          const permitted=()=>local===cfg.wgServerAddress && !!db.prepare(`SELECT r.id FROM routers r JOIN accounts a ON a.id=r.account_id
             JOIN licences l ON l.account_id=a.id AND l.serial=r.serial
-            WHERE r.id=? AND r.tunnel_ip=? AND r.public_key IS NOT NULL AND a.disabled=0
-            AND l.status='active' AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday(l.starts_at) AND julianday(l.expires_at)+(CASE WHEN l.plan='demo3' THEN 0 ELSE 3 END)>julianday('now')`).get(routerId,remote)) return err(res,403,'tunnel required')
+            WHERE r.id=? AND r.tunnel_ip=? AND r.public_key IS NOT NULL AND a.disabled=0 AND a.activated_at IS NOT NULL
+            AND l.status='active' AND julianday(l.starts_at)<=julianday('now') AND julianday(l.expires_at)>julianday(l.starts_at) AND julianday(l.expires_at)+(CASE WHEN l.plan='demo3' THEN 0 ELSE 3 END)>julianday('now')`).get(routerId,remote)
+          const bound=db.prepare('SELECT * FROM routers WHERE id=?').get(routerId);
+          if(!bound||changingRouters.has(routerId)||!permitted()) return err(res,403,'tunnel required')
           let size=0
           const chunks=[]
           for await(const chunk of req){size+=chunk.length;if(size>4096)return err(res,413,'large batch');chunks.push(chunk)}
+          if(changingRouters.has(routerId)||!currentRouter(db,bound)||!permitted())return err(res,403,'tunnel required');
           return traffic.receive(routerId,Buffer.concat(chunks).toString()) ? ok(res,{ok:true}):err(res,400,'invalid batch')
         }
 
@@ -691,7 +729,7 @@ export function createApp(db, cfg, wgAdapter) {
             FROM routers WHERE id = ? AND account_id = ?
           `).get(routerId, req.account.id);
           if (!router) return err(res, 404, 'not found');
-          return ok(res, router);
+          return ok(res, {...router,identity_revision:routerRevision(db,routerId)});
         }
 
         // DELETE /routers/:id — release the licence without restarting its duration.
@@ -699,16 +737,30 @@ export function createApp(db, cfg, wgAdapter) {
           if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
           const router = db.prepare('SELECT * FROM routers WHERE id = ? AND account_id = ?').get(routerId, req.account.id);
           if (!router) return err(res, 404, 'not found');
-          if (changingRouters.has(routerId)) return err(res,409,'router change in progress');
+          const body=await readBody(req,1024);
+          if(changingRouters.has(routerId)||!currentRouter(db,router)||body.expected_revision!==identityRevision(router))
+            return err(res,409,'router changed; refresh and confirm again');
           changingRouters.add(routerId);
           try {
             if (router.public_key) {
               try { await wgAdapter.removePeer({ publicKey: router.public_key }); }
               catch { return err(res,502,'could not remove the peer from the hub; try again'); }
             }
-            await routerBackups.removeAll(routerId);
-            if (!db.prepare('DELETE FROM routers WHERE id=? AND account_id=? AND serial IS ? AND public_key IS ?')
-                .run(routerId,req.account.id,router.serial,router.public_key).changes) return err(res,409,'router changed');
+            try {
+              await routerBackups.quiesce(routerId);
+              if(!currentDevice(req))throw new RequestError(401,'device session revoked');
+              if(!currentRouter(db,router))throw new RequestError(409,'router changed');
+              if(!db.prepare('DELETE FROM routers WHERE id=? AND account_id=?').run(routerId,router.account_id).changes)
+                throw new RequestError(409,'router changed');
+            } catch(e) {
+              if(router.public_key&&currentRouter(db,router)&&slots.eligible(db,router)?.status==='active'){
+                try{await wgAdapter.addPeer({publicKey:router.public_key,tunnelIp:router.tunnel_ip});}
+                catch{return err(res,502,'router unchanged; peer recovery required');}
+              }
+              throw e;
+            }
+            traffic.forget(routerId);
+            await routerBackups.cleanupDirectory(routerId);
           } finally { changingRouters.delete(routerId); }
           audit(req.account.id, req.account.email, 'router.remove', router.serial ?? router.name);
           vpnAccess.syncSoon(req.account.id); // and may no longer reach this one
@@ -721,6 +773,7 @@ export function createApp(db, cfg, wgAdapter) {
           const router = db.prepare('SELECT * FROM routers WHERE id = ? AND account_id = ?').get(routerId, req.account.id);
           if (!router) return err(res, 404, 'not found');
           const body = await readBody(req);
+          if(!currentRouter(db,router)||body.expected_revision!==identityRevision(router))return err(res,409,'router changed; refresh and confirm again');
           const newSerial = normaliseSerial(body.serial);
           if (!newSerial) return err(res, 400, 'serial is required');
           if (newSerial === router.serial) return err(res, 400, 'the new serial is the same as the current one');
@@ -733,15 +786,15 @@ export function createApp(db, cfg, wgAdapter) {
           if (changingRouters.has(routerId)) return err(res,409,'router change in progress');
           changingRouters.add(routerId);
           try {
-            const current = () => db.prepare(
-              'SELECT 1 FROM routers WHERE id=? AND account_id=? AND serial=? AND public_key IS ?'
-            ).get(routerId, req.account.id, router.serial, router.public_key);
+            const current = () => currentRouter(db,router);
             if (!current()) return err(res,409,'router changed');
             if (router.public_key) {
               try { await wgAdapter.removePeer({ publicKey: router.public_key }); }
               catch { return err(res,502,'could not remove the old peer from the hub; try again'); }
             }
             try {
+              await routerBackups.quiesce(routerId);
+              if(!currentDevice(req))throw new RequestError(401,'device session revoked');
               db.exec('BEGIN IMMEDIATE');
               try {
                 if (!current() || slots.eligible(db,router)?.id !== lic.id ||
@@ -751,9 +804,13 @@ export function createApp(db, cfg, wgAdapter) {
                 if (!db.prepare('UPDATE licences SET serial=? WHERE id=? AND account_id=? AND serial=?')
                     .run(newSerial,lic.id,req.account.id,router.serial).changes) throw Error('licence update failed');
                 if (!db.prepare(`UPDATE routers SET serial=?, public_key=NULL, enroll_hash=NULL,
-                    enroll_expires=NULL, enrolled_at=NULL, router_token_hash=NULL, last_seen=NULL
+                    enroll_expires=NULL, enrolled_at=NULL, router_token_hash=NULL, last_seen=NULL,
+                    api_user=NULL, api_password_enc=NULL, api_port=443, api_scheme='https', latency_ms=NULL, backup_checked_at=NULL
                     WHERE id=? AND account_id=? AND serial=?`)
                     .run(newSerial,routerId,req.account.id,router.serial).changes) throw Error('router update failed');
+                for(const [table,column] of [['router_tls_binding','router'],['router_sync','router'],['script_binding','router'],['removal_grant','router'],['metrics','router_id'],['ppp_days','router'],['ppp_cursor','router'],['push_watch','router']])
+                  db.prepare('DELETE FROM '+table+' WHERE '+column+'=?').run(routerId);
+                db.prepare('UPDATE script_channel SET generation=generation+1,pilot=NULL,target=NULL WHERE target=?').run(routerId);
                 audit(req.account.id, req.account.email, 'router.replace', `${router.serial} -> ${newSerial}`);
                 db.exec('COMMIT');
               } catch (e) { db.exec('ROLLBACK'); throw e; }
@@ -766,13 +823,14 @@ export function createApp(db, cfg, wgAdapter) {
               if (e.conflict) return err(res,409,e.message);
               throw e;
             }
+            traffic.forget(routerId);
             vpnAccess.syncSoon(req.account.id);
           } finally { changingRouters.delete(routerId); }
           return ok(res, { id: router.id, serial: newSerial, tunnel_ip: router.tunnel_ip, message: 'router replaced; enroll it again' });
         }
 
         // POST /routers/:id/enroll — returns a one-time enrollment token and WireGuard client config.
-        if (method === 'POST' && parts[2] === 'enroll') {
+        if (method === 'POST' && parts.length===3 && parts[2] === 'enroll') {
           if (!authenticate(req, db)) return err(res, 401, 'unauthorised');
           const router = db.prepare('SELECT * FROM routers WHERE id = ? AND account_id = ?').get(routerId, req.account.id);
           if (!router) return err(res, 404, 'not found');
@@ -840,7 +898,7 @@ export function createApp(db, cfg, wgAdapter) {
 
         // POST /routers/:id/ping — enrollment. The one-time enroll token authenticates the router.
         // The first call with its public key adds the WireGuard peer on the hub and returns the long-term router token.
-        if (method === 'POST' && parts[2] === 'ping') {
+        if (method === 'POST' && parts.length===3 && parts[2] === 'ping') {
           const auth = req.headers['authorization'] ?? '';
           if (!auth.startsWith('Bearer ')) return err(res, 401, 'unauthorised');
           const raw = auth.slice(7).trim();
@@ -849,7 +907,7 @@ export function createApp(db, cfg, wgAdapter) {
           if (router.enroll_expires && new Date(router.enroll_expires) < new Date()) return err(res, 401, 'enroll token expired');
           const body = await readBody(req);
           if (changingRouters.has(routerId)) return err(res,409,'router change in progress');
-          if (!db.prepare('SELECT 1 FROM routers WHERE id=? AND serial IS ? AND enroll_hash=?')
+          if (!db.prepare(`SELECT 1 FROM routers WHERE id=? AND serial IS ? AND enroll_hash=? AND julianday(enroll_expires)>julianday('now')`)
               .get(routerId,router.serial,sha256(raw))) return err(res,409,'enrollment changed');
           changingRouters.add(routerId);
           try {
@@ -858,38 +916,64 @@ export function createApp(db, cfg, wgAdapter) {
             const seat=slots.eligible(db,router);
             if(!seat) return err(res,403,'licence expired or missing');
             if (!publicKey) return err(res, 400, 'public_key is required');
-            if (cfg.wgAdapter === 'ubuntu') {
-              if (!validKey(publicKey) || publicKey===cfg.wgServerPublicKey) return err(res,400,'invalid key');
-              if (db.prepare('SELECT 1 FROM vpn_peers WHERE public_key=? UNION SELECT 1 FROM routers WHERE public_key=? AND id<>? UNION SELECT 1 FROM wg_blocked WHERE pub=?')
-                  .get(publicKey,publicKey,router.id,publicKey)) return err(res,409,'key unavailable');
-              // Reserve key and token before yielding. Do not overwrite concurrent replacement/deletion.
-              const claim=sha256(token(32)); expectedHash=claim;
-              if (!db.prepare('UPDATE routers SET public_key=?,enroll_hash=? WHERE id=? AND enroll_hash=?')
-                .run(publicKey,claim,router.id,sha256(raw)).changes) return err(res,409,'enrollment changed');
-              try { await wgAdapter.addPeer({publicKey,tunnelIp:router.tunnel_ip,provision:seat.status==="pending"?router.id:null}); }
-              catch {
-                db.prepare('UPDATE routers SET public_key=?,enroll_hash=? WHERE id=? AND enroll_hash=?')
-                  .run(router.public_key,sha256(raw),router.id,claim);
-                return err(res,503,'check licence and WireGuard service');
+            if(cfg.wgAdapter!=='none'&&(!validKey(publicKey)||publicKey===cfg.wgServerPublicKey))return err(res,400,'invalid key');
+            if(db.prepare('SELECT 1 FROM vpn_peers WHERE public_key=? UNION SELECT 1 FROM routers WHERE public_key=? AND id<>? UNION SELECT 1 FROM wg_blocked WHERE pub=?')
+                .get(publicKey,publicKey,router.id,publicKey))return err(res,409,'key unavailable');
+            // Reserve the key for this router before asynchronous hub operations on ALL adapters.
+            const claim=sha256(token(32));expectedHash=claim;
+            let blockedOld=false;
+            db.exec('BEGIN IMMEDIATE');
+            try{
+              if(!db.prepare('UPDATE routers SET public_key=?,enroll_hash=?,router_token_hash=NULL WHERE id=? AND enroll_hash=?')
+                  .run(publicKey,claim,router.id,sha256(raw)).changes){
+                db.exec('ROLLBACK');return err(res,409,'enrollment changed');
               }
-              if (!db.prepare('SELECT 1 FROM routers WHERE id=? AND enroll_hash=?').get(router.id,claim))
-                return err(res,409,'enrollment changed');
-            } else {
-            // A fresh script always resets the router's own wg-isp interface, so it gets a new key pair
-            // each time it is run. If this router already has a different key on the hub, replace that
-            // peer rather than rejecting the request: the old key is gone from the router, so keeping its
-            // hub-side peer around would only leave a stale, unreachable entry.
-            if (router.public_key && router.public_key !== publicKey) {
-              try { await wgAdapter.removePeer({ publicKey: router.public_key }); } catch (e) { /* may already be gone */ }
-            }
-            if (!router.public_key || router.public_key !== publicKey) {
-              const owner = db.prepare('SELECT email FROM accounts WHERE id = ?').get(router.account_id);
-              try {
-                await wgAdapter.addPeer({ publicKey, tunnelIp: router.tunnel_ip, comment: `${owner?.email ?? 'unknown'} ${router.serial ?? router.id}` });
-              } catch (e) {
-                return err(res, 502, `wg peer registration failed: ${e.message}`);
+              // Do not let another account claim the old key while it is being removed from the hub.
+              // Successful rotations retire this key; only a confirmed rollback may restore it.
+              if(router.public_key&&router.public_key!==publicKey)
+                blockedOld=!!db.prepare('INSERT OR IGNORE INTO wg_blocked(pub) VALUES(?)').run(router.public_key).changes;
+              db.exec('COMMIT');
+            }catch(e){db.exec('ROLLBACK');throw e;}
+            const current=()=>db.prepare('SELECT 1 FROM routers WHERE id=? AND account_id=? AND serial IS ? AND enroll_hash=? AND public_key=?')
+              .get(router.id,router.account_id,router.serial,claim,publicKey);
+            let removedOld=false;
+            try{
+              if(cfg.wgAdapter==='ubuntu'){
+                await wgAdapter.addPeer({publicKey,tunnelIp:router.tunnel_ip,provision:seat.status==='pending'?router.id:null});
+              }else if(router.public_key!==publicKey){
+                if(router.public_key){await wgAdapter.removePeer({publicKey:router.public_key});removedOld=true;}
+                await wgAdapter.addPeer({publicKey,tunnelIp:router.tunnel_ip,comment:'router '+router.id});
               }
+            }catch{
+              // Restore the previous database reservation only if this claim still owns it.
+              if(current()){
+                // A failed add may have succeeded remotely. Never free the reservation while
+                // that key may still be active. Ubuntu reconciles against the database.
+                if(cfg.wgAdapter!=='ubuntu'&&router.public_key!==publicKey){
+                  try{await wgAdapter.removePeer({publicKey});}catch{return err(res,503,'hub cleanup required');}
+                }
+                if(current()){
+                  db.exec('BEGIN IMMEDIATE');
+                  try{
+                    db.prepare('UPDATE routers SET public_key=?,enroll_hash=?,router_token_hash=? WHERE id=? AND enroll_hash=?')
+                      .run(router.public_key,sha256(raw),router.router_token_hash,router.id,claim);
+                    if(blockedOld)db.prepare('DELETE FROM wg_blocked WHERE pub=?').run(router.public_key);
+                    db.exec('COMMIT');
+                  }catch(e){db.exec('ROLLBACK');throw e;}
+                  if(removedOld&&router.public_key&&slots.eligible(db,router)?.status==='active'){
+                    try{await wgAdapter.addPeer({publicKey:router.public_key,tunnelIp:router.tunnel_ip});}catch{/* reconciliation needed */}
+                  }
+                }
+              }
+              return err(res, cfg.wgAdapter==='ubuntu'?503:502,'check licence and WireGuard service');
             }
+            if(!current()||!slots.eligible(db,router)){
+              // Do not deliver a new router credential after the grant was revoked in flight.
+              if(current()){
+                try{await wgAdapter.removePeer({publicKey});}catch{return err(res,503,'hub cleanup required');}
+                if(current())db.prepare('UPDATE routers SET public_key=NULL,enroll_hash=NULL,enroll_expires=NULL,router_token_hash=NULL WHERE id=? AND enroll_hash=?').run(router.id,claim);
+              }
+              return err(res,409,'enrollment changed');
             }
             const longToken = token(32);
             const now = nowIso();
@@ -920,6 +1004,8 @@ export function createApp(db, cfg, wgAdapter) {
           const router = db.prepare('SELECT * FROM routers WHERE id = ? AND router_token_hash = ?').get(routerId, sha256(auth.slice(7).trim()));
           if (!router) return err(res, 401, 'invalid router token');
           const body = await readBody(req);
+          if(!currentRouter(db,router))return err(res,401,'invalid router token');
+          if(changingRouters.has(routerId))return err(res,409,'router change in progress');
           if(slots.eligible(db,router)?.status!=='active') return err(res,403,'licence expired');
           const num = (v, max) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.min(Math.round(Number(v)), max) : null);
           push.watch(router,body.watch);
@@ -938,6 +1024,7 @@ export function createApp(db, cfg, wgAdapter) {
 
       return err(res, 404, 'not found');
     } catch (e) {
+      if(e instanceof RequestError)return err(res,e.status,e.message);
       if (e.message === 'body too large') return err(res, 413, 'body too large');
       if (process.env.DEBUG_ERRORS) console.error(e);
       return err(res, 500, 'internal error');

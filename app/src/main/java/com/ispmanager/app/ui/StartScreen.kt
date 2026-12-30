@@ -101,8 +101,8 @@ fun RouteMonitor(vm:AppViewModel) {
             if(!withContext(Dispatchers.IO){canProbe()}) {
                 val auth=session.token ?: return "Licence unavailable"
                 withContext(Dispatchers.IO){
-                    val grants=ServerApi.licenceResponse(auth).getJSONArray("licences")
-                    if(session.token==auth)session.licenceTokens=grants.toString()
+                    val response=ServerApi.licenceResponse(auth)
+                    if(!session.cacheLicences(auth,response))session.invalidateLicences(auth)
                 }
                 if(!withContext(Dispatchers.IO){canProbe()}) return "Licence unavailable"
             }
@@ -133,7 +133,7 @@ fun RouteMonitor(vm:AppViewModel) {
                 }
                 return "VPN permission required"
             }
-            withContext(Dispatchers.IO){if(!PhoneVpn.isUp(ctx)) PhoneVpn.up(ctx,session)}
+            withContext(Dispatchers.IO){PhoneVpn.up(ctx,session)}
             for(i in 0..2) {
                 if(i>0) delay(900)
                 if(probe(c.copy(host=ip),binding=binding)) {

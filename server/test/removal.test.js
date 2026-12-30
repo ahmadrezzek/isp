@@ -8,7 +8,7 @@ import {sha256} from '../src/util.js';
 import {removals} from '../src/removal.js';
 
 const secret='a'.repeat(64);
-const b={serial:'AA0011',key:'test-key',proof:'router-token',secret_hash:sha256(secret),scope:'router',owner:1};
+const b={serial:'AA0011',key:'test-key',proof:'router-token',secret_hash:sha256(secret),scope:'router',owner:1,protocol:2,generation:sha256(sha256(secret))};
 function fixture(t) {
   const db=openDb(':memory:');
   t.after(()=>db.close());
@@ -55,7 +55,7 @@ for(const scope of ['router','account','failed']) test('HTTP removal '+scope, as
     }
     const grant={...b,scope:scope==='failed'?'router':scope};
     const beat=phase=>send('/routers/1/heartbeat/removal',{phase},{Authorization:'Bearer '+secret});
-    const queue=(email,headers={Cookie:'owner_sid=owner'})=>send('/owner/api/routers/1/removal',{serial:b.serial,owner:1,scope:grant.scope,email},headers);
+    const queue=(email,headers={Cookie:'owner_sid=owner'})=>send('/owner/api/routers/1/removal',{serial:b.serial,owner:1,scope:grant.scope,email,generation:b.generation},headers);
     assert.equal((await send('/routers/1/removal-grant',grant,{Authorization:'Bearer user'}))[0],200);
     assert.equal((await beat('done'))[0],403);
     assert.deepEqual(await beat('poll'),[200,'idle']);
@@ -80,4 +80,45 @@ test('local changes invalidate pending approval without deleting anything',t=>{
   assert.equal(m.status(1).state,'changed');
   assert.equal(m.beat(1,secret,'done'),null);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM routers').get().n,1);
+});
+
+test('stale confirmation, lost scheduler contact and expired request cannot start removal',t=>{
+  const db=fixture(t),m=removals(db);
+  assert.ok(m.grant(1,1,b));
+  assert.equal(m.beat(1,secret,'poll'),'idle');
+  assert.equal(m.queue(1,'a',{...b,generation:'stale'}),false);
+  db.exec('UPDATE removal_grant SET seen=1');
+  assert.equal(m.queue(1,'a',b),false);
+  assert.equal(m.beat(1,secret,'poll'),'idle');
+  assert.ok(m.queue(1,'a',b));
+  db.exec('UPDATE removal_grant SET touched=1');
+  assert.equal(m.beat(1,secret,'poll'),'expired');
+  assert.equal(m.beat(1,secret,'done'),null);
+});
+test('account changes and disabled accounts invalidate pending remote cleanup',t=>{
+  const db=fixture(t),m=removals(db);
+  const grant={...b,scope:'account',email:'user@test.com'};
+  assert.ok(m.grant(1,1,grant));
+  assert.equal(m.beat(1,secret,'poll'),'idle');
+  assert.ok(m.queue(1,'a',grant));
+  db.exec("UPDATE accounts SET email='different@test.com' WHERE id=1");
+  assert.equal(m.beat(1,secret,'poll'),'expired');
+  assert.ok(m.grant(1,1,b));
+  assert.equal(m.beat(1,secret,'poll'),'idle');
+  assert.ok(m.queue(1,'a',b));
+  db.exec('UPDATE accounts SET disabled=1 WHERE id=1');
+  assert.equal(m.beat(1,secret,'poll'),'expired');
+  assert.equal(m.beat(1,secret,'done'),null);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM routers').get().n,1);
+});
+test('outstanding removal after restart requires review and cannot be replayed',t=>{
+  const db=fixture(t),m=removals(db);
+  assert.ok(m.grant(1,1,b));
+  assert.equal(m.beat(1,secret,'poll'),'idle');
+  assert.ok(m.queue(1,'a',b));
+  assert.equal(m.beat(1,secret,'poll'),'remove-router');
+  m.recoverInterrupted();
+  assert.equal(m.status(1).state,'review');
+  assert.equal(m.beat(1,secret,'done'),'accepted');
+  assert.equal(m.claim(1),null);
 });

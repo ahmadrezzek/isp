@@ -77,7 +77,7 @@ internal fun HsActions(vm:AppViewModel,api:RouterApi,selected:List<HsEntry>,sess
                     try {
                         for(r in selected){
                             if(outside && !PhoneVpn.isUp(context)) throw IllegalStateException(tr("Waiting for the secure tunnel"))
-                            val c=api.manageHs(r,sessions,action,input)
+                            val c=vm.manageHotspotRow(api,r,sessions,action,input)
                             if(c!=null) faces+=CardFace(vm.networkName.value,c.name,c.password,c.validity,c.price,c.profile,vm.networkPhone.value)
                             count++
                         }

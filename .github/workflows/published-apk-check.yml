@@ -4,8 +4,14 @@ on:
     branches: [ops/recovery-108]
     paths: ['.github/workflows/published-apk-check.yml']
   workflow_dispatch:
+    inputs:
+      historical_pairs:
+        description: "Also test historical 1.0.0–1.0.8 artifacts (requires all retained artifacts)"
+        type: boolean
+        default: false
 permissions:
   actions: read
+  contents: read
 jobs:
   install-published:
     runs-on: ubuntu-24.04
@@ -24,24 +30,37 @@ jobs:
             page: 16384
     timeout-minutes: 22
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Download the public APK and check release identity
         run: |
           set -euo pipefail
           base=https://aramtek.tech/download
           fetch() { curl --proto '=https' -fSsL --retry 2 --connect-timeout 15 --max-time 100 --max-filesize 150000000 -w 'HTTP %{http_code} bytes %{size_download}\n' "$1" -o "$2"; }
-          fetch "$base/app.apk" mobile.apk
+          fetch "$base/latest.json" latest.json
+          release_sha=$(jq -er '.sha256 | select(test("^[a-f0-9]{64}$"))' latest.json)
+          fetch "$base/app.apk?sha256=$release_sha" mobile.apk
           sha256sum mobile.apk
-          if fetch "$base/latest.json" latest.json; then
-            jq '{version_name,version_code,size,sha256}' latest.json
-            test "$(jq -r .sha256 latest.json)" = "$(sha256sum mobile.apk | cut -d' ' -f1)"
-            test "$(jq -r .size latest.json)" = "$(stat -c %s mobile.apk)"
-          fi
+          jq '{version_name,version_code,size,sha256}' latest.json
+          test "$release_sha" = "$(sha256sum mobile.apk | cut -d' ' -f1)"
+          test "$(jq -r .size latest.json)" = "$(stat -c %s mobile.apk)"
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          ANDROID_TOOLS_DIR="$tools" node --input-type=module <<'JS'
+          import {readFileSync} from 'node:fs';
+          import {verifyApkIdentity} from './server/src/apk-identity.js';
+          const release=JSON.parse(readFileSync('latest.json','utf8'));
+          await verifyApkIdentity('mobile.apk',{versionName:release.version_name,code:release.version_code},{
+            androidToolsDir:process.env.ANDROID_TOOLS_DIR,
+            apkSignerSha256:'3ece90c4ebcd35fabe7e0a0dd4c5e04b226d0d03f8377c6f7b1b3b2332842593'});
+          JS
           "$tools/apksigner" verify --verbose --print-certs mobile.apk
           "$tools/aapt" dump badging mobile.apk > metadata
           grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)' metadata
-          grep -F "package: name='com.ispmanager.app'" metadata
-          "$tools/zipalign" -c -P 16 4 mobile.apk || echo 'ZIP alignment warning'
+          python3 deploy/check-android-apk.py mobile.apk
           for lib in libwg-go.so libwg.so libwg-quick.so; do
             if unzip -p mobile.apk "lib/arm64-v8a/$lib" > native.so; then
               echo "$lib"
@@ -49,6 +68,7 @@ jobs:
             fi
           done
       - name: Find signed release builds before 1.0.9
+        if: inputs.historical_pairs == true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -77,6 +97,8 @@ jobs:
             mv "$name.apk" "previous/$code.apk"
           done
       - name: Install the unchanged website download on Android API ${{ matrix.api }}
+        env:
+          HISTORICAL_PAIRS: ${{ inputs.historical_pairs }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
@@ -101,6 +123,7 @@ jobs:
           trap 'adb emu kill || true' EXIT
           timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") == 1 ]]; do sleep 3; done' || { tail -40 "$RUNNER_TEMP/boot.log"; exit 1; }
           adb shell getconf PAGE_SIZE | tr -d "\r" | grep -Fx '${{ matrix.page }}'
+          if [[ "$HISTORICAL_PAIRS" == true ]]; then
           shopt -s nullglob
           failed=0
           builds=(previous/*.apk)
@@ -134,5 +157,9 @@ jobs:
             done
           done
           test "$failed" = 0
+          fi
           adb install --no-streaming --no-incremental mobile.apk
-          adb shell dumpsys package com.ispmanager.app | grep -E 'versionCode=|versionName='
+          adb shell dumpsys package com.ispmanager.app | grep -F "versionCode=$(jq -r .version_code latest.json) "
+          adb shell am start -W -n com.ispmanager.app/.MainActivity | grep 'Status: ok'
+          sleep 5
+          adb shell pidof com.ispmanager.app

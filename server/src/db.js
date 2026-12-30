@@ -115,6 +115,8 @@ CREATE TABLE IF NOT EXISTS router_backups (
   config_hash TEXT,
   size INTEGER NOT NULL,
   stored_size INTEGER NOT NULL,
+  content_hash TEXT,
+  ros_version TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS router_backups_router ON router_backups(router_id, kind, id);
@@ -131,6 +133,9 @@ CREATE TABLE IF NOT EXISTS client_actions (
   action TEXT NOT NULL,
   label TEXT NOT NULL DEFAULT '',
   router_change INTEGER NOT NULL DEFAULT 0,
+  router_id INTEGER,
+  router_serial TEXT,
+  event_hash TEXT,
   UNIQUE (account_id, event_id)
 );
 CREATE INDEX IF NOT EXISTS client_actions_account ON client_actions(account_id, id);
@@ -169,6 +174,32 @@ export function openDb(path) {
 
 function migrate(db) {
   db.exec(SCHEMA);
+  // Publishing reserves a version code permanently, even if an archived row
+  // is later deleted. Recover historical codes from our own structured audit
+  // records when migrating a pre-watermark database.
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS one_active_app_release ON app_releases(status) WHERE status='active';
+    CREATE TABLE IF NOT EXISTS release_sequence(
+      id INTEGER PRIMARY KEY CHECK(id=1), max_code INTEGER NOT NULL CHECK(max_code BETWEEN 0 AND 2100000000));
+    INSERT OR IGNORE INTO release_sequence VALUES(1,0);
+    CREATE TRIGGER IF NOT EXISTS release_sequence_insert AFTER INSERT ON app_releases
+      BEGIN UPDATE release_sequence SET max_code=max(max_code,NEW.version_code) WHERE id=1; END;
+    CREATE TRIGGER IF NOT EXISTS release_sequence_update AFTER UPDATE OF version_code ON app_releases
+      BEGIN UPDATE release_sequence SET max_code=max(max_code,NEW.version_code) WHERE id=1; END;
+  `);
+  let high=db.prepare('SELECT MAX(version_code) n FROM app_releases').get().n??0;
+  for(const {detail} of db.prepare("SELECT detail FROM audit WHERE action IN ('release.upload','release.delete','release.activate') AND account_id IS NULL").iterate()){
+    const match=/^[0-9A-Za-z][0-9A-Za-z._+-]{0,39} \(([0-9]{1,10})\)(?: sha256 [a-f0-9]{16} [0-9]+ bytes)?$/.exec(detail??'');
+    if(match&&Number(match[1])<=2100000000)high=Math.max(high,Number(match[1]));
+  }
+  db.prepare('UPDATE release_sequence SET max_code=max(max_code,?) WHERE id=1').run(high);
+  const backupCols=db.prepare('PRAGMA table_info(router_backups)').all().map(c=>c.name);
+  if(!backupCols.includes('content_hash'))db.exec('ALTER TABLE router_backups ADD COLUMN content_hash TEXT');
+  if(!backupCols.includes('ros_version'))db.exec('ALTER TABLE router_backups ADD COLUMN ros_version TEXT');
+  const actionCols=db.prepare('PRAGMA table_info(client_actions)').all().map(c=>c.name);
+  for(const [name,type] of [['router_id','INTEGER'],['router_serial','TEXT'],['event_hash','TEXT']])
+    if(!actionCols.includes(name))db.exec('ALTER TABLE client_actions ADD COLUMN '+name+' '+type);
+  db.exec('CREATE INDEX IF NOT EXISTS client_actions_router ON client_actions(account_id,router_id,router_serial,received_at)');
   // Databases created before these columns existed get them added in place.
   const cols = db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name);
   if (!cols.includes('device_limit')) db.exec('ALTER TABLE accounts ADD COLUMN device_limit INTEGER');
@@ -232,6 +263,14 @@ function migrate(db) {
   const vcols = db.prepare('PRAGMA table_info(vpn_peers)').all().map((c) => c.name);
   if (!vcols.includes('on_hub')) db.exec('ALTER TABLE vpn_peers ADD COLUMN on_hub INTEGER NOT NULL DEFAULT 1');
   if (!vcols.includes('access_sig')) db.exec('ALTER TABLE vpn_peers ADD COLUMN access_sig TEXT');
+  // Keep revoked rows until the hub confirms removal. No cascading FK to devices: deletion must
+  // invalidate entitlement immediately, without losing the key/address needed to retry removal.
+  if (!vcols.includes('device_id')) db.exec('ALTER TABLE vpn_peers ADD COLUMN device_id INTEGER');
+  if (!vcols.includes('session_hash')) db.exec('ALTER TABLE vpn_peers ADD COLUMN session_hash TEXT');
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS vpn_one_peer_per_device ON vpn_peers(device_id) WHERE device_id IS NOT NULL;
+    CREATE VIEW IF NOT EXISTS vpn_bound_peers AS SELECT p.* FROM vpn_peers p JOIN devices d
+      ON d.id=p.device_id AND d.account_id=p.account_id AND d.token_hash=p.session_hash;`);
+
   // The last time the router offered a backup that the server could read (stored or not).
   if (!db.prepare('PRAGMA table_info(routers)').all().some((c) => c.name === 'backup_checked_at')) {
     db.exec('ALTER TABLE routers ADD COLUMN backup_checked_at TEXT');
@@ -265,6 +304,13 @@ function migrate(db) {
       SELECT account_id,digest,client_id,expires FROM activation_wait_old;
     DROP TABLE activation_wait_old;
   `);
+  // A credential change or explicit block revokes existing device sessions even if the
+  // account is later re-enabled. Device/activation/VPN triggers keep dependent state coherent.
+  db.exec(`CREATE TRIGGER IF NOT EXISTS revoke_account_sessions AFTER UPDATE OF password_hash, disabled, email ON accounts
+    WHEN NEW.password_hash IS NOT OLD.password_hash OR NEW.email IS NOT OLD.email OR (NEW.disabled=1 AND OLD.disabled<>1)
+    BEGIN DELETE FROM devices WHERE account_id=OLD.id; END;
+    DELETE FROM devices WHERE account_id IN (SELECT id FROM accounts WHERE disabled=1);
+    CREATE TABLE IF NOT EXISTS owner_totp_last(owner_id INTEGER PRIMARY KEY REFERENCES owners(id) ON DELETE CASCADE, step INTEGER NOT NULL);`);
   db.exec('CREATE INDEX IF NOT EXISTS metrics_router_latest ON metrics(router_id, id)');
   if(!db.prepare('PRAGMA table_info(licences)').all().some(c=>c.name==='pending_days'))
     db.exec('ALTER TABLE licences ADD COLUMN pending_days INTEGER NOT NULL DEFAULT 0');

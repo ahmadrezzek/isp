@@ -132,3 +132,21 @@ test('an invalid snapshot cannot evict the last good backup', () => {
     assert.equal(readFileSync(join(dir, old), 'utf8'), 'previous');
   } finally { db.close(); rmSync(dir, {recursive:true, force:true}); }
 });
+
+test('clock regression retains the verified new snapshot and existing recovery points',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'clock-backup-'));
+  const db=seed(join(dir,'live.db'));
+  try{
+    const folder=join(dir,'backups');
+    const first=backupDatabase(db,KEY,folder,2);
+    const future=join(folder,'server-99991231-235959.db.enc');
+    writeFileSync(future,readFileSync(first));
+    // Force a distinct timestamp for a second local backup, without changing the machine clock.
+    rmSync(first);
+    const latest=backupDatabase(db,KEY,folder,1);
+    assert.ok(existsSync(latest));
+    assert.ok(existsSync(future));
+    assert.equal(readdirSync(folder).length,2);
+    restoreBackup(KEY,latest,join(dir,'restored.db'));
+  }finally{db.close();rmSync(dir,{recursive:true,force:true});}
+});

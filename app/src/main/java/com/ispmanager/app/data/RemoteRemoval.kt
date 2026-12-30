@@ -112,14 +112,30 @@ $verify
         val secret=hex(ByteArray(32).also { SecureRandom().nextBytes(it) })
         val code=if(scope=="revoke") "" else source(p,scope,secret)
         val body=JSONObject().put("scope",scope).put("serial",p.serial).put("key",p.key).put("proof",proof)
-            .put("secret_hash",hex(MessageDigest.getInstance("SHA-256").digest(secret.toByteArray())))
+            .put("protocol",2).put("secret_hash",hex(MessageDigest.getInstance("SHA-256").digest(secret.toByteArray())))
         val token=requireNotNull(session.token)
         withContext(Dispatchers.IO) { ServerApi.removalGrant(token,id,body) }
-        if(existing!=null) api.call("DELETE",path+"/"+existing.getString(".id"))
-        if(scope!="revoke") {
-            val job=JSONObject().put("name",JOB).put("comment",TAG).put("interval","1m")
-                .put("start-time","00:00:00").put("policy","read,write,test,policy,sensitive").put("on-event",code)
-            api.call("PUT",path,job)
+        try {
+            if(existing!=null) {
+                val live=api.objects(api.call("GET","$path?.proplist=.id,name,comment,on-event")).singleOrNull { it.optString("name")==JOB }
+                check(live!=null && live.optString(".id")==existing.optString(".id") &&
+                    live.optString("comment")==TAG && live.optString("on-event")==existing.optString("on-event")) { tr("Settings changed. Scan again.") }
+                api.call("DELETE",path+"/"+existing.getString(".id"))
+            }
+            if(scope!="revoke") {
+                val job=JSONObject().put("name",JOB).put("comment",TAG).put("interval","1m")
+                    .put("start-time","00:00:00").put("policy","read,write,test,policy,sensitive").put("on-event",code)
+                api.call("PUT",path,job)
+                val live=api.objects(api.call("GET","$path?.proplist=.id,name,comment,on-event,disabled")).singleOrNull { it.optString("name")==JOB }
+                check(live!=null && live.optString("comment")==TAG && live.optString("on-event")==code &&
+                    live.optString("disabled") in setOf("false","no")) { tr("Review manually") }
+            }
+        } catch(e:Exception) {
+            // No successful readback: revoke the unconfirmed server grant. Never replay a router write.
+            if(scope!="revoke" && session.token==token)runCatching {
+                withContext(Dispatchers.IO) { ServerApi.removalGrant(token,id,JSONObject(body.toString()).put("scope","revoke").put("only_if_secret_hash",body.getString("secret_hash"))) }
+            }
+            throw e
         }
     }
 }

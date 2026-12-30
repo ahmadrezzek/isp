@@ -695,7 +695,7 @@
       try {
         const r = await api('POST', `/accounts/${accountId}/password`, { password: pass.value });
         pass.value = '';
-        say(r.message);
+        say(r.vpn_pending?'تم تغيير كلمة المرور وإنهاء الجلسات؛ إلغاء مفاتيح VPN قيد إعادة المحاولة.':r.message,!!r.vpn_pending);
       } catch (err) { say(err.message, true); }
     });
     return el('div', { class: 'lic row' }, pass, btn);
@@ -797,13 +797,13 @@
     const save=el('button',{type:'button',text:'حفظ الحد'});
     const reset=el('button',{type:'button',class:'ghost',text:'الافتراضي ('+d.default_limit+')'});
     async function changeDevice(path,body){
-      try{await api('POST','/accounts/'+a.id+'/'+path,body);await openAccount(a.id);say('تم تحديث أجهزة الحساب')}
+      try{const r=await api('POST','/accounts/'+a.id+'/'+path,body);await openAccount(a.id);say(r.vpn_pending?'أُلغيت الجلسة؛ إلغاء مفتاح VPN قيد إعادة المحاولة.':path==='end-session'?'تم إنهاء الجلسة وإلغاء اتصال VPN المرتبط بها.':'تم تحديث أجهزة الحساب',!!r.vpn_pending)}
       catch(e){say(e.message,true)}
     }
     save.onclick=()=>{if(cap.reportValidity()&&cap.value)changeDevice('device-limit',{limit:Number(cap.value)})};
     reset.onclick=()=>changeDevice('device-limit',{limit:null});
     people.append(el('div',{class:'row'},'الأجهزة المسموحة',cap,save,reset),
-      el('p',{class:'muted',text:'المستخدم '+d.devices.length+' من '+(a.device_limit??d.default_limit)+' · إنهاء الجلسة يحرّر مكانًا ولا يلغي مفتاح VPN.'}));
+      el('p',{class:'muted',text:'المستخدم '+d.devices.length+' من '+(a.device_limit??d.default_limit)+' · إنهاء الجلسة يحرّر مكانًا ويلغي مفتاح VPN المرتبط بها.'}));
     if (!d.devices.length) people.append(el('p', { class: 'muted', text: 'لا يوجد جهاز مسجّل الدخول.' }));
     for (const dev of d.devices) {
       const end=el('button',{class:'ghost',type:'button',text:'إنهاء الجلسة'});
@@ -925,7 +925,7 @@
       box.append(armedButton(label,'تأكيد '+label,async()=>{
         if(!cancel && (serial.value.trim()!==r.serial || (account && email.value.trim()!==r.email)))
           throw new Error('تحقق من بيانات التأكيد');
-        await api('POST','/routers/'+r.id+'/removal',{serial:r.serial,scope:g.scope,owner:r.account_id,email:email.value.trim(),cancel});
+        await api('POST','/routers/'+r.id+'/removal',{serial:r.serial,scope:g.scope,owner:r.account_id,email:email.value.trim(),cancel,generation:g.generation});
         say(cancel?'أُلغي الطلب':'أُرسل الطلب. حدّث تبويب الراوترات لمتابعة الحالة.');
         await loadRouters();
       }));
@@ -948,7 +948,7 @@
       clearTimeout(resetTimer);
       btn.disabled = true;
       try {
-        await api('DELETE', `/routers/${r.id}`);
+        await api('DELETE', `/routers/${r.id}`,{expected_revision:r.identity_revision});
         say(`حُذف الراوتر ${r.serial ?? r.id}`);
         loadRouters();
       } catch (err) {
@@ -1048,6 +1048,7 @@
 
   // ---- app releases ------------------------------------------------------------------
   let releaseMaxBytes = 100 * 1024 * 1024;
+  let highestReleaseCode = 0;
   const mb = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
   function armedButton(label, confirmLabel, action) {
@@ -1075,6 +1076,9 @@
     try {
       const data = await api('GET', '/releases');
       releaseMaxBytes = data.max_bytes;
+      highestReleaseCode=data.highest_version_code||0;
+      $('#releaseMinCode').textContent='رقم إصدار جديد أكبر من '+highestReleaseCode;
+      $('#releaseForm [name=version_code]').min=String(highestReleaseCode+1);
       const body = $('#releaseRows');
       if (!data.releases.length) {
         body.replaceChildren(el('tr', {}, el('td', { colspan: '7', class: 'muted', text: 'لم يُرفع أي إصدار بعد.' })));
@@ -1117,6 +1121,8 @@
     if (!/\.apk$/i.test(file.name)) return say('الملف يجب أن يكون بصيغة .apk', true);
     if (file.size > releaseMaxBytes) return say(`الملف أكبر من الحد المسموح (${mb(releaseMaxBytes)})`, true);
 
+    if(!Number.isSafeInteger(Number(f.get('version_code'))) || Number(f.get('version_code'))<=highestReleaseCode || Number(f.get('version_code'))>2100000000)
+      return say('رقم الإصدار يجب أن يكون أكبر من '+highestReleaseCode+' وألّا يتجاوز 2100000000',true);
     const query = new URLSearchParams({
       version_name: String(f.get('version_name')).trim(),
       version_code: String(f.get('version_code')).trim(),
@@ -1166,7 +1172,7 @@
 
   // ---- router backups: list, pick two, compare --------------------------------------
   const REASON = { first: 'أول نسخة', config_change: 'تغيّر في الإعدادات', scheduled: 'نسخة مجدولة', manual: 'يدوية' };
-  const SOURCE = { app: 'من التطبيق', external: 'تعديل من خارج التطبيق (Winbox أو غيره)' };
+  const SOURCE = { app: 'توجد ملاحظة عن التغيير', external: 'تغيير دون مصدر مؤكد' };
   const CATEGORY = {
     users: 'المستخدمون', passwords: 'كلمات المرور', interfaces: 'الواجهات', firewall: 'Firewall', ip_pools: 'IP Pools',
     hotspot: 'Hotspot', pppoe: 'PPPoE', routes: 'Routes', network: 'الشبكة', wireless: 'اللاسلكي',
@@ -1200,7 +1206,7 @@
       bk.list = data.backups;
       $('#backupChecked').textContent = data.checked_at ? `آخر مرة عرض فيها الراوتر نسخة: ${when(data.checked_at)}` : 'لم يرفع الراوتر أي نسخة بعد';
       bk.cats = new Set();
-      const rscs = bk.list.filter((x) => x.kind === 'rsc');
+      const rscs = bk.list.filter((x) => x.kind === 'rsc' && x.origin_serial===bk.router.serial);
       bk.to = rscs[0]?.id ?? null;
       bk.from = rscs[1]?.id ?? null;
       $('#backupTitle').textContent = `نسخ الراوتر ${r.serial ?? r.id} — ${r.network_name}`;
@@ -1223,11 +1229,12 @@
     };
     $('#backupRows').replaceChildren(...bk.list.map((b) => {
       const isRsc = b.kind === 'rsc';
+      const comparable=isRsc&&!!b.origin_serial;
       return el('tr', {},
-        el('td', {}, isRsc ? radio('bkfrom', b.id, b.id === bk.from, (id) => { bk.from = id; }) : ''),
-        el('td', {}, isRsc ? radio('bkto', b.id, b.id === bk.to, (id) => { bk.to = id; }) : ''),
+        el('td', {}, comparable ? radio('bkfrom', b.id, b.id === bk.from, (id) => { bk.from = id; }) : ''),
+        el('td', {}, comparable ? radio('bkto', b.id, b.id === bk.to, (id) => { bk.to = id; }) : ''),
         el('td', { text: when(b.created_at) }),
-        el('td', { text: isRsc ? 'RSC' : 'Backup' }),
+        el('td', {}, el('div',{text:isRsc?'RSC':'Backup'}),el('small',{text:b.origin_serial||'الرقم الأصلي غير مؤكد'})),
         el('td', {},
           el('div', { text: REASON[b.reason] ?? b.reason }),
           SOURCE[b.source] ? el('div', { class: b.source === 'external' ? 'bad' : 'ok', text: SOURCE[b.source] }) : '',
@@ -1245,6 +1252,8 @@
   async function runCompare() {
     if (!bk.from || !bk.to) return say('اختر نسختين للمقارنة', true);
     if (bk.from === bk.to) return say('اختر نسختين مختلفتين', true);
+    const from=bk.list.find(b=>b.id===bk.from),to=bk.list.find(b=>b.id===bk.to);
+    if(!from?.origin_serial||from.origin_serial!==to?.origin_serial)return say('اختر نسختين لهما نفس الرقم التسلسلي الأصلي',true);
     const q = new URLSearchParams({ from: bk.from, to: bk.to });
     if (bk.cats.size) q.set('category', [...bk.cats].join(','));
     try {

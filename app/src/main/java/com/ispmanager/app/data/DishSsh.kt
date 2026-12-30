@@ -58,7 +58,9 @@ object DishSsh {
     suspend fun waitUntilReachable(host: String, c: SshCreds, seconds: Int, secrets: SectorSecrets? = null): DishProbe? {
         val end = System.currentTimeMillis() + seconds * 1000L
         while (System.currentTimeMillis() < end) {
-            try { return probe(host, c, secrets) } catch (e: Exception) { /* not back yet */ }
+            try { return probe(host, c, secrets) } catch(e:SshApprovalRequired){throw e}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch (e: Exception) { /* not back yet */ }
             delay(6000)
         }
         return null

@@ -42,16 +42,21 @@ export function totpAt(secret, timeMs, step = 30, digits = 6) {
   return String(code % 10 ** digits).padStart(digits, '0');
 }
 
-/** Accepts the current code and one step either side (clock drift). */
-export function verifyTotp(secret, code, timeMs = Date.now()) {
-  const given = Buffer.from(String(code ?? '').trim());
-  if (given.length !== 6) return false;
-  let ok = false;
-  for (const drift of [-30_000, 0, 30_000]) {
-    const want = Buffer.from(totpAt(secret, timeMs + drift));
-    if (want.length === given.length && timingSafeEqual(want, given)) ok = true;
+/** Matching time step, or null. Replay prevention is persisted by the owner login handler. */
+export function matchedTotpStep(secret,code,timeMs=Date.now()){
+  const text=String(code??'').trim();
+  if(!/^\d{6}$/.test(text))return null;
+  const given=Buffer.from(text);
+  let matched=null;
+  for(const drift of [-30000,0,30000]){
+    const t=timeMs+drift;
+    if(t>=0&&timingSafeEqual(Buffer.from(totpAt(secret,t)),given))matched=Math.floor(t/30000);
   }
-  return ok;
+  return matched;
+}
+
+export function verifyTotp(secret,code,timeMs=Date.now()){
+  return matchedTotpStep(secret,code,timeMs)!==null;
 }
 
 export function otpauthUri(secret, label, issuer = 'ARAM-TEK') {

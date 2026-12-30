@@ -78,14 +78,18 @@ fun DashboardScreen(
 ) {
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val sectors by vm.sectors.collectAsStateWithLifecycle()
+    val netwatchKnown by vm.netwatchKnown.collectAsStateWithLifecycle()
     val dishes by vm.dishes.collectAsStateWithLifecycle()
     val res by vm.resource.collectAsStateWithLifecycle()
     val wan by vm.wanName.collectAsStateWithLifecycle()
     val wanHistory by vm.wanHistory.collectAsStateWithLifecycle()
+    val wanCurrent by vm.wanCurrent.collectAsStateWithLifecycle()
     val top by vm.topUsers.collectAsStateWithLifecycle()
     val error by vm.dashError.collectAsStateWithLifecycle()
     val language by vm.language.collectAsStateWithLifecycle()
     val salesList by vm.sales.collectAsStateWithLifecycle()
+    val pendingBilling by vm.pendingBilling.collectAsStateWithLifecycle()
+    val ledgerIssue by vm.salesLedgerIssue.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val owner = LocalLifecycleOwner.current
     val route by vm.routeState.collectAsStateWithLifecycle()
@@ -126,15 +130,18 @@ fun DashboardScreen(
     val unpaid = active.filter { payStatus(it.info).kind == PayKind.UNPAID }
     val dueSoon = active.count { payStatus(it.info).kind == PayKind.SOON }
     val amounts=active.groupBy{it.info.currency}.map{(unit,rows)->
-        val paid=rows.filter{it.info.isPaid(today.year,today.monthValue)==true}.sumOf{it.info.net?:0.0}
-        com.ispmanager.app.data.priced(paid,unit)+" / "+com.ispmanager.app.data.priced(rows.sumOf{it.info.net?:0.0},unit)
+        fun total(items:List<com.ispmanager.app.data.Subscriber>):String {
+            val number=items.mapNotNull{it.info.net}.fold(java.math.BigDecimal.ZERO){sum,value->sum.add(java.math.BigDecimal.valueOf(value))}
+                .stripTrailingZeros().toPlainString()
+            return if(unit=="$")"$"+number else number+" "+unit
+        }
+        total(rows.filter{it.info.isPaid(today.year,today.monthValue)==true})+" / "+total(rows)
     }.joinToString(" · ").ifBlank{"0"}
 
 
-    val downSectors = sectors.filter { it.isDown }
-    val downNums = downSectors.map { it.num }.toSet()
+    val downSectors = sectors.filter { netwatchKnown && it.isDown }
     val byUser = subs.associateBy { it.username }
-    val lonelyDishes = dishes.filter { d -> d.isDown && (byUser[d.user]?.info?.sector).let { it == null || it !in downNums } }
+    val lonelyDishes = dishes.filter { d -> netwatchKnown && d.isDown && com.ispmanager.app.data.sectorConfirmedUp(byUser[d.user]?.info?.sector,sectors) }
     val almostFull = sectors.filter { s -> s.max > 0 && subs.count { it.info.sector == s.num }.toFloat() / s.max >= 0.9f }
 
     val dateText = today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale(language.code)))
@@ -199,10 +206,12 @@ fun DashboardScreen(
                         ConnectionBadge(vm)
                     }
                     Row(verticalAlignment=Alignment.CenterVertically){
-                        Box(Modifier.weight(1f)){
+                        Column(Modifier.weight(1f)){
                             Text(phrase("آخر تحديث ","Updated ")+(updated?.let {
                                 java.text.SimpleDateFormat("HH:mm:ss",Locale.getDefault()).format(java.util.Date(it))
                             } ?: "—"),fontSize=12.sp,color=Ui.Muted)
+                            if(updated==null || System.currentTimeMillis()-(updated ?: 0L) !in 0L..90_000L)
+                                Text("Subscriber data may be stale",fontSize=12.sp,color=Ui.Warn)
                         }
                         Diagnostics(vm)
                     }
@@ -235,7 +244,7 @@ fun DashboardScreen(
                 val todays = salesList.filter { it.date == today.toString() }
                 val (hs, bb) = todays.partition { it.kind == com.ispmanager.app.data.SaleEntry.HOTSPOT }
                 fun totals(entries:List<com.ispmanager.app.data.SaleEntry>)=entries.groupBy{it.currency}
-                    .map{(unit,rows)->com.ispmanager.app.data.priced(rows.sumOf{it.amount},unit)}
+                    .map{(unit,rows)->com.ispmanager.app.data.salesTotal(rows,unit)}
                     .joinToString(" · ").ifBlank{"0"}
                 @Composable fun line(label:String, value:String, tint:Color, open:()->Unit) {
                     Row(Modifier.fillMaxWidth().clickable(onClick=open).padding(vertical=3.dp),
@@ -245,11 +254,15 @@ fun DashboardScreen(
                     }
                 }
                 SectionCard {
+                    if(!netwatchKnown || sectors.any{!it.isUp && !it.isDown && !it.status.equals("disabled",true)} ||
+                        dishes.any{!it.isUp && !it.isDown && !it.status.equals("disabled",true)})
+                        Text("Monitoring data incomplete",color=Ui.Warn,fontSize=12.sp)
                     line("Broadband", total.toString(), Ui.Primary, onOpenClients)
                     line("Online now", online.toString(), Ui.Good, onOpenClients)
                     line("Offline", offline.toString() + " · " + tr("%s disabled", disabled), Ui.Bad, onOpenClients)
                     line("Unpaid", unpaid.size.toString() + " · " + tr("%s due soon", dueSoon), Ui.Warn, onOpenClients)
-                    line("Collected", amounts, Ui.Primary, onOpenSales)
+                    line("Current month paid / total", amounts, Ui.Primary, onOpenSales)
+                    if(pendingBilling!=null || ledgerIssue)Text(phrase("تنبيه: دفتر التحصيل بحاجة إلى مراجعة.","Sales ledger needs review."),color=Ui.Bad,fontSize=12.sp,modifier=Modifier.clickable(onClick=onOpenSales))
                     line("Today's sales", tr("%s payments", bb.size) + " · " + totals(bb), Ui.Primary, onOpenSales)
                 }
                 SectionCard {
@@ -268,15 +281,15 @@ fun DashboardScreen(
                     Column(Modifier.weight(1f)) {
                         Text("WAN traffic", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Text(
-                            if (wan != null) tr("Port %s · last 15 minutes", wan) else tr("Looking for the WAN port..."),
+                            if (wan != null) tr("Port %s · recent valid samples",wan) else tr("WAN port unavailable"),
                             color = Ui.Muted,
                             fontSize = 12.sp
                         )
                     }
-                    val last = wanHistory.lastOrNull()
+                    val last=wanCurrent?.takeIf{connected}
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(TrafficText.speed(last?.first ?: 0L, false), color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text(TrafficText.speed(last?.second ?: 0L, true), color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(last?.let{TrafficText.speed(it.first,false)} ?: "—", color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(last?.let{TrafficText.speed(it.second,true)} ?: "—", color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
                 Sparkline(
@@ -329,7 +342,7 @@ fun DashboardScreen(
                 }
                 if (lonelyDishes.isNotEmpty()) {
                     any = true
-                    AttentionRow(tr("%s dishes are not replying", lonelyDishes.size), tr("The sector itself is up"), Ui.Bad) { onOpenAlerts() }
+                    AttentionRow(tr("%s dishes are not replying", lonelyDishes.size), tr("Check individual devices"), Ui.Bad) { onOpenAlerts() }
                 }
                 if (unpaid.isNotEmpty()) {
                     any = true

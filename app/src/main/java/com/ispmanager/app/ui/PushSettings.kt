@@ -40,11 +40,12 @@ internal fun PushRegistration(login:String){
                 val ok=withContext(Dispatchers.IO){
                     runCatching{
                         val enabled=PushReceiver.allowed(ctx)
+                        val reservation=PushReceiver.reserve(ctx,login,enabled)?:error("Push session changed")
                         val fcm=FirebaseMessaging.getInstance()
                         fcm.isAutoInitEnabled=enabled
                         val token=if(enabled) Tasks.await(fcm.token,20,TimeUnit.SECONDS) else null
-                        if(Session(ctx).token==login && PushReceiver.allowed(ctx)==enabled)
-                            ServerApi.pushDevice(login,token,PushReceiver.binding(ctx))
+                        check(PushReceiver.current(ctx,reservation)){"Push registration changed"}
+                        ServerApi.pushDevice(login,token,reservation.binding,reservation.revision)
                     }.isSuccess
                 }
                 delay(if(ok)3600000L else 60000L)

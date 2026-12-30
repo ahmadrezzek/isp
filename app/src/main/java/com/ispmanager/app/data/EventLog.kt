@@ -4,38 +4,30 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Small local history of what the monitor saw (outages, recoveries, port problems). */
-class EventLog(context: Context) {
-    private val prefs = context.getSharedPreferences(context.accountFile("event_log_v2"), Context.MODE_PRIVATE)
+/** Per-account, per-router history. The old unlabelled log is preserved without guessing its router. */
+class EventLog(context: Context,routerId:String?) {
+    private val prefs=context.getSharedPreferences(context.accountFile("event_log_v3_"+(routerId ?: "unselected")),Context.MODE_PRIVATE)
+    private val selected=routerId!=null
+    companion object {private val lock=Any()}
 
-    @Synchronized
-    fun all(): List<AlertEvent> {
-        val text = prefs.getString("events", null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(text)
-            (0 until arr.length()).map {
-                val o = arr.getJSONObject(it)
-                val a = o.optJSONArray("a") ?: JSONArray()
-                AlertEvent(o.getLong("t"), o.optString("k"), (0 until a.length()).map { i -> a.optString(i) })
-            }
-        } catch (e: Exception) {
-            emptyList()
+    private fun read():List<AlertEvent> {
+        if(!selected)return emptyList()
+        val text=prefs.getString("events",null) ?: return emptyList()
+        val arr=JSONArray(text)
+        return (0 until arr.length()).map {
+            val o=arr.getJSONObject(it)
+            val a=o.optJSONArray("a") ?: JSONArray()
+            AlertEvent(o.getLong("t"),o.optString("k"),(0 until a.length()).map{i->a.optString(i)})
         }
     }
-
-    @Synchronized
-    fun add(events: List<AlertEvent>) {
-        if (events.isEmpty()) return
-        val merged = (events + all()).take(200)
-        val arr = JSONArray()
-        merged.forEach {
-            arr.put(JSONObject().put("t", it.time).put("k", it.kind).put("a", JSONArray(it.args)))
-        }
-        prefs.edit().putString("events", arr.toString()).apply()
+    fun all():List<AlertEvent> = synchronized(lock){runCatching{read()}.getOrDefault(emptyList())}
+    fun add(events:List<AlertEvent>) = synchronized(lock) {
+        if(!selected || events.isEmpty())return@synchronized
+        // Never overwrite a damaged history with a new empty baseline.
+        val merged=(events+read()).take(200)
+        val arr=JSONArray()
+        merged.forEach{arr.put(JSONObject().put("t",it.time).put("k",it.kind).put("a",JSONArray(it.args)))}
+        check(prefs.edit().putString("events",arr.toString()).commit()){"Event history not saved"}
     }
-
-    @Synchronized
-    fun clear() {
-        prefs.edit().remove("events").apply()
-    }
+    fun clear():Unit=synchronized(lock){if(selected)prefs.edit().remove("events").apply();Unit}
 }

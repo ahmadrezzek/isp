@@ -16,7 +16,7 @@ export function desired(db) {
       SELECT account_id owner, 'router' role, tunnel_ip ip, public_key pub FROM routers r
       WHERE EXISTS (SELECT 1 FROM eligible e WHERE e.owner=r.account_id AND e.serial=r.serial)
       UNION ALL
-      SELECT account_id,'phone',tunnel_ip,public_key FROM vpn_peers WHERE account_id IN (SELECT owner FROM eligible)
+      SELECT account_id,'phone',tunnel_ip,public_key FROM vpn_bound_peers WHERE account_id IN (SELECT owner FROM eligible)
     )
     SELECT * FROM peers WHERE pub IS NOT NULL AND pub NOT IN (SELECT pub FROM wg_blocked) ORDER BY ip
   `).all();
@@ -44,6 +44,9 @@ export class UbuntuAdapter {
   }
   sync(edit=x=>x) {
     const task=this.tail.then(async()=>{
+      // Snapshot invalid rows before applying. Only reclaim an address after confirmed removal;
+      // recheck its binding because a fresh authenticated registration may have occurred meanwhile.
+      const revoked=this.db.prepare('SELECT id FROM vpn_peers WHERE id NOT IN (SELECT id FROM vpn_bound_peers)').all();
       const rows=edit(desired(this.db));
       await this.apply(rows);
       const active=new Set(rows.filter(r=>r.role==='phone').map(r=>r.pub));
@@ -51,6 +54,8 @@ export class UbuntuAdapter {
       for (const p of this.db.prepare('SELECT public_key,on_hub FROM vpn_peers').all()) {
         if (!!p.on_hub!==active.has(p.public_key)) set.run(Number(active.has(p.public_key)),p.public_key);
       }
+      const reclaim=this.db.prepare('DELETE FROM vpn_peers WHERE id=? AND on_hub=0 AND id NOT IN (SELECT id FROM vpn_bound_peers)');
+      for(const p of revoked) reclaim.run(p.id);
     });
     this.tail=task.catch(()=>{});
     return task;

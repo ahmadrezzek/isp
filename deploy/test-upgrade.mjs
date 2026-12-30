@@ -48,10 +48,27 @@ async function run(root,file,phase){
       assert.equal(routers[0].cpu,31);
       pem=(await api('/licence/public-key')).public_key;
       signed=(await api('/licence/tokens')).licences[0].token;
+      // A deleted higher release must still reserve its version code after upgrade.
+      db.prepare("INSERT INTO audit(at,actor,action,detail) VALUES(CURRENT_TIMESTAMP,'owner:fixture','release.delete','1.0.0 (118)')").run();
       backup=backupDatabase(db,master,join(dir,'backups'));
     }
     assert.equal((await api('/health')).database,'ok');
-    assert.deepEqual(await api('/routers'),routers);
+    const listed=await api('/routers');
+    if(phase==='upgrade'){
+      // Identity revision is additive; preserve the exact pre-upgrade values
+      // of every existing field, and verify the new field independently.
+      const comparable=listed.map((r,i)=>{
+        assert.match(r.identity_revision,/^[a-f0-9]{64}$/);
+        if(routers[i] && !Object.hasOwn(routers[i],'identity_revision')){
+          const {identity_revision,...previous}=r;
+          return previous;
+        }
+        return r;
+      });
+      assert.deepEqual(comparable,routers);
+      if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_sequence'").get())
+        assert.equal(db.prepare('SELECT max_code FROM release_sequence WHERE id=1').get().max_code,118);
+    }else assert.deepEqual(listed,routers);
     assert.equal((await api('/licence/public-key')).public_key,pem);
     const current=(await api('/licence/tokens')).licences[0].token;
     for (const token of [signed,current]) assert.equal(verifyLicence(token,createPublicKey(pem)).serial,'TEST000001');
@@ -59,7 +76,9 @@ async function run(root,file,phase){
     assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
     if(phase!=='base'){
       await api('/routers/1/heartbeat',{cpu:42},'synthetic-router');
-      assert.equal((await api('/routers'))[0].cpu,42);
+      const updated=(await api('/routers'))[0];
+      assert.equal(updated.cpu,42);
+      if(phase==='upgrade')assert.equal(updated.identity_revision,listed[0].identity_revision);
     }
     console.log(phase,'OK: session, router response, heartbeat, licence signatures and integrity');
   } finally {

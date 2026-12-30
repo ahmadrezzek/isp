@@ -17,85 +17,79 @@ data class ActivityEntry(
     val id: String = "",
     val action: String = "",
     val router: Boolean = false,
-    val sent: Boolean = false
+    val sent: Boolean = false,
+    val routerSerial:String?=null,
+    val rejected:Boolean=false
 )
 
 class ActivityLog(context: Context) {
-    private val prefs = context.getSharedPreferences(context.accountFile("activity_log"), Context.MODE_PRIVATE)
+    private val identity=synchronized(Session::class.java){
+        val session=Session(context)
+        Triple(session.accountId,context.accountFile("activity_log"),session.token)
+    }
+    private val owner=identity.first
+    private val scope=identity.second
+    private val prefs = context.getSharedPreferences(scope, Context.MODE_PRIVATE)
+    internal fun belongsTo(context:Context,session:Session,token:String)=
+        owner>0 && owner==session.accountId && identity.third==token && session.token==token && context.accountFile("activity_log")==scope
 
-    /** Entries older than this were cleared by the person: they stay hidden even when the server sends them back. */
     private val clearedAt: Long get() = prefs.getLong("cleared_at", 0L)
-
     private fun read(): List<ActivityEntry> {
         val text = prefs.getString("items", null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(text)
-            (0 until arr.length()).map {
-                val o = arr.getJSONObject(it)
-                val t = o.getLong("t")
-                val x = o.optString("x")
-                // Entries from before the sync existed get a stable id made from their time and text.
-                val id = o.optString("i").ifBlank { "l" + java.lang.Long.toString(t, 36) + Integer.toHexString(x.hashCode()) }
-                ActivityEntry(t, x, id, o.optString("a"), o.optInt("r") == 1, o.optInt("s") == 1)
-            }
-        } catch (e: Exception) {
-            emptyList()
+        val arr = JSONArray(text)
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            val t = o.getLong("t")
+            val x = o.optString("x")
+            val id = o.optString("i").ifBlank { "l" + java.lang.Long.toString(t, 36) + Integer.toHexString(x.hashCode()) }
+            ActivityEntry(t,x,id,o.optString("a"),o.optInt("r")==1,o.optInt("s")==1,
+                o.optString("serial").takeIf{it.isNotBlank()},o.optBoolean("rejected"))
         }
     }
 
-    private fun write(list: List<ActivityEntry>) {
-        val cleared = clearedAt
+    private fun write(list: List<ActivityEntry>,cleared:Long=clearedAt) {
         val arr = JSONArray()
-        list.filter { !(it.sent && it.time <= cleared) }.take(MAX).forEach {
-            arr.put(
-                JSONObject().put("t", it.time).put("x", it.text).put("i", it.id).put("a", it.action)
-                    .put("r", if (it.router) 1 else 0).put("s", if (it.sent) 1 else 0)
-            )
+        val kept=ActionReceipts.retain(list,cleared)
+        kept.forEach {
+            arr.put(JSONObject().put("t",it.time).put("x",it.text).put("i",it.id).put("a",it.action)
+                .put("r",if(it.router)1 else 0).put("s",if(it.sent)1 else 0)
+                .put("serial",it.routerSerial?:"").put("rejected",it.rejected))
         }
-        prefs.edit().putString("items", arr.toString()).apply()
+        check(prefs.edit().putString("items",arr.toString()).putLong("cleared_at",cleared).commit()) {"Activity log not saved"}
     }
-
-    /** What the person sees: newest first, without what they cleared. */
-    @Synchronized
-    fun all(): List<ActivityEntry> = read().filter { it.time > clearedAt }
-
-    @Synchronized
-    fun add(text: String, action: String = "app.change", router: Boolean = false) {
-        val id = "a" + java.util.UUID.randomUUID().toString().replace("-", "").take(20)
-        write(listOf(ActivityEntry(System.currentTimeMillis(), text, id, action, router, false)) + read())
+    fun all(): List<ActivityEntry> = synchronized(lock){
+        if(owner<=0)emptyList() else runCatching{read().filter{it.time>clearedAt}.take(500)}.getOrDefault(emptyList())
     }
-
-    /** Entries the server does not have yet, oldest first, at most [max]. */
-    @Synchronized
-    fun unsent(max: Int): List<ActivityEntry> = read().filter { !it.sent }.sortedBy { it.time }.take(max)
-
-    @Synchronized
-    fun markSent(ids: Set<String>) {
-        if (ids.isEmpty()) return
-        write(read().map { if (it.id in ids) it.copy(sent = true) else it })
+    fun add(text:String,action:String="app.change",router:Boolean=false,serial:String?=null)=synchronized(lock){
+        check(owner>0){"No verified activity account"}
+        val local=read()
+        check(local.count{!it.sent&&!it.rejected}<ActionReceipts.MAX_PENDING){"Activity log pending queue full"}
+        val id="a"+java.util.UUID.randomUUID().toString().replace("-","")
+        write(listOf(ActivityEntry(System.currentTimeMillis(),text.take(200),id,action,router,false,serial))+local)
     }
-
-    /** Adds what the server holds and the phone does not (after a reinstall, or from another phone). */
-    @Synchronized
-    fun merge(remote: List<ActivityEntry>) {
-        if (remote.isEmpty()) return
-        val local = read()
-        val remoteIds = remote.map { it.id }.toHashSet()
-        val have = local.map { it.id }.toHashSet()
-        val cleared = clearedAt
-        val fresh = remote.filter { it.id !in have && it.time > cleared }
-        val merged = (local.map { if (it.id in remoteIds) it.copy(sent = true) else it } + fresh).sortedByDescending { it.time }
-        write(merged)
+    fun unsent(max:Int):List<ActivityEntry> = synchronized(lock){
+        check(owner>0)
+        read().filter{!it.sent&&!it.rejected}.sortedBy{it.time}.take(max)
     }
-
-    /** Hides everything so far. What the server has not received yet is still sent. */
-    @Synchronized
-    fun clear() {
-        prefs.edit().putLong("cleared_at", System.currentTimeMillis()).apply()
-        write(read())
+    internal fun markResults(results:Map<String,String>)=synchronized(lock){
+        write(read().map{e->
+            when(results[e.id]){
+                "accepted","duplicate"->e.copy(sent=true)
+                "rejected","conflict"->e.copy(rejected=true)
+                else->e
+            }
+        })
     }
-
-    private companion object { const val MAX = 500 }
+    fun merge(remote:List<ActivityEntry>)=synchronized(lock){
+        if(remote.isEmpty())return@synchronized
+        val local=read()
+        val have=local.map{it.id}.toHashSet()
+        val fresh=remote.filter{it.id !in have && it.time>clearedAt}
+        // GET is not a receipt; it never marks a pending local event as sent.
+        write((local+fresh).sortedByDescending{it.time})
+    }
+    fun clear()=synchronized(lock){write(read(),System.currentTimeMillis())}
+    private companion object{val lock=Any()}
 }
 
 /**

@@ -90,6 +90,7 @@ function uploadLoop(baseUrl, routerId, { kind, file, chunk, base64, comment }) {
     `:local f "${file}"`,
     ':local size [/file get [/file find name=$f] size]',
     ':local up [:tostr [:rndnum from=1 to=2000000000]]',
+    ':local ver [/system resource get version]',
     ':local off 0',
     ':local seq 0',
     ':while ($off < $size) do={',
@@ -98,7 +99,7 @@ function uploadLoop(baseUrl, routerId, { kind, file, chunk, base64, comment }) {
     `:if (($off + ${chunk}) >= $size) do={:set last 1}`,
     // The router log shows only "failure: Status 409, Conflict" for a refused piece, so say which piece it was.
     ':do {',
-    `/tool fetch url=("${url}&total=" . $size . "&up=" . $up . "&seq=" . $seq . "&last=" . $last) http-method=post http-header-field=("Authorization: Bearer " . "$RTOKEN" . ",Content-Type: text/plain") http-data=${data} output=none check-certificate=yes`,
+    `/tool fetch url=("${url}&total=" . $size . "&up=" . $up . "&seq=" . $seq . "&last=" . $last) http-method=post http-header-field=("Authorization: Bearer " . "$RTOKEN" . ",Content-Type: text/plain,X-RouterOS-Version: " . $ver) http-data=${data} output=none check-certificate=yes`,
     '} on-error={:log error ("aramtek backup: the server refused piece " . $seq . " (byte " . $off . " of " . $size . ")"); :error ("aramtek backup stopped at piece " . $seq)}',
     `:set off ($off + ${chunk})`,
     ':set seq ($seq + 1)',

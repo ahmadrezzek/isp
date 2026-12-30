@@ -11,6 +11,7 @@ import com.ispmanager.app.MainActivity
 import com.ispmanager.app.R
 import com.ispmanager.app.data.ServerApi
 import com.ispmanager.app.data.Session
+import com.ispmanager.app.data.PushIdentity
 import java.util.UUID
 
 class PushReceiver:FirebaseMessagingService(){
@@ -18,32 +19,66 @@ class PushReceiver:FirebaseMessagingService(){
         fun prefs(ctx:Context)=ctx.getSharedPreferences("aram_fcm",Context.MODE_PRIVATE)
         fun allowed(ctx:Context)=prefs(ctx).getBoolean("enabled",true) &&
             NotificationManagerCompat.from(ctx).areNotificationsEnabled()
-        @Synchronized fun binding(ctx:Context):String{
+        internal data class Registration(val login:String,val account:Long,val binding:String,val revision:Long,val enabled:Boolean)
+        internal fun reserve(ctx:Context,expectedLogin:String,enabled:Boolean):Registration?=synchronized(Session::class.java){
+            val session=Session(ctx)
+            val account=session.accountId
+            if(!BuildConfig.HAS_FIREBASE||account<=0||session.token!=expectedLogin||allowed(ctx)!=enabled)return@synchronized null
             val p=prefs(ctx)
-            return p.getString("binding",null)?:UUID.randomUUID().toString().also{p.edit().putString("binding",it).apply()}
+            val identity=PushIdentity.sessionKey(account,expectedLogin)
+            val same=p.getString("session",null)==identity && p.getBoolean("binding-enabled",false)==enabled
+            val binding=if(same)p.getString("binding",null)?:UUID.randomUUID().toString() else UUID.randomUUID().toString()
+            val revision=PushIdentity.nextRevision(p.getLong("revision",0L),System.currentTimeMillis())
+            val edit=p.edit().putString("session",identity).putString("binding",binding)
+                .putBoolean("binding-enabled",enabled).putLong("revision",revision)
+            if(!same)edit.remove("seen")
+            check(edit.commit()){"Push identity not saved"}
+            Registration(expectedLogin,account,binding,revision,enabled)
         }
-        @Synchronized fun reset(ctx:Context){
-            if(!BuildConfig.HAS_FIREBASE)return
-            prefs(ctx).edit().remove("binding").apply()
-            val nm=ctx.getSystemService(NotificationManager::class.java)
-            nm.activeNotifications.filter{it.tag=="aram_push"}.forEach{nm.cancel(it.tag,it.id)}
+        internal fun current(ctx:Context,r:Registration):Boolean=synchronized(Session::class.java){
+            val session=Session(ctx)
+            val p=prefs(ctx)
+            session.accountId==r.account && session.token==r.login && allowed(ctx)==r.enabled &&
+                p.getString("session",null)==PushIdentity.sessionKey(r.account,r.login) &&
+                p.getString("binding",null)==r.binding && p.getLong("revision",0L)==r.revision
+        }
+        fun reset(ctx:Context)=synchronized(Session::class.java){
+            if(!BuildConfig.HAS_FIREBASE)return@synchronized
+            prefs(ctx).edit().remove("binding").remove("session").remove("binding-enabled").remove("seen").commit()
+            runCatching{
+                val nm=ctx.getSystemService(NotificationManager::class.java)
+                nm.activeNotifications.filter{it.tag=="aram_push"}.forEach{nm.cancel(it.tag,it.id)}
+            }
+            Unit
         }
     }
 
     override fun onNewToken(token:String){
         if(!BuildConfig.HAS_FIREBASE||!allowed(this))return
-        val login=Session(this).token?:return
-        runCatching{ServerApi.pushDevice(login,token,binding(this))}
+        runCatching{
+            val login=Session(this).token?:return
+            val registration=reserve(this,login,true)?:return
+            val latest=com.google.android.gms.tasks.Tasks.await(com.google.firebase.messaging.FirebaseMessaging.getInstance().token,20,java.util.concurrent.TimeUnit.SECONDS)
+            if(current(this,registration))ServerApi.pushDevice(login,latest,registration.binding,registration.revision)
+        }
     }
 
-    override fun onMessageReceived(message:RemoteMessage){
-        if(!BuildConfig.HAS_FIREBASE||!allowed(this)||Session(this).token==null)return
+    override fun onMessageReceived(message:RemoteMessage)=synchronized(Session::class.java){
+        if(!BuildConfig.HAS_FIREBASE||!allowed(this))return@synchronized
+        val session=Session(this)
+        val login=session.token?:return@synchronized
+        if(session.accountId<=0)return@synchronized
+        val p=prefs(this)
+        if(p.getString("session",null)!=PushIdentity.sessionKey(session.accountId,login)||
+            !p.getBoolean("binding-enabled",false))return@synchronized
         val data=message.data
-        val key=data["binding"]?:return
-        if(key!=prefs(this).getString("binding",null))return
-        val event=data["event"]?:return
-        val text=data["text"]?:return
-        val kind=data["kind"]?:return
+        val key=data["binding"]?:return@synchronized
+        if(key!=p.getString("binding",null))return@synchronized
+        val event=data["event"]?:return@synchronized
+        val text=data["text"]?:return@synchronized
+        val kind=data["kind"]?:return@synchronized
+        val seen=p.getString("seen","").orEmpty().split(',').filter{it.isNotBlank()}
+        if(!PushIdentity.accepts(event,data["expires"],System.currentTimeMillis(),seen) || text.length>1500)return@synchronized
         val title=when(kind){
             "support"->"الدعم الفني"
             "router","watch"->"تنبيه الشبكة"
@@ -63,6 +98,8 @@ class PushReceiver:FirebaseMessagingService(){
             .setVisibility(Notification.VISIBILITY_PRIVATE).setContentTitle("aram-tek · "+title)
             .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(pending).setAutoCancel(true).setOnlyAlertOnce(true).build()
-        if(key==prefs(this).getString("binding",null))runCatching{nm.notify("aram_push",id,notice)}
+        if(p.edit().putString("seen",PushIdentity.remember(event,seen).joinToString(",")).commit())
+            runCatching{nm.notify("aram_push",id,notice)}
+        Unit
     }
 }

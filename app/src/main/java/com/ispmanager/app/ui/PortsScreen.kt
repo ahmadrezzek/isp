@@ -91,7 +91,7 @@ fun PortsScreen(vm: AppViewModel, embedded: Boolean = false) {
             }
             if(connected && ports.isNotEmpty()) Text("Live · refreshes every 2 seconds", color = Ui.Muted, fontSize = 12.sp)
 
-            val sorted = ports.sortedWith(compareBy({ if (it.type == "ether") 0 else 1 }, { it.name }))
+            val sorted = (if(connected)ports else ports.map{it.copy(linkKnown=false,trafficKnown=false)}).sortedWith(compareBy({ if (it.type == "ether") 0 else 1 }, { it.name }))
             if (sorted.isEmpty() && error == null) Text(if(!connected) route else if(loaded) "No ports found." else "Loading ports...", color = Ui.Muted)
             sorted.forEach { p -> PortCard(p, history[p.name].orEmpty()) }
         }
@@ -108,8 +108,9 @@ private fun Metric(label: String, value: String, color: Color) {
 
 @Composable
 private fun PortCard(p: Port, samples: List<Pair<Long, Long>>) {
-    val slow = p.type == "ether" && p.running && Monitor.speedValue(p.rate).let { it in 1..100 }
+    val slow = p.linkKnown && p.type == "ether" && p.running && Monitor.speedValue(p.rate).let { it in 1..100 }
     val (badge, fg, bg) = when {
+        !p.linkKnown -> Triple(tr("Unknown"),Ui.Off,Ui.OffBg)
         p.disabled -> Triple(tr("DISABLED"), Ui.Off, Ui.OffBg)
         !p.running -> Triple(tr("NO LINK"), Ui.Bad, Ui.BadBg)
         slow -> Triple(tr("UP %s", p.rate), Ui.Warn, Ui.WarnBg)
@@ -136,10 +137,10 @@ private fun PortCard(p: Port, samples: List<Pair<Long, Long>>) {
             if (slow) {
                 Text(tr("Linked at %s. Check the cable or the device on this port.", p.rate), color = Ui.Warn, fontSize = 12.sp)
             }
-            if (p.running && !p.disabled) {
+            if(p.linkKnown && p.running && !p.disabled){
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(TrafficText.speed(p.rxBps, false), color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Text(TrafficText.speed(p.txBps, true), color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(if(p.trafficKnown)TrafficText.speed(p.rxBps,false) else "—", color = Ui.Primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(if(p.trafficKnown)TrafficText.speed(p.txBps,true) else "—", color = Ui.Orange, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     p.fullDuplex?.let {
                         Text(if (it) "Full duplex" else "Half duplex", color = if (it) Ui.Muted else Ui.Bad, fontSize = 12.sp)
                     }

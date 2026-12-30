@@ -139,7 +139,7 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
                     LockScreen(onUnlocked = { locked = false })
                 } else {
                     var checking by remember {mutableStateOf(connections.isEmpty())}
-                    AccountSync(vm)
+                    AccountSync(vm,screen==Screen.Settings)
                     RestoreRouters(vm,connections,{checking=false}) {
                         if(screen==Screen.SetupWizard)screen=Screen.Home
                     }
@@ -151,6 +151,7 @@ fun AppRoot(vm: AppViewModel = viewModel()) {
                         RouteMonitor(vm)
                         Box(Modifier.fillMaxSize()){
                             Content(vm, screen, { screen = it }, bbTab, { bbTab = it }, netTab, { netTab = it })
+                            SshApprovalDialog(vm)
                             val support=LocalSupport.current
                             support.first?.let {SupportCorner(it,support.second)}
                         }
@@ -359,5 +360,29 @@ private fun androidx.compose.foundation.layout.RowScope.TabItem(
             unselectedIconColor = Ui.Muted,
             unselectedTextColor = Ui.Muted
         )
+    )
+}
+
+
+/** Explicit identity approval; no read/write is replayed when a key is approved. */
+@Composable
+private fun SshApprovalDialog(vm:AppViewModel){
+    val requests by vm.sshApprovals.collectAsStateWithLifecycle()
+    val candidate=requests.firstOrNull() ?: return
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest={vm.resolveSshApproval(candidate,false)},
+        title={Text(if(candidate.legacy)phrase("توافق SSH القديم","Legacy SSH compatibility") else phrase("تحقق من هوية جهاز SSH","Verify SSH device identity"))},
+        text={androidx.compose.foundation.layout.Column(verticalArrangement=androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)){
+            Text(candidate.host+":"+candidate.port)
+            if(candidate.legacy){
+                Text(phrase("الجهاز لا يدعم الخوارزميات الحديثة. السماح بالخوارزميات القديمة يضعف التشفير، ويقتصر على هذا العنوان الخاص والمنفذ. ستظل بصمة المفتاح مطلوبة.","This device cannot negotiate modern SSH. Allowing legacy algorithms weakens encryption, is limited to this private address and port, and still requires host-key verification."),color=Ui.Warn)
+            }else{
+                candidate.previous?.let{Text(phrase("البصمة السابقة: ","Previous fingerprint: ")+it,color=Ui.Warn)}
+                Text(candidate.fingerprint.orEmpty())
+                Text(phrase("طابق البصمة مع الجهاز عبر قناة موثوقة قبل الموافقة. لم تُرسل كلمة المرور.","Compare this fingerprint with the device using a trusted source. No password was sent."))
+            }
+        }},
+        confirmButton={androidx.compose.material3.TextButton(onClick={vm.resolveSshApproval(candidate,true)}){Text(if(candidate.legacy)phrase("أوافق على التوافق القديم","Allow legacy compatibility") else phrase("تحققت من البصمة","I verified the fingerprint"))}},
+        dismissButton={androidx.compose.material3.TextButton(onClick={vm.resolveSshApproval(candidate,false)}){Text("Cancel")}}
     )
 }

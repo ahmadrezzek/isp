@@ -6,9 +6,9 @@ import kotlinx.coroutines.withContext
 
 internal data class RemovalPlan(
     val serial:String, val model:String, val host:String, val key:String,
-    val actions:List<RemovalItem>, val review:List<String>, val serverId:Int?
+    val actions:List<RemovalItem>, val review:List<String>, val serverId:Int?, val serverRevision:String?=null
 )
-internal data class RemovalItem(val path:String,val id:String,val label:String,val change:String?=null)
+internal data class RemovalItem(val path:String,val id:String,val label:String,val change:String?=null, val fields:List<String> = emptyList(), val before:String = "")
 
 internal object RouterLifecycle {
     const val wg="wg-isp"
@@ -20,6 +20,27 @@ internal object RouterLifecycle {
     private suspend fun RouterApi.rows(path:String,props:String="") =
         objects(call("GET",path+if(props.isEmpty()) "" else "?.proplist=.id,$props"))
 
+    // Stable configuration only: never include running counters, last-seen times or credentials
+    // in the removal plan. Script text is hashed in memory, not returned to the UI or server.
+    private val stableFields=setOf(".id","name","comment","disabled","dynamic","on-event","source","interval",
+        "policy","start-time","interface","public-key","allowed-address","endpoint-address","endpoint-port",
+        "persistent-keepalive","listen-port","address","network","chain","action","protocol","src-address",
+        "dst-address","src-address-list","dst-address-list","src-port","dst-port","to-addresses","to-ports",
+        "in-interface","out-interface","in-interface-list","out-interface-list","connection-state",
+        "connection-mark","packet-mark","new-packet-mark","passthrough","new-ttl","routing-table","gateway",
+        "distance","type","address-list","forward-to","packet-marks","target","max-limit","limit-at","queue",
+        "parent","group","common-name","certificate","port","insert-queue-before","install-hotspot-queue","on-login")
+    internal fun fingerprint(row:JSONObject,fields:List<String>):String {
+        val values=org.json.JSONArray()
+        for(field in fields) values.put(org.json.JSONArray().put(field).put(if(row.has(field))row.v(field) else JSONObject.NULL))
+        return java.security.MessageDigest.getInstance("SHA-256").digest(values.toString().toByteArray())
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+    private fun planned(path:String,row:JSONObject,label:String,change:String?=null):RemovalItem {
+        val changed=change?.let { JSONObject(it).keys().asSequence().toSet() }.orEmpty()
+        val fields=row.keys().asSequence().filter{it in stableFields || it in changed}.sorted().toList()
+        return RemovalItem(path,row.v(".id"),label,change,fields,fingerprint(row,fields))
+    }
     internal fun owned(path:String,o:JSONObject):Boolean {
         if(o.optBoolean("dynamic")) return false
         val n=o.v("name")
@@ -177,13 +198,16 @@ internal object RouterLifecycle {
         serial.isNotBlank() && row.v("serial").equals(serial,true) &&
             (row.v("public_key").isBlank() || row.v("public_key")==key)
 
-    private suspend fun serverId(session:Session,serial:String,key:String):Int? {
+    private suspend fun registration(session:Session,serial:String,key:String):Pair<Int,String>? {
         val token=session.token ?: return null
         return withContext(Dispatchers.IO) {
             val list=ServerApi.routers(token)
             (0 until list.length()).map { list.getJSONObject(it) }.singleOrNull {
                 sameRegistration(it,serial,key)
-            }?.getInt("id")
+            }?.let { row ->
+                val revision=row.v("identity_revision")
+                if(revision.matches(Regex("[a-f0-9]{64}"))) row.getInt("id") to revision else null
+            }
         }
     }
     suspend fun scan(api:RouterApi,session:Session):RemovalPlan {
@@ -206,10 +230,10 @@ internal object RouterLifecycle {
         val items=paths.associateWith { path ->
             when(path) {
                 "/interface/wireguard" -> interfaces(api)
-                "/interface/wireguard/peers" -> api.rows(path,"interface,comment,allowed-address")
+                "/interface/wireguard/peers" -> api.rows(path,"interface,comment,allowed-address,public-key,disabled,endpoint-address,endpoint-port,persistent-keepalive")
                 "/ip/route" -> api.objects(api.call("GET","/ip/route?gateway=wg-isp&.proplist=.id,dst-address,comment,gateway,routing-table,dynamic"))
-                "/system/scheduler" -> api.rows(path,"name,comment,on-event")
-                "/system/script" -> api.rows(path,"name,comment,source")
+                "/system/scheduler" -> api.rows(path,"name,comment,on-event,disabled,policy,interval,start-time")
+                "/system/script" -> api.rows(path,"name,comment,source,policy")
                 else -> api.rows(path)
             }
         }
@@ -227,7 +251,7 @@ internal object RouterLifecycle {
             }
         }
         val retain=activeDns && restore.v("allow-remote-requests") !in setOf("no","false")
-        if(restore.length()>0) tasks.add(RemovalItem("/ip/dns/set","","DNS",restore.toString()))
+        if(restore.length()>0) tasks.add(planned("/ip/dns/set",dns,"DNS",restore.toString()))
         for((path,rows) in items) for(o in rows) {
             val c=o.v("comment")
             val n=o.v("name")
@@ -239,7 +263,7 @@ internal object RouterLifecycle {
                 review.add("DNS: "+n.ifBlank { c })
                 continue
             }
-            tasks.add(RemovalItem(path,o.getString(".id"),n.ifBlank { c }))
+            tasks.add(planned(path,o,n.ifBlank { c }))
         }
         val hasQueues=tasks.any { it.path=="/queue/simple" }
         if(hasQueues && baseline==null) review.add("Hotspot: insert-queue-before / install-hotspot-queue")
@@ -254,7 +278,7 @@ internal object RouterLifecycle {
                     if(prior.v("name")!=row.v("name") || prior.v(field)==row.v(field)) continue
                     if((field=="insert-queue-before" && row.v(field)=="bottom" && prior.v(field)=="first") ||
                         (field=="install-hotspot-queue" && row.v(field) in setOf("no","false") && prior.v(field) in setOf("true","yes")))
-                        queued.add(RemovalItem(path,id,row.v("name"),JSONObject().put(field,prior.v(field)).toString()))
+                        queued.add(planned(path,row,row.v("name"),JSONObject().put(field,prior.v(field)).toString()))
                     else { uncertain=true; review.add(field+" "+row.v("name")) }
                 }
             }
@@ -264,17 +288,17 @@ internal object RouterLifecycle {
             val code=o.v("on-login")
             if(code.contains(HotspotScripts.BEGIN) && !code.contains(HotspotScripts.END)) review.add("Hotspot: "+o.v("name"))
             if(code.contains(HotspotScripts.BEGIN) && code.contains(HotspotScripts.END))
-                tasks.add(RemovalItem("/ip/hotspot/user/profile",o.getString(".id"),o.v("name"),
+                tasks.add(planned("/ip/hotspot/user/profile",o,o.v("name"),
                     JSONObject().put("on-login",HotspotScripts.strip(code)).toString()))
         }
         val people=users(api)
         val user=people.singleOrNull { owned("/user",it) }
         val proof=key.isNotEmpty() || baseline!=null || tasks.any { it.label=="aramtek-heartbeat" }
         if(user!=null && (proof || user.v("comment").isNotEmpty())) {
-            tasks.add(RemovalItem("/user",user.getString(".id"),"ispapp"))
+            tasks.add(planned("/user",user,"ispapp"))
             if(people.none { it.v("group")=="isp-app" && it.v("name")!="ispapp" })
                 api.rows("/user/group","name").singleOrNull { it.v("name")=="isp-app" }?.let {
-                    tasks.add(RemovalItem("/user/group",it.getString(".id"),"isp-app"))
+                    tasks.add(planned("/user/group",it,"isp-app"))
                 }
         } else if(people.any { it.v("name")=="ispapp" }) review.add("ispapp")
         val tls=api.rows("/ip/service","name,disabled,certificate,port").firstOrNull { it.v("name")=="www-ssl" }
@@ -285,21 +309,34 @@ internal object RouterLifecycle {
                 previous.v("certificate")!="aramtek-rest" && tls.v("port")==baseline?.optString("port") &&
                 !tls.optBoolean("disabled") && !previous.optBoolean("disabled") && previous.v("port")==tls.v("port") &&
                 previous.v("certificate").isNotBlank() && previous.v("certificate")!="none") {
-                tasks.add(RemovalItem("/ip/service",tls.getString(".id"),"www-ssl",
-                    JSONObject().put("certificate",previous.v("certificate")).toString()))
-                review.add("aramtek-rest")
+                // Changing the live REST certificate prevents verified cleanup over this pinned connection.
+                review.add("www-ssl / aramtek-rest")
             } else if(tls!=null && tls.v("certificate")!="aramtek-rest" && previous!=null && previous.v("certificate")!="aramtek-rest")
-                tasks.add(RemovalItem("/certificate",cert.getString(".id"),"aramtek-rest"))
+                tasks.add(planned("/certificate",cert,"aramtek-rest"))
             else review.add("www-ssl / aramtek-rest")
         }
-        val id=try { serverId(session,serial,key) } catch(e:ServerException) { review.add("Server"); null }
-        return RemovalPlan(serial,ident.model,conn.host,key,tasks,review.distinct(),id)
+        val registered=try { registration(session,serial,key) } catch(e:ServerException) { review.add("Server"); null }
+        return RemovalPlan(serial,ident.model,conn.host,key,tasks,review.distinct(),registered?.first,registered?.second)
     }
 
     suspend fun apply(api:RouterApi,session:Session,plan:RemovalPlan,unlink:Boolean,progress:(String)->Unit) {
+        val token=session.token
+        val account=session.accountId
+        fun checkSession(){check(session.token==token && session.accountId==account){tr("Settings changed. Scan again.")}}
         if(scan(api,session)!=plan) throw SetupFailure(tr("Settings changed. Scan again."))
+        if(unlink && (plan.review.isNotEmpty() || plan.actions.any { it.path=="/ip/service" } || plan.serverRevision==null || token==null))
+            throw SetupFailure(tr("Review manually"))
         for(t in plan.actions) {
+            checkSession()
+            if(t.path=="/interface/wireguard")checkTunnel(api)
+            if(t.path=="/user/group" && users(api).any{it.v("group")=="isp-app"})throw SetupFailure(tr("Review manually"))
             progress(t.path)
+            val live=if(t.path=="/ip/dns/set") JSONObject(api.call("GET","/ip/dns")) else {
+                if(!t.id.matches(Regex("[*][A-Fa-f0-9]+")))throw SetupFailure(tr("Review manually"))
+                JSONObject(api.call("GET",t.path+"/"+t.id))
+            }
+            if(t.fields.isEmpty() || fingerprint(live,t.fields)!=t.before)throw SetupFailure(tr("Settings changed. Scan again."))
+            checkSession()
             when {
                 t.path=="/ip/dns/set" -> {
                     val body=JSONObject(requireNotNull(t.change))
@@ -312,18 +349,21 @@ internal object RouterLifecycle {
                 else -> api.call("DELETE",t.path+"/"+t.id)
             }
         }
-        if(plan.actions.none { it.path=="/ip/service" }) {
+        run {
             progress(tr("Verify cleanup"))
             val after=scan(api,session)
-            if(after.serial!=plan.serial || after.actions.any { item -> plan.actions.any {
+            if(after.serial!=plan.serial || (unlink && (after.review.isNotEmpty() || after.actions.isNotEmpty())) || after.actions.any { item -> plan.actions.any {
                 it.path==item.path && it.id==item.id
             } }) throw SetupFailure(tr("Review manually"))
         }
         if(unlink) {
             progress("Server")
             val id=requireNotNull(plan.serverId)
-            if(serverId(session,plan.serial,plan.key)!=id) throw SetupFailure(tr("Settings changed. Scan again."))
-            withContext(Dispatchers.IO) { ServerApi.unlinkExact(requireNotNull(session.token),id) }
+            checkSession()
+            val revision=requireNotNull(plan.serverRevision)
+            if(registration(session,plan.serial,plan.key)!=(id to revision)) throw SetupFailure(tr("Settings changed. Scan again."))
+            checkSession()
+            withContext(Dispatchers.IO) { checkSession(); ServerApi.unlinkExact(requireNotNull(token),id,revision) }
         }
     }
 }

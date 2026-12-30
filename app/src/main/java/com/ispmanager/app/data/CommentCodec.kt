@@ -18,7 +18,7 @@ object CommentCodec {
     private const val MAX_LENGTH = 250
 
     fun fmtFee(d: Double): String =
-        if (d % 1.0 == 0.0) d.toLong().toString() else d.toString()
+        if(d.isFinite())java.math.BigDecimal.valueOf(d).stripTrailingZeros().toPlainString() else d.toString()
 
     fun parse(comment: String): PayInfo {
         var name = ""
@@ -36,11 +36,12 @@ object CommentCodec {
 
         for (raw in comment.split("|")) {
             val part = raw.trim()
-            if (part.isEmpty()) continue
+            if (part.isEmpty() || part.startsWith("bid:",true)) continue
 
             val y = yearRe.matchEntire(part)
             if (y != null) {
-                months[y.groupValues[1].toInt()] = parseMonths(y.groupValues[2])
+                val year=y.groupValues[1].toInt()
+                if(year in 1..9999)months[year] = parseMonths(y.groupValues[2])
                 continue
             }
             val kv = kvRe.matchEntire(part)

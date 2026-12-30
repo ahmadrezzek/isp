@@ -15,13 +15,14 @@
  * The file is stored as <sha256>.apk with no execute bit and is never run or unpacked by the server.
  */
 import { createReadStream, createWriteStream } from 'node:fs';
-import { chmod, mkdir, open, link, rm, stat } from 'node:fs/promises';
+import { chmod, mkdir, open, link, rm } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { join } from 'node:path';
 import { verifyApkIdentity, ApkCheckError } from './apk-identity.js';
 import { nowIso } from './util.js';
+import {openVerifiedApk} from './apk-storage.js';
 
 const EOCD_SIG = 0x06054b50;
 const CEN_SIG = 0x02014b50;
@@ -140,6 +141,15 @@ const publicRow = (r) => ({
 export function createReleases(db, cfg, analytics) {
   const fileOf = (sha) => join(cfg.apkDir, `${sha}.apk`);
   const activeRow = () => db.prepare("SELECT * FROM app_releases WHERE status = 'active'").get();
+  const verified=new Map();
+  const currentCode=()=>db.prepare('SELECT max_code FROM release_sequence WHERE id=1').get().max_code;
+  const sameActive=rel=>activeRow()?.id===rel.id;
+  // A signed APK is published only after both the file and directory entry
+  // have been flushed, before SQLite commits the active pointer.
+  async function syncPath(path){
+    const fd=await open(path,'r');
+    try{await fd.sync();}finally{await fd.close();}
+  }
 
   /** The live release as { version_name, version_code, sha256, size } or null. Used by the public pages. */
   function active() {
@@ -152,14 +162,15 @@ export function createReleases(db, cfg, analytics) {
   async function serveApk(req, res, method) {
     const rel = activeRow();
     if (!rel) return send(res, 404, { error: 'no app release has been published yet' });
-    const path = fileOf(rel.sha256);
-    let st;
-    try { st = await stat(path); } catch { return send(res, 500, { error: 'the release file is missing on the server' }); }
-
-    if(st.size!==rel.size) return send(res,503,{error:'APK size mismatch'});
     const params=new URL(req.url,'http://localhost').searchParams;
     if(params.has('sha256') && params.get('sha256')!==rel.sha256)
       return send(res,409,{error:'release changed, refresh the download page'});
+    let file;
+    try{file=await openVerifiedApk(cfg.apkDir,rel,verified);}
+    catch{return send(res,503,{error:'published APK failed integrity verification'});}
+    try{
+    if(!sameActive(rel))return send(res,409,{error:'release changed, refresh the download page'});
+    const st={size:rel.size};
     const headers = {
       'Content-Type': APK_TYPE,
       'Content-Disposition': `attachment; filename="ARAM-TEK-${rel.version_name}.apk"`,
@@ -192,14 +203,20 @@ export function createReleases(db, cfg, analytics) {
     if (start === 0) db.prepare('UPDATE app_releases SET downloads = downloads + 1 WHERE id = ?').run(rel.id);
     const completed = start === 0 && analytics?.download(req, rel, end === st.size-1 && st.size === rel.size);
     try {
-      await pipeline(createReadStream(path, { start, end }), res);
+      await pipeline(file.createReadStream({ start, end, autoClose:false }), res);
       if (completed && res.writableFinished) completed();
     } catch { /* the phone dropped the connection; it can resume with a Range request */ }
+    }finally{await file.close().catch(()=>{});}
   }
 
-  function serveLatest(req, res) {
+  async function serveLatest(req, res) {
     const rel = activeRow();
     if (!rel) return send(res, 404, { error: 'no app release has been published yet' });
+    try{
+      const file=await openVerifiedApk(cfg.apkDir,rel,verified);
+      await file.close();
+    }catch{return send(res,503,{error:'published APK failed integrity verification'});}
+    if(!sameActive(rel))return send(res,409,{error:'release changed, refresh the download page'});
     send(res, 200, {
       version_name: rel.version_name,
       version_code: rel.version_code,
@@ -215,7 +232,7 @@ export function createReleases(db, cfg, analytics) {
   async function handleDownload(req, res, parts, method) {
     if (parts[0] !== 'download' || parts.length !== 2) return false;
     if (parts[1] === 'app.apk' && (method === 'GET' || method === 'HEAD')) { await serveApk(req, res, method); return true; }
-    if (parts[1] === 'latest.json' && method === 'GET') { serveLatest(req, res); return true; }
+    if (parts[1] === 'latest.json' && method === 'GET') { await serveLatest(req, res); return true; }
     return false;
   }
 
@@ -234,7 +251,7 @@ export function createReleases(db, cfg, analytics) {
   }
 
   function requireNewerCode(code) {
-    const top = db.prepare('SELECT MAX(version_code) AS m FROM app_releases').get().m ?? 0;
+    const top = currentCode();
     if (code <= top) throw new ReleaseError(`version code must be newer than the latest one (${top})`, 409);
   }
 
@@ -246,7 +263,7 @@ export function createReleases(db, cfg, analytics) {
     }
   }
 
-  async function upload(req, res, actor, audit) {
+  async function upload(req, res, actor, audit, authorize) {
     const { versionName, code, notes } = readQuery(req);
     requireNewerCode(code);
 
@@ -290,11 +307,13 @@ export function createReleases(db, cfg, analytics) {
       for await(const chunk of createReadStream(tmp))disk.update(chunk);
       if(disk.digest('hex')!==sha)throw new ReleaseError('APK disk verification failed');
       await verifyIdentity(tmp,{versionName,code});
+      authorize();
       if (db.prepare('SELECT id FROM app_releases WHERE sha256 = ?').get(sha)) throw new ReleaseError('this exact file is already uploaded', 409);
       requireNewerCode(code); // re-check: another upload may have finished while this one was in flight
 
       const destination = fileOf(sha);
       await chmod(tmp, 0o644);
+      await syncPath(tmp);
       // Only the request that created this directory entry may clean it up.
       try { await link(tmp,destination); }
       catch(e) {
@@ -302,6 +321,11 @@ export function createReleases(db, cfg, analytics) {
         throw e;
       }
       finalPath = destination;
+      // Remove the staging name before making the committed release visible or
+      // returning success. The durable directory must contain only the APK.
+      await rm(tmp, { force: true });
+      await syncPath(cfg.apkDir);
+      authorize();
 
       const now = nowIso();
       let id;
@@ -328,17 +352,24 @@ export function createReleases(db, cfg, analytics) {
     }
   }
 
-  async function activate(res, id, actor, audit) {
+  async function activate(res, id, actor, audit, authorize) {
     const rel = db.prepare('SELECT * FROM app_releases WHERE id = ?').get(id);
     if (!rel) throw new ReleaseError('release not found', 404);
     if (rel.status !== 'active') {
+      const before=activeRow()?.id??null;
       const file=fileOf(rel.sha256);
+      // Verify bytes before launching external Android tools; never follow a symlink.
+      let handle;
+      try{handle=await openVerifiedApk(cfg.apkDir,rel); await handle.close();}
+      catch{throw new ReleaseError('Archived APK checksum mismatch or unavailable',409);}
       await verifyIdentity(file,{versionName:rel.version_name,code:rel.version_code});
-      const digest=createHash('sha256');
-      for await(const chunk of createReadStream(file)) digest.update(chunk);
-      if(digest.digest('hex')!==rel.sha256) throw new ReleaseError('Archived APK checksum mismatch',409);
+      try{handle=await openVerifiedApk(cfg.apkDir,rel); await handle.close();}
+      catch{throw new ReleaseError('Archived APK checksum mismatch or unavailable',409);}
+      authorize();
       db.exec('BEGIN IMMEDIATE');
       try {
+        if((activeRow()?.id??null)!==before)
+          throw new ReleaseError('Live release changed; refresh and confirm again',409);
         if(!db.prepare('SELECT 1 FROM app_releases WHERE id=? AND sha256=?').get(id,rel.sha256))
           throw new ReleaseError('Archived release changed',409);
         db.prepare("UPDATE app_releases SET status = 'archived' WHERE status = 'active'").run();
@@ -358,23 +389,24 @@ export function createReleases(db, cfg, analytics) {
     if (!rel) throw new ReleaseError('release not found', 404);
     if (rel.status === 'active') throw new ReleaseError('this is the live release: publish or activate another one before deleting it', 409);
     db.prepare('DELETE FROM app_releases WHERE id = ?').run(id);
-    await rm(fileOf(rel.sha256), { force: true });
+    verified.delete(rel.sha256);
+    if(/^[a-f0-9]{64}$/.test(rel.sha256))await rm(fileOf(rel.sha256), { force: true });
     audit(null, actor, 'release.delete', `${rel.version_name} (${rel.version_code})`);
     send(res, 200, { message: 'release deleted' });
   }
 
   /** Owner API for parts like ['owner', 'api', 'releases', ...]. The caller has already checked the session. */
-  async function handleOwnerApi(req, res, parts, method, actor, audit) {
+  async function handleOwnerApi(req, res, parts, method, actor, audit, authorize=()=>{}) {
     try {
       if (method === 'GET' && parts.length === 3) {
         const rows = db.prepare('SELECT * FROM app_releases ORDER BY version_code DESC').all();
-        return send(res, 200, { max_bytes: cfg.apkMaxBytes, releases: rows.map(publicRow) });
+        return send(res, 200, { max_bytes: cfg.apkMaxBytes, highest_version_code:currentCode(), releases: rows.map(publicRow) });
       }
-      if (method === 'POST' && parts.length === 3) return await upload(req, res, actor, audit);
+      if (method === 'POST' && parts.length === 3) return await upload(req, res, actor, audit, authorize);
 
       const id = Number(parts[3]);
       if (!Number.isInteger(id) || id < 1) throw new ReleaseError('invalid release id');
-      if (method === 'POST' && parts.length === 5 && parts[4] === 'activate') return await activate(res, id, actor, audit);
+      if (method === 'POST' && parts.length === 5 && parts[4] === 'activate') return await activate(res, id, actor, audit, authorize);
       if (method === 'DELETE' && parts.length === 4) return await remove(res, id, actor, audit);
       return send(res, 404, { error: 'not found' });
     } catch (e) {

@@ -28,23 +28,33 @@ class CardTemplate(private val context: Context) {
     private val file get() = File(context.filesDir, context.accountFile("card-template")+".jpg")
     private val prefs get() = context.getSharedPreferences(context.accountFile("card_template"), Context.MODE_PRIVATE)
 
-    fun hasImage() = file.exists()
+    fun hasImage() = file.exists() || File(file.path+".bak").exists()
 
-    fun bitmap(): Bitmap? = if (file.exists()) BitmapFactory.decodeFile(file.path) else null
+    fun bitmap(): Bitmap? = try {
+        android.util.AtomicFile(file).openRead().use{BitmapFactory.decodeStream(it)}
+    } catch(_:java.io.FileNotFoundException){null}
 
     /** Copies the picked picture, shrunk to a size that is sharp on paper but small in a PDF. */
     fun saveFrom(uri: Uri) {
+        val target=android.util.AtomicFile(file)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        require(bounds.outWidth>0 && bounds.outHeight>0){"Cannot read that picture"}
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1400) sample *= 2
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2800) sample *= 2
         val bmp = context.contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
         } ?: throw IllegalStateException("Cannot read that picture")
-        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        try {
+            val stream=target.startWrite()
+            try {
+                check(bmp.compress(Bitmap.CompressFormat.JPEG,90,stream)){"Card template could not be saved"}
+                target.finishWrite(stream)
+            } catch(e:Exception){target.failWrite(stream);throw e}
+        } finally {bmp.recycle()}
     }
 
-    fun remove() { file.delete() }
+    fun remove() { android.util.AtomicFile(file).delete() }
 
     /** The design the owner chose, kept on the phone so it is set once, before the cards are made. */
     companion object {

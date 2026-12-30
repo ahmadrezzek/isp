@@ -36,6 +36,9 @@ import com.ispmanager.app.data.MonitorPrefs
 @Composable
 fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (String) -> Unit, onOpenTools: () -> Unit, embedded: Boolean = false) {
     val sectors by vm.sectors.collectAsStateWithLifecycle()
+    val netwatchKnown by vm.netwatchKnown.collectAsStateWithLifecycle()
+    val route by vm.routeState.collectAsStateWithLifecycle()
+    val liveNetwatch=netwatchKnown && route in setOf("Local network","Connected via VPN")
     val dishes by vm.dishes.collectAsStateWithLifecycle()
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val events by vm.events.collectAsStateWithLifecycle()
@@ -44,18 +47,19 @@ fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (S
     androidx.compose.runtime.LaunchedEffect(Unit) { vm.loadSecurity() }
     val alertsOn = MonitorPrefs(context).enabled
 
-    val downSectors = sectors.filter { it.isDown }
-    val downNums = downSectors.map { it.num }.toSet()
+    val downSectors = sectors.filter { liveNetwatch && it.isDown }
     val subsByUser = subs.associateBy { it.username }
     // A dish that is down only counts on its own when its sector is still up.
     val lonelyDishes = dishes.filter { d ->
-        d.isDown && (subsByUser[d.user]?.info?.sector).let { it == null || it !in downNums }
+        liveNetwatch && d.isDown && com.ispmanager.app.data.sectorConfirmedUp(subsByUser[d.user]?.info?.sector,sectors)
     }
     val almostFull = sectors.filter { s ->
         val used = subs.count { it.info.sector == s.num }
         s.max > 0 && used.toFloat() / s.max >= 0.9f
     }
-    val clear = downSectors.isEmpty() && lonelyDishes.isEmpty()
+    val unknown=!liveNetwatch || sectors.any{!it.isUp && !it.isDown && !it.status.equals("disabled",true)} ||
+        dishes.any{!it.isUp && !it.isDown && !it.status.equals("disabled",true)}
+    val clear = !unknown && downSectors.isEmpty() && dishes.none{it.isDown}
 
     Column(Modifier.fillMaxSize()) {
         if (!embedded) Bar("Alerts", actions = {
@@ -74,6 +78,7 @@ fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (S
                 }
             }
 
+            if(unknown)Text("Monitoring data incomplete",color=Ui.Warn,fontSize=13.sp)
             if (clear) {
                 Surface(color = Ui.GoodBg, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp)) {
@@ -103,7 +108,7 @@ fun AlertsScreen(vm: AppViewModel, onOpenSector: (String) -> Unit, onOpenSub: (S
             }
 
             if (lonelyDishes.isNotEmpty()) {
-                Text("Dishes not replying (sector is up)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text("Dishes not replying", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 lonelyDishes.forEach { d ->
                     val sub = subsByUser[d.user]
                     Surface(

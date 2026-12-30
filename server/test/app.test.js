@@ -25,7 +25,7 @@ function makeClient(base) {
   return {
     post: (path, body, h) => req('POST', path, body, h),
     get: (path, h) => req('GET', path, undefined, h),
-    del: (path, h) => req('DELETE', path, undefined, h),
+    del: (path, h, body) => req('DELETE', path, body, h),
     auth: (token) => ({ Authorization: `Bearer ${token}` }),
   };
 }
@@ -240,7 +240,7 @@ describe('routers', () => {
     assert.equal(third.status,403);
     const rows=(await client.get('/routers',client.auth(tok))).body;
     assert.equal(new Set(rows.map(x=>x.tunnel_ip)).size,2);
-    assert.equal((await client.del('/routers/'+r.body.id,client.auth(tok))).status,200);
+    assert.equal((await client.del('/routers/'+r.body.id,client.auth(tok),{expected_revision:rows.find(x=>x.id===r.body.id).identity_revision})).status,200);
   });
 
   test('GET /routers lists the router with its serial', async () => {
@@ -273,7 +273,8 @@ describe('routers', () => {
   });
 
   test('DELETE /routers/:id removes the router and keeps its licence', async () => {
-    const r = await client.del(`/routers/${routerId}`, client.auth(tok));
+    const expected_revision=(await client.get(`/routers/${routerId}`,client.auth(tok))).body.identity_revision;
+    const r = await client.del(`/routers/${routerId}`, client.auth(tok),{expected_revision});
     assert.equal(r.status, 200);
     const check = await client.get(`/routers/${routerId}`, client.auth(tok));
     assert.equal(check.status, 404);
@@ -301,12 +302,12 @@ describe('router replacement', () => {
   });
 
   test('replacing with a serial already used by another router is refused', async () => {
-    const r = await client.post(`/routers/${routerId}/replace`, { serial: 'SPARE00002' }, client.auth(tok));
+    const r = await client.post(`/routers/${routerId}/replace`, { serial: 'SPARE00002', expected_revision:(await client.get(`/routers/${routerId}`,client.auth(tok))).body.identity_revision }, client.auth(tok));
     assert.equal(r.status, 409);
   });
 
   test('replacing moves the licence to the new serial', async () => {
-    const r = await client.post(`/routers/${routerId}/replace`, { serial: 'NEWRTR0003' }, client.auth(tok));
+    const r = await client.post(`/routers/${routerId}/replace`, { serial: 'NEWRTR0003', expected_revision:(await client.get(`/routers/${routerId}`,client.auth(tok))).body.identity_revision }, client.auth(tok));
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.serial, 'NEWRTR0003');
     const routers = await client.get('/routers', client.auth(tok));
@@ -317,7 +318,7 @@ describe('router replacement', () => {
   });
 
   test('the old serial is free again, so the router can be replaced back to it', async () => {
-    const r = await client.post(`/routers/${routerId}/replace`, { serial: 'OLDRTR0001' }, client.auth(tok));
+    const r = await client.post(`/routers/${routerId}/replace`, { serial: 'OLDRTR0001', expected_revision:(await client.get(`/routers/${routerId}`,client.auth(tok))).body.identity_revision }, client.auth(tok));
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const acct = await client.get('/account', client.auth(tok));
     assert.ok(acct.body.licences.some((l) => l.serial === 'OLDRTR0001'));

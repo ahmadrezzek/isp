@@ -4,9 +4,12 @@ import {dirname} from 'node:path';
 
 export function initCloud(db){
   db.exec(`CREATE TABLE IF NOT EXISTS account_cloud(
-    account INTEGER REFERENCES accounts(id) ON DELETE CASCADE, k TEXT, value TEXT NOT NULL, PRIMARY KEY(account,k));
+    account INTEGER REFERENCES accounts(id) ON DELETE CASCADE, k TEXT, value TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, protected INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account,k));
     CREATE TABLE IF NOT EXISTS access_events(id INTEGER PRIMARY KEY, stamp INTEGER, source TEXT, email TEXT, ip TEXT, status INTEGER);
     CREATE INDEX IF NOT EXISTS access_time ON access_events(stamp)`);
+  const columns=db.prepare('PRAGMA table_info(account_cloud)').all().map(c=>c.name);
+  if(!columns.includes('revision'))db.exec('ALTER TABLE account_cloud ADD COLUMN revision INTEGER NOT NULL DEFAULT 0');
+  if(!columns.includes('protected'))db.exec('ALTER TABLE account_cloud ADD COLUMN protected INTEGER NOT NULL DEFAULT 0');
 }
 
 export function observeLogin(db,res,source,ip){
@@ -22,12 +25,16 @@ export function observeLogin(db,res,source,ip){
   return attempt;
 }
 
-export function cloud(db,id,key,value){
+export function cloud(db,id,key,value,baseRevision){
   const note=/^note-[a-f0-9]{64}$/.test(key);
   if(!note && key!=='settings')return null;
-  const previous=db.prepare('SELECT value FROM account_cloud WHERE account=? AND k=?').get(id,key);
+  const previous=db.prepare('SELECT value,revision,protected FROM account_cloud WHERE account=? AND k=?').get(id,key);
   const old=previous?JSON.parse(previous.value):null;
-  if(value===undefined)return {value:old};
+  const revision=previous?.revision??0;
+  if(value===undefined)return {value:old,revision};
+  if(baseRevision!==undefined && (!Number.isSafeInteger(baseRevision)||baseRevision<0))return null;
+  if(baseRevision!==undefined ? baseRevision!==revision : previous?.protected===1)return {conflict:true};
+  const protectedWrite=baseRevision!==undefined || previous?.protected===1;
   if(note){
     if(typeof value!=='string'||value.length>2000)return null;
   } else {
@@ -38,9 +45,14 @@ export function cloud(db,id,key,value){
     if(!value||typeof value!=='object'||Array.isArray(value)||!Object.entries(value).every(([k,v])=>Object.hasOwn(valid,k)&&valid[k](v)))return null;
     value={...old,...value};
   }
-  if(value==='')db.prepare('DELETE FROM account_cloud WHERE account=? AND k=?').run(id,key);
-  else db.prepare('INSERT OR REPLACE INTO account_cloud VALUES(?,?,?)').run(id,key,JSON.stringify(value));
-  return {value};
+  // Keep a deletion tombstone: an older offline phone must not recreate a deleted note.
+  if(note&&value==='')value=null;
+  if(note&&!previous&&db.prepare("SELECT count(*) n FROM account_cloud WHERE account=? AND k LIKE 'note-%'").get(id).n>=10000)return null;
+  const next=revision+1;
+  db.prepare(`INSERT INTO account_cloud(account,k,value,revision,protected) VALUES(?,?,?,?,?)
+    ON CONFLICT(account,k) DO UPDATE SET value=excluded.value,revision=excluded.revision,protected=excluded.protected`)
+    .run(id,key,JSON.stringify(value),next,Number(protectedWrite));
+  return {value,revision:next};
 }
 
 function sample(){

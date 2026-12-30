@@ -6,7 +6,7 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { crc32 } from 'node:zlib';
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync, renameSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../src/config.js';
@@ -316,6 +316,25 @@ describe('publishing and downloading', () => {
     assert.equal(r.body.url, 'https://example.test/download/app.apk');
   });
 
+  test('same-size corruption or symlinks cannot pass the warm APK integrity cache',async()=>{
+    const file=join(apkDir,sha(apk1)+'.apk');
+    const corrupted=Buffer.from(apk1);corrupted[10]^=1;
+    writeFileSync(file,corrupted);
+    try{
+      for(const [method,path,headers] of [
+        ['GET','/download/latest.json',{}],['HEAD','/download/app.apk',{}],
+        ['GET','/download/app.apk',{Range:'bytes=0-20'}],['GET','/download/app.apk',{}]
+      ])assert.equal((await api(method,path,{headers,auth:false})).status,503);
+    }finally{writeFileSync(file,apk1);}
+    assert.equal((await api('GET','/download/latest.json',{auth:false})).status,200);
+    const original=join(apkDir,'temporary-original');
+    renameSync(file,original);
+    symlinkSync(original,file);
+    try{assert.equal((await api('HEAD','/download/app.apk',{auth:false})).status,503);}
+    finally{rmSync(file);renameSync(original,file);}
+    assert.equal((await api('HEAD','/download/app.apk',{auth:false})).status,200);
+  });
+
   test('the landing page links the fixed URL and shows version and SHA-256', async () => {
     const r = await api('GET', '/', { auth: false });
     assert.match(r.text, /href="\/download\/app\.apk"/);
@@ -390,11 +409,40 @@ describe('publishing and downloading', () => {
     assert.equal((await api('POST', '/owner/api/releases/999/activate')).status, 404);
   });
 
+  test('rollback and deletion do not lower the reserved version code',async()=>{
+    const list=(await api('GET','/owner/api/releases')).body;
+    assert.equal(list.highest_version_code,11);
+    assert.equal(list.releases[0].version_code,10);
+    const reused=await upload(makeApk('reused',{sign:'v2'}),{version_name:'1.1.1',version_code:11});
+    assert.equal(reused.status,409);
+    assert.equal(db.prepare('SELECT max_code FROM release_sequence').get().max_code,11);
+    assert.equal(filesOnDisk().length,1);
+  });
+
   test('the stored file is plain data: no execute permission', () => {
     const [file, ...rest] = readdirSync(apkDir);
     assert.equal(rest.length, 0);
     const mode = statSync(join(apkDir, file)).mode & 0o777;
     assert.equal(mode & 0o111, 0, `file mode is ${mode.toString(8)}`);
+  });
+
+  test('an archived activation cannot overwrite a concurrent publication',async()=>{
+    const second=await upload(makeApk('second-new',{sign:'v2'}),{version_name:'1.2.0',version_code:12});
+    assert.equal(second.status,201);
+    let started,resume;
+    const gate=new Promise(r=>resume=r),entered=new Promise(r=>started=r);
+    const stub=cfg.verifyApkIdentity;
+    cfg.verifyApkIdentity=async (_file,meta)=>{
+      if(meta.code===10){started();await gate;}
+    };
+    const activation=api('POST',`/owner/api/releases/${rel1.id}/activate`);
+    try{
+      await Promise.race([entered,activation.then(()=>{throw Error('activation finished too early')})]);
+      const newest=await upload(makeApk('third-new',{sign:'v2'}),{version_name:'1.3.0',version_code:13});
+      assert.equal(newest.status,201,newest.text);
+    }finally{resume();cfg.verifyApkIdentity=stub;}
+    assert.equal((await activation).status,409);
+    assert.equal((await api('GET','/download/latest.json',{auth:false})).body.version_code,13);
   });
 
   test('uploads, rollbacks and deletions are written to the audit log', async () => {
@@ -421,4 +469,24 @@ describe('parseRange', () => {
     assert.equal(parseRange('bytes=0-5,10-15', 1000), null);
     assert.equal(parseRange(undefined, 1000), null);
   });
+});
+
+test('legacy release watermark recovers historical codes and survives reopening',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'release-watermark-'));
+  const path=join(dir,'server.db');
+  let d=openDb(path);
+  try{
+    d.exec("DROP TRIGGER release_sequence_insert; DROP TRIGGER release_sequence_update; DROP TABLE release_sequence");
+    d.exec(`INSERT INTO app_releases(version_name,version_code,sha256,size,signature,uploaded_by,created_at)
+      VALUES('1.0.0',108,'fixture',1,'test','fixture','now');
+      INSERT INTO audit(at,actor,action,detail) VALUES
+      ('now','owner:fixture','release.delete','1.0.9 (117)'),
+      ('now','owner:fixture','release.upload','1.1.0 (118) sha256 0123456789abcdef 100 bytes'),
+      ('now','other','release.delete','not a valid record (99999)');`);
+    d.close();d=openDb(path);
+    assert.equal(d.prepare('SELECT max_code FROM release_sequence').get().max_code,118);
+    d.exec('DELETE FROM app_releases; DELETE FROM audit;');
+    d.close();d=openDb(path);
+    assert.equal(d.prepare('SELECT max_code FROM release_sequence').get().max_code,118);
+  }finally{d.close();rmSync(dir,{recursive:true,force:true});}
 });

@@ -1,5 +1,5 @@
 // Run from the server directory. No connection to the live database.
-import {linkSync,lstatSync,readdirSync, mkdtempSync,rmSync} from 'node:fs';
+import {linkSync,lstatSync,readdirSync, mkdtempSync,rmSync,openSync,closeSync,fsyncSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
@@ -9,7 +9,9 @@ const dir=process.argv[2] || '/opt/isp/backups';
 const files=readdirSync(dir,{withFileTypes:true}).filter(e=>e.isFile()&&/^server-.*\.db\.enc$/.test(e.name)).map(e=>e.name);
 for (const name of files) assert(/^server-\d{8}-\d{6}\.db\.enc$/.test(name), `Noncanonical backup filename: ${name}`);
 const publish=process.argv[3]==='--restore-new';
-assert(process.argv.length<=3 || (publish && process.argv.length===5),'Expected DIRECTORY --restore-new FILENAME');
+const verifyFiles=['--verify-files','--verify-router-files'].includes(process.argv[3]);
+assert(process.argv.length<=3 || (publish && process.argv.length===5) || (verifyFiles && process.argv.length===4),
+ 'Expected DIRECTORY [--restore-new FILENAME | --verify-files]');
 const file=publish ? process.argv[4] : files.sort().at(-1);
 if (publish) {
  assert(files.includes(file),'Select an existing canonical backup');
@@ -32,6 +34,32 @@ try {
   assert(db.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='sync_reset'").get());
   assert(db.prepare("PRAGMA table_info(accounts)").all().some(c=>c.name==='device_limit'));
   console.log('Sync trigger and device_limit OK');
+  assert(db.prepare("SELECT COUNT(*) n FROM app_releases WHERE status='active'").get().n<=1,'Multiple active APK releases');
+  if(tables.has('release_sequence')){
+   const hi=db.prepare('SELECT max_code FROM release_sequence WHERE id=1').get()?.max_code;
+   const live=db.prepare('SELECT MAX(version_code) n FROM app_releases').get().n??0;
+   assert(Number.isSafeInteger(hi)&&hi>=live&&hi<=2100000000,'Invalid release version watermark');
+  }else console.log('Legacy backup: release version watermark will be migrated on server startup');
+  if(verifyFiles||publish){
+   const {loadConfig}=await import(pathToFileURL(resolve('src/config.js')));
+   const {readVerifiedRouterBackup}=await import(pathToFileURL(resolve('src/router-backups.js')));
+   const cfg=loadConfig();
+   let checked=0;
+   for(const row of db.prepare('SELECT * FROM router_backups ORDER BY id').iterate()){
+    try{await readVerifiedRouterBackup(cfg,row)}
+    catch{throw Error('Unverified router backup #'+row.id+' (router #'+row.router_id+')')}
+    checked++;
+   }
+   console.log('Referenced router backup contents verified:',checked);
+   const {openVerifiedApk}=await import(pathToFileURL(resolve('src/apk-storage.js')));
+   let apkCount=0;
+   for(const row of db.prepare('SELECT * FROM app_releases ORDER BY id').iterate()){
+    try{const file=await openVerifiedApk(cfg.apkDir,row);await file.close();}
+    catch{throw Error('Unverified APK #'+row.id+' (version code '+row.version_code+')');}
+    apkCount++;
+   }
+   console.log('Referenced APK contents verified:',apkCount);
+  }
  } finally {db.close()}
  if (publish) {
   const dest=process.env.DB_PATH;
@@ -39,6 +67,8 @@ try {
    assert(!lstatSync(dest+suffix,{throwIfNoEntry:false}),'Existing SQLite sidecar');
   }
   linkSync(out,dest);
+  const fd=openSync('/opt/isp/data','r');
+  try{fsyncSync(fd);}finally{closeSync(fd);}
   console.log('Verified database published at',dest);
  }
 } finally {rmSync(tmp,{recursive:true,force:true})}

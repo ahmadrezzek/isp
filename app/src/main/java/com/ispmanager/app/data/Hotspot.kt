@@ -13,9 +13,9 @@ data class HotspotProfile(
     val onLogin: String
 ) {
     /** True when the first-login script of this app is part of the profile's login script. */
-    val hasOurScript: Boolean get() = HotspotScripts.VERSION in onLogin && HotspotScripts.END in onLogin
+    val hasOurScript: Boolean get() = HotspotScripts.hasOurs(onLogin)
     /** True when the profile already runs some other login script. */
-    val hasOtherScript: Boolean get() = HotspotScripts.strip(onLogin).isNotBlank()
+    val hasOtherScript: Boolean get() = runCatching { HotspotScripts.strip(onLogin).isNotBlank() }.getOrDefault(true)
 }
 
 /** What the router already has for the hotspot. Nothing here is changed by reading it. */
@@ -66,12 +66,19 @@ data class HotspotCard(
     /** First login as the router wrote it (clock text), or empty while the card is unused. */
     val firstAt: String,
     val expired: Boolean,
-    val uptime: String
+    val uptime: String,
+    val email: String = "",
+    val limitUptime: String = "",
+    val limitBytes: String = "",
+    val bytesIn: Long = 0,
+    val bytesOut: Long = 0,
+    val passwordReadable:Boolean=true
 ) {
     val state: CardState
         get() = when {
             expired -> CardState.EXPIRED
-            firstAt.isNotBlank() -> CardState.USED
+            firstAt.isNotBlank() || "first" in CardCodec.tokens(comment) ||
+                uptime.any { it in '1'..'9' } || bytesIn > 0 || bytesOut > 0 -> CardState.USED
             else -> CardState.NEW
         }
 
@@ -79,16 +86,16 @@ data class HotspotCard(
 
     /** When the card stops working: first login plus the validity chosen when the card was made. */
     val expiresAt: java.time.LocalDateTime?
-        get() = firstTime?.plusSeconds(rosSeconds(validity))
+        get() = runCatching { cardDuration(validity)?.takeIf { it > 0 }?.let { seconds -> firstTime?.plusSeconds(seconds) } }.getOrNull()
 }
 
 object CardCodec {
     const val SUFFIX = "@card.isp"
     private val nobind = Regex("([1-9][0-9]*)(h?)@nobind[.]com")
-    fun isCard(email: String) = email.endsWith(SUFFIX) || nobind.matches(email)
+    fun isCard(email: String) = Regex("[1-9][0-9]*[hd]_[^@]+@card[.]isp").matches(email) || nobind.matches(email)
 
     fun encode(validity: String): String {
-        require(Regex("[1-9][0-9]*[hd]").matches(validity))
+        require(Regex("[1-9][0-9]*[hd]").matches(validity) && (validity.dropLast(1).toIntOrNull() ?: 0) in 1..36500)
         return validity.removeSuffix("d") + "@nobind.com"
     }
 
@@ -97,11 +104,37 @@ object CardCodec {
         encode(v)
         require(v.dropLast(1).toInt() in 1..36500)
         if(!extend) return v
-        val hours=(rosSeconds(old)+rosSeconds(v))/3600
-        return if(old.endsWith("d") && v.endsWith("d")) (hours/24).toString()+"d" else hours.toString()+"h"
+        val hours=(requireNotNull(cardDuration(old))+requireNotNull(cardDuration(v)))/3600
+        val result=if(old.endsWith("d") && v.endsWith("d")) (hours/24).toString()+"d" else hours.toString()+"h"
+        encode(result)
+        return result
     }
 
     fun metadata(batch: String, price: String) = "<aram=" + batch + "_" + encodePrice(price) + ">"
+
+    internal fun issuanceComment(batch:String, price:String, name:String):String {
+        val id=java.security.MessageDigest.getInstance("SHA-256")
+            .digest((batch+"\n"+name).toByteArray(Charsets.UTF_8)).take(16).joinToString(""){"%02x".format(it)}
+        return checkedCardComment(metadata(batch,price)+" cid=$id cycle=$id")
+    }
+
+    internal fun renewalComment(card:HotspotCard):String {
+        require(!hasAmbiguousMetadata(card.comment)){"Card metadata needs review"}
+        val id=cardIdentity(card.comment)?.first ?: java.util.UUID.randomUUID().toString().replace("-","")
+        val cycle=java.util.UUID.randomUUID().toString().replace("-","")
+        val beforeMeta=card.comment.substringBefore("<aram=")
+        val original=if(parseRosDateTime(beforeMeta.replace('_',' '))!=null)card.comment.removePrefix(beforeMeta) else card.comment
+        val rest=original
+            .replace(Regex("<aram=[^>]*>"),"")
+            .split(Regex("\\s+")).filter{it.isNotBlank() && it.substringBefore("=") !in setOf("first","at","expired","cid","cycle")}.joinToString(" ")
+        return checkedCardComment((metadata(card.batch,card.price)+" cid=$id cycle=$cycle "+rest).trim())
+    }
+
+    // Reserve room for the first-login timestamp and expiry marker appended by RouterOS.
+    private fun checkedCardComment(comment:String):String {
+        require(comment.toByteArray(Charsets.UTF_8).size<=176){"Card comment is too long for safe first-login metadata"}
+        return comment
+    }
 
     /** The price is free text in any currency, so it is written as hex to stay a valid e-mail address. */
     fun encodePrice(text: String): String =
@@ -215,8 +248,19 @@ $END"""
 :do { /system script set [find where name="$scriptName"] comment=("isp-test:$token:" . ${'$'}out) } on-error={}"""
 
     /** The login script without the part that belongs to this app. */
-    fun strip(onLogin: String): String =
-        Regex("$BEGIN[\\s\\S]*?$END\\n?").replace(onLogin, "").trim()
+    private fun normalized(source:String)=source.replace("\r\n","\n").trim()
+    fun hasOurs(onLogin:String):Boolean {
+        val source=normalized(onLogin)
+        return source.lines().count{it.trim()==BEGIN}==1 && source.lines().count{it.trim()==END}==1 &&
+            source.contains(ON_LOGIN) && !source.replace(ON_LOGIN,"").contains(BEGIN) && !source.replace(ON_LOGIN,"").contains(END)
+    }
+
+    fun strip(onLogin: String): String {
+        val source=normalized(onLogin)
+        if(BEGIN !in source && END !in source)return source
+        require(hasOurs(source)){"Modified or incomplete managed login script; review it on the router"}
+        return source.replace(ON_LOGIN,"").trim()
+    }
 
     /** The login script with this app's part added, or replaced when it is already there. */
     fun withOurs(onLogin: String): String {
@@ -226,7 +270,7 @@ $END"""
 }
 
 internal fun remainingDraftCodes(codes:List<Pair<String,String>>,taken:Set<String>,
-    live:List<HotspotCard>,batch:String,profile:String):List<Pair<String,String>>? {
+    live:List<HotspotCard>,batch:String,profile:String,expectation:CardExpectation?=null):List<Pair<String,String>>? {
     val matches=live.groupBy{it.name}
     val pending=mutableListOf<Pair<String,String>>()
     for(code in codes){
@@ -234,7 +278,54 @@ internal fun remainingDraftCodes(codes:List<Pair<String,String>>,taken:Set<Strin
         if(name !in taken){pending.add(code);continue}
         val card=matches[name]?.singleOrNull() ?: return null
         if(card.batch!=batch || card.profile!=profile || card.password!=pass ||
-            card.disabled || card.state!=CardState.NEW)return null
+            card.disabled || card.state!=CardState.NEW || (expectation!=null && !expectation.matches(card,name,pass)))return null
     }
     return pending
+}
+
+
+// RouterOS emits either duration units or clock text. Do not silently treat bad input as zero.
+internal fun cardDuration(text:String):Long? {
+    val value=text.trim()
+    if(value.isEmpty() || value=="0")return 0
+    val m=Regex("(?:(\\d+)w)?(?:(\\d+)d)?(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s)?").matchEntire(value)
+    val clock=Regex("(?:(\\d+)w)?(?:(\\d+)d)?(\\d+):([0-5]\\d):([0-5]\\d)").matchEntire(value)
+    val parts=(m ?: clock)?.groupValues?.drop(1) ?: return null
+    if(parts.all{it.isEmpty()})return null
+    return runCatching {
+        parts.zip(listOf(604800L,86400L,3600L,60L,1L)).fold(0L){total,(part,multiplier)->
+            Math.addExact(total,Math.multiplyExact(if(part.isEmpty())0L else part.toLong(),multiplier))
+        }
+    }.getOrNull()
+}
+
+private val cardIdPattern=Regex("[a-f0-9]{32}")
+internal fun cardIdentity(comment:String):Pair<String,String>? {
+    val t=CardCodec.tokens(comment)
+    val id=t["cid"] ?: return null
+    val cycle=t["cycle"] ?: return null
+    return (id to cycle).takeIf{ cardIdPattern.matches(id) && cardIdPattern.matches(cycle) && !hasAmbiguousMetadata(comment) }
+}
+
+internal fun hasAmbiguousMetadata(comment:String):Boolean {
+    val keys=comment.split(Regex("\\s+")).map{it.substringBefore("=")}
+    if(listOf("first","at","expired","cid","cycle").any{key->keys.count{it==key}>1})return true
+    val metadata=Regex("<aram=").findAll(comment).count()
+    if(metadata>1 || metadata==1 && !Regex("<aram=[^<>]*>").containsMatchIn(comment))return true
+    val t=CardCodec.tokens(comment)
+    if("cid" in t || "cycle" in t)
+        return !cardIdPattern.matches(t["cid"].orEmpty()) || !cardIdPattern.matches(t["cycle"].orEmpty())
+    return false
+}
+
+internal data class CardExpectation(val batch:String,val profile:String,val validity:String,val price:String,
+    val uptime:String,val bytes:String) {
+    fun matches(card:HotspotCard,name:String,password:String):Boolean =
+        card.id.matches(Regex("[*][a-fA-F0-9]+")) && card.passwordReadable &&
+            card.name==name && card.password==password && card.profile==profile && card.batch==batch &&
+            card.validity==validity && card.email==CardCodec.encode(validity) &&
+            card.price==price && !card.disabled && card.state==CardState.NEW &&
+            card.comment==CardCodec.issuanceComment(batch,price,name) &&
+            cardDuration(card.limitUptime)!=null && cardDuration(card.limitUptime)==cardDuration(uptime) &&
+            (card.limitBytes.ifBlank{"0"}.toLongOrNull()?.takeIf{it>=0})==bytes.ifBlank{"0"}.toLongOrNull()
 }

@@ -13,7 +13,8 @@ data class ImportRow(
     val day: Int?,
     val fee: Double?,
     val paid: Boolean?,
-    val dishMac: String = ""
+    val dishMac: String = "",
+    val currency:String="$"
 )
 
 object Csv {
@@ -74,6 +75,9 @@ object Csv {
                 username.isBlank() -> errors += "Line $lineNo: no username."
                 password.isBlank() -> errors += "Line $lineNo ($username): no password."
                 profile.isBlank() -> errors += "Line $lineNo ($username): no profile."
+                get("day").isNotBlank() && get("day").toIntOrNull()?.let{it in 1..31}!=true -> errors += "Line $lineNo ($username): invalid payment day."
+                get("fee").isNotBlank() && parsePrice(get("fee"),get("currency").ifBlank{"$"})==null -> errors += "Line $lineNo ($username): invalid fee or currency."
+                get("paid").isNotBlank() && get("paid").lowercase() !in setOf("yes","paid","1","true","no","unpaid","0","false") -> errors += "Line $lineNo ($username): invalid paid state."
                 else -> rows += ImportRow(
                     name = get("name", "full_name"),
                     phone = get("phone"),
@@ -82,8 +86,9 @@ object Csv {
                     profile = profile,
                     sector = get("sector").toIntOrNull(),
                     dishIp = get("dish_ip", "dish", "ap"),
-                    day = get("day").toIntOrNull()?.coerceIn(1, 28),
-                    fee = get("fee").toDoubleOrNull(),
+                    day = get("day").toIntOrNull(),
+                    fee = parsePrice(get("fee"),get("currency").ifBlank{"$"})?.amount,
+                    currency = parsePrice(get("fee"),get("currency").ifBlank{"$"})?.unit ?: "$",
                     dishMac = CommentCodec.normalizeMac(get("dish_mac", "mac")),
                     paid = when (get("paid").lowercase()) {
                         "yes", "paid", "1", "true" -> true
@@ -97,7 +102,7 @@ object Csv {
     }
 
     fun export(subs: List<Subscriber>, today: LocalDate = LocalDate.now()): String {
-        val sb = StringBuilder("name,phone,username,password,profile,sector,dish_ip,day,fee,paid,disabled,payments,dish_mac\n")
+        val sb = StringBuilder("name,phone,username,password,profile,sector,dish_ip,day,fee,paid,disabled,payments,dish_mac,currency\n")
         for (s in subs) {
             val i = s.info
             val paid = when (i.isPaid(today.year, today.monthValue)) { true -> "yes"; false -> "no"; null -> "" }
@@ -107,7 +112,7 @@ object Csv {
                     i.sector?.toString().orEmpty(), i.dishIp, i.day?.toString().orEmpty(),
                     i.fee?.let { CommentCodec.fmtFee(it) }.orEmpty(), paid,
                     if (s.disabled) "yes" else "no", s.rawComment.substringAfter("|", "").substringAfter("|", ""),
-                    i.dishMac
+                    i.dishMac,i.currency
                 ).joinToString(",") { quote(it) }
             ).append('\n')
         }

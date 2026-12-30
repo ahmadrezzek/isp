@@ -191,9 +191,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
     val licenceExpiry = remember {
         try {
             val session = com.ispmanager.app.data.Session(context)
-            val pem = session.publicKeyPem
-            val list = session.licenceTokens
-            if (pem != null && list != null) com.ispmanager.app.data.LicenceCheck.latestExpiry(org.json.JSONArray(list), pem) else null
+            session.windows().maxOfOrNull{it.paid}
         } catch (e: Exception) {
             null
         }

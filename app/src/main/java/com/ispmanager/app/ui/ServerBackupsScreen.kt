@@ -2,10 +2,11 @@ package com.ispmanager.app.ui
 
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.ispmanager.app.data.BackupGate
 import com.ispmanager.app.data.RestoreOutcome
-import com.ispmanager.app.data.requestRestore
-import com.ispmanager.app.data.stagedBackupMatches
+import com.ispmanager.app.data.RestoreJournal
+import com.ispmanager.app.data.RestoreIntent
+import com.ispmanager.app.data.RestorePlan
+import com.ispmanager.app.data.backupVersion
 import androidx.compose.runtime.rememberCoroutineScope
 import org.json.JSONObject
 import androidx.compose.foundation.layout.Arrangement
@@ -39,7 +40,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.time.Instant
 
-private data class ServerBackup(val router:Int,val copy:Long,val serial:String,val time: Long?, val kind: String, val sizeBytes: Long, val source: String, val note: String)
+private data class ServerBackup(val router:Int,val copy:Long,val serial:String,val time: Long?, val kind: String, val sizeBytes: Long, val source: String, val note: String,val version:String,val currentSerial:String)
 
 private class BackupList(val rows: List<ServerBackup>, val checkedAt: Long?)
 
@@ -55,9 +56,9 @@ private fun loadBackups(token: String, tunnel:String?): BackupList {
     val arr = answer.optJSONArray("backups") ?: JSONArray()
     val rows = (0 until arr.length()).map { i ->
         val b = arr.getJSONObject(i)
-        ServerBackup(row.getInt("id"),b.getLong("id"),row.getString("serial"),
+        ServerBackup(row.getInt("id"),b.getLong("id"),b.optString("origin_serial").takeUnless{b.isNull("origin_serial")}.orEmpty(),
             runCatching { Instant.parse(b.optString("created_at")).toEpochMilli() }.getOrNull(),
-            b.optString("kind"), b.optLong("size"), b.optString("source"), b.optString("note")
+            b.optString("kind"), b.optLong("size"), b.optString("source"), b.optString("note"),b.optString("ros_version").takeUnless{b.isNull("ros_version")}.orEmpty(),row.optString("serial")
         )
     }
     val checked = if (answer.isNull("checked_at")) null else runCatching { Instant.parse(answer.optString("checked_at")).toEpochMilli() }.getOrNull()
@@ -65,8 +66,8 @@ private fun loadBackups(token: String, tunnel:String?): BackupList {
 }
 
 private fun sourceText(source: String) = when (source) {
-    "app" -> tr("Changed from the app")
-    "external" -> tr("Changed outside the app (WinBox or another tool)")
+    "app" -> phrase("توجد ملاحظة مرتبطة بتغييرات الإعداد","Reported configuration change")
+    "external" -> phrase("تغيير دون مصدر مؤكد","Change without confirmed source")
     "first" -> tr("First copy")
     "manual" -> tr("Requested by hand")
     else -> tr("Daily copy")
@@ -78,7 +79,7 @@ fun ServerBackupsScreen(vm:AppViewModel,onBack: () -> Unit) {
     val id by vm.activeId.collectAsStateWithLifecycle()
     val connections by vm.connections.collectAsStateWithLifecycle()
     val router=connections.singleOrNull{it.id==id}
-    androidx.compose.runtime.key(id,router?.tunnelHost){
+    androidx.compose.runtime.key(router){
         BackupContent(vm,router?.tunnelHost,onBack)
     }
 }
@@ -90,6 +91,11 @@ private fun BackupContent(vm:AppViewModel,tunnel:String?,onBack:()->Unit){
     var list by remember { mutableStateOf<BackupList?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
+    val journal=remember {vm.activeConn()?.let{RestoreJournal(context,it.id)}}
+    var journalRead by remember { mutableStateOf(runCatching{journal?.read()}) }
+    var restoreInProgress by remember {mutableStateOf(false)}
+    var reviewConfirm by remember{mutableStateOf(false)}
+    val pending=journalRead.getOrNull()
 
     LaunchedEffect(reload) {
         val token = session.token
@@ -117,6 +123,26 @@ private fun BackupContent(vm:AppViewModel,tunnel:String?,onBack:()->Unit){
         ) {
             Text("The router sends its settings to the server by itself: once a day and whenever something changes in it. Each copy says what was done before it.", color = Ui.Muted, fontSize = 12.sp)
             error?.let { Text(it, color = Ui.Bad) }
+            if(pending!=null || journalRead.isFailure)SectionCard {
+                Text(phrase("استعادة سابقة تحتاج مراجعة","Previous restore needs review"),color=Ui.Warn,fontWeight=FontWeight.Bold)
+                if(pending!=null){
+                    Text(pending.serial+" · "+pending.version+" · #"+pending.copy)
+                    Text(phrase("ملف الاستعادة: ","Restore file: ")+pending.file)
+                    Text(phrase("نسخة الأمان: ","Safety copy: ")+pending.safety)
+                    Text(when(pending.state){
+                        "ACCEPTED"->phrase("قُبل الطلب؛ لا يعني ذلك اكتمال الاستعادة.","Request accepted; completion not confirmed.")
+                        "REJECTED"->phrase("رفض الراوتر الطلب.","Router rejected the request.")
+                        else->phrase("النتيجة غير مؤكدة. افحص الراوتر قبل أي محاولة جديدة.","Outcome unknown. Check router before retrying.")
+                    },color=Ui.Warn)
+                }
+                OutlinedButton(enabled=!restoreInProgress,onClick={reviewConfirm=true}){Text(phrase("راجعت الراوتر محلياً","I checked the router locally"))}
+            }
+            if(reviewConfirm)ConfirmDialog(phrase("تأكيد مراجعة حالة الراوتر","Confirm router status review"),
+                phrase("أزل قفل الاستعادة فقط بعد التأكد من الجهاز والإعدادات والملفات في WinBox. لا تحذف هذه العملية أي ملف.","Clear the restore guard only after checking the device, settings and files in WinBox. No file is deleted."),
+                phrase("تمت المراجعة","Reviewed"),true,{
+                    reviewConfirm=false
+                    try{journal?.acknowledge();journalRead=runCatching{journal?.read()}}catch(e:Exception){journalRead=Result.failure(e)}
+                },{reviewConfirm=false})
             val l = list
             when {
                 l == null && error == null -> CircularProgressIndicator()
@@ -129,9 +155,15 @@ private fun BackupContent(vm:AppViewModel,tunnel:String?,onBack:()->Unit){
                                 Text(b.time?.let { ago(it) } ?: "-", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                 Text((if (b.kind == "backup") "BACKUP" else "RSC") + "  " + com.ispmanager.app.data.TrafficText.volume(b.sizeBytes), color = Ui.Muted, fontSize = 12.sp)
                             }
+                            Text(if(b.serial.isBlank()) phrase("الرقم التسلسلي الأصلي غير مؤكد","Unknown original serial") else b.serial, color=if(b.serial==b.currentSerial) Ui.Muted else Ui.Warn,fontSize=12.sp)
                             Text(sourceText(b.source), color = if (b.source == "external") Ui.Warn else Ui.Muted, fontSize = 13.sp)
                             if (b.note.isNotBlank()) Text(b.note, fontSize = 13.sp)
-                            if(b.kind=="backup") RestoreCopy(vm,b,session)
+                            if(b.kind=="backup"){
+                                if(backupVersion(b.version))Text("RouterOS "+b.version,color=Ui.Muted,fontSize=12.sp)
+                                else Text(phrase("إصدار RouterOS الأصلي غير مؤكد؛ الاستعادة التلقائية غير متاحة لهذه النسخة.","Original RouterOS version is unknown; automatic restore is unavailable."),color=Ui.Warn,fontSize=12.sp)
+                                if(journal!=null && pending==null && journalRead.isSuccess && backupVersion(b.version) && b.serial.isNotBlank() && b.serial==b.currentSerial)
+                                    RestoreCopy(vm,b,session,journal,restoreInProgress,{restoreInProgress=it},{journalRead=runCatching{journal.read()}})
+                            }
                         }
                     }
                 }
@@ -142,57 +174,76 @@ private fun BackupContent(vm:AppViewModel,tunnel:String?,onBack:()->Unit){
 }
 
 @Composable
-private fun RestoreCopy(vm:AppViewModel,b:ServerBackup,session:Session){
+private fun RestoreCopy(vm:AppViewModel,b:ServerBackup,session:Session,journal:RestoreJournal,otherBusy:Boolean,
+    onBusy:(Boolean)->Unit,review:()->Unit){
     val scope=rememberCoroutineScope()
     val selected=remember(b){vm.activeConn()}
     val owner=remember(b){session.token}
     var confirm by remember(b.copy){mutableStateOf(false)}
     var busy by remember(b.copy){mutableStateOf(false)}
     var result by remember(b.copy){mutableStateOf("")}
-    OutlinedButton(enabled=!busy,onClick={confirm=true}){ Text(phrase("استرجاع النسخة","Restore backup")) }
+    OutlinedButton(enabled=!busy && !otherBusy,onClick={confirm=true}){Text(phrase("استرجاع النسخة","Restore backup"))}
     if(result.isNotEmpty())Text(result)
     if(confirm)ConfirmDialog(phrase("استعادة الراوتر","Restore router")+" "+b.serial,
-        "#"+b.copy+" · "+java.util.Date(b.time?:0L)+"\n"+phrase("تستبدل الإعدادات وكلمات المرور ويُعاد تشغيل الراوتر. احفظ نسخة حالية وتأكد من تطابق إصدار النظام وإمكانية الدخول محلياً.","Replaces settings and passwords and restarts the router. Save a current copy, check the OS version and have local access."),
+        "#"+b.copy+" · RouterOS "+b.version+"\n"+phrase(
+          "تستبدل الإعدادات وكلمات المرور ويُعاد تشغيل الراوتر. ستحفظ نسخة أمان أولاً، ثم يُتحقق من جميع بايتات النسخة. تأكد من إمكانية الدخول محلياً.",
+          "This replaces settings and passwords and restarts the router. A safety copy is saved first and all backup bytes are verified. Ensure local access."),
         phrase("استبدال وإعادة تشغيل","Replace and reboot"),true,{
-            confirm=false;busy=true
+            confirm=false;busy=true;onBusy(true)
             scope.launch{
                 result=""
-                val file="aram-restore-"+b.copy+"-"+java.util.UUID.randomUUID().toString().take(8)+".backup"
+                val file="aram-restore-"+b.copy+"-"+java.util.UUID.randomUUID().toString().replace("-","").take(16)+".backup"
+                val safety="isp-before-restore-"+java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))+
+                    "-"+java.util.UUID.randomUUID().toString().replace("-","").take(12)
+                var stage=0
                 try{
-                    val started=BackupGate.exclusive {
-                        val api=checkNotNull(vm.connectedApi())
-                        fun current()=selected!=null && vm.activeConn()==selected && vm.connectedApi()===api && owner!=null && owner==session.token
-                        check(current())
-                        check(api.identity().serial==b.serial&&b.serial.isNotBlank())
-                        check(current())
+                    val api=checkNotNull(vm.connectedApi())
+                    fun current()=selected!=null && vm.activeConn()==selected && vm.connectedApi()===api && owner!=null && owner==session.token
+                    val started=vm.withRouterRestore(api){
+                        check(current() && journal.read()==null){"Review previous restore or target"}
+                        val identity=api.identity()
+                        require(identity.serial==b.serial && b.serial.isNotBlank() && identity.version==b.version && backupVersion(b.version)){"Router identity or version changed"}
+                        require(b.sizeBytes in 1L..134217728L)
+                        result=phrase("إنشاء نسخة أمان على الراوتر…","Saving safety backup on the router…")
+                        val saved=api.createBackup(safety)
+                        check(current() && com.ispmanager.app.data.exactBackupPair(saved,safety)!=null)
+                        stage=1
                         val token=checkNotNull(owner)
-                        val d=withContext(Dispatchers.IO){ServerApi.prepareRestore(token,b.router,b.copy)}
-                        check(current() && d.getString("serial")==b.serial)
-                        val ticket=d.getString("ticket")
-                        check(ticket.matches(Regex("[a-f0-9]{64}")))
-                        result=phrase("نقل النسخة عبر النفق…","Transferring over VPN…")
-                        api.call("POST","/tool/fetch",JSONObject().put("url","http://10.99.0.1:8080/routers/${b.router}/backups/${b.copy}/restore").put("http-header-field","X-Restore: $ticket").put("dst-path",file).put("http-max-redirect-count","0"))
+                        val manifest=withContext(Dispatchers.IO){ServerApi.prepareRestore(token,b.router,b.copy,identity.version)}
                         check(current())
-                        val saved=JSONArray(api.call("GET","/file?name=$file&.proplist=name,size"))
-                        check(stagedBackupMatches(saved,file,b.sizeBytes))
-                        check(current() && api.identity().serial==b.serial)
-                        val outcome=requestRestore(::current){
-                            api.call("POST","/system/backup/load",JSONObject().put("name",file).put("password",""))
+                        val plan=RestorePlan.parse(manifest,b.router,b.copy,b.serial,identity.version,b.sizeBytes)
+                        result=phrase("نقل النسخة والتحقق من بصمتها…","Transferring and verifying the backup…")
+                        stage=2
+                        val staged=api.stageRestoreFile(file,plan,::current){done->
+                            result=phrase("التحقق من النسخة: ","Verifying backup: ")+(done*100/plan.size)+"%"
                         }
+                        check(current())
+                        val live=api.identity()
+                        check(live.serial==b.serial && live.version==b.version && current())
+                        val confirmation=withContext(Dispatchers.IO){ServerApi.validateRestore(token,plan)}
+                        check(current() && plan.matchesValidation(confirmation)){"Restore manifest changed"}
+                        val intent=RestoreIntent(b.serial,b.version,b.copy,file,safety)
+                        // Survives activity dismissal, lost replies and process death. Never replay the reboot.
+                        journal.begin(intent)
+                        stage=3
+                        val outcome=api.loadVerifiedBackup(staged,::current)
+                        journal.outcome(intent,outcome)
                         result=when(outcome){
-                            RestoreOutcome.ACCEPTED -> phrase("قبل الراوتر الطلب. تحقق من الإعدادات بعد عودة الاتصال.","Request accepted. Verify settings after reconnecting.")
-                            RestoreOutcome.REJECTED -> phrase("رفض الراوتر الاستعادة. راجع سجل الراوتر والملف في WinBox.","Router rejected restore. Check its log and the file in WinBox.")
-                            RestoreOutcome.UNKNOWN -> phrase("تعذر تأكيد نتيجة الاستعادة. تحقّق من الراوتر قبل إعادة المحاولة.","Restore outcome unknown. Check the router before retrying.")
-                        }+" "+file
+                            RestoreOutcome.ACCEPTED->phrase("قُبل الطلب. تحقق من الإعدادات بعد عودة الاتصال.","Request accepted. Verify settings after reconnecting.")
+                            RestoreOutcome.REJECTED->phrase("رفض الراوتر الاستعادة. راجع السجل والملف.","Router rejected restore. Check its log and file.")
+                            RestoreOutcome.UNKNOWN->phrase("تعذّر تأكيد نتيجة الاستعادة. افحص الراوتر قبل إعادة المحاولة.","Restore outcome unknown. Check the router before retrying.")
+                        }
                     }
                     if(!started)result=phrase("توجد عملية نسخ أو استعادة قيد التنفيذ.","A backup or restore is already running.")
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){
-                    result=if(e is ServerException&&e.code==409)phrase("تعذّر إثبات جهاز النسخة الأصلية. اختر نسخة حديثة.","Original serial unknown. Choose a recent copy.")
-                    else phrase("تعذرت الاستعادة. تحقق من النفق والصلاحيات والرقم التسلسلي. افحص الملفات واحذف أي نسخة متبقية.","Restore failed. Check tunnel, permissions and serial. Remove any leftover file.")+" "+file
-                }finally{
-                    busy=false
-                }
+                    result=when {
+                        stage>=3->phrase("توجد محاولة استعادة تحتاج مراجعة محلية. لن يُعاد طلب التشغيل تلقائياً.","Restore intent requires local review. No automatic reboot retry.")
+                        e is ServerException && e.code==409->phrase("تعذّر تأكيد النسخة أو الرقم التسلسلي أو إصدار RouterOS. لم يُرسل طلب الاستعادة.","Backup, serial or RouterOS version could not be confirmed. No restore was sent.")
+                        stage>=2->phrase("تعذّر إثبات سلامة الملف المنقول. لم يُرسل طلب إعادة تشغيل.","Transferred file could not be verified. No reboot was requested.")
+                        else->phrase("تعذّر إنشاء نسخة الأمان أو التحقق من الراوتر. لم تُنفّذ الاستعادة.","Safety copy or router identity could not be confirmed. No restore was sent.")
+                    }+"\n"+safety+" · "+file
+                }finally{busy=false;onBusy(false);review()}
             }
         },{confirm=false})
 }

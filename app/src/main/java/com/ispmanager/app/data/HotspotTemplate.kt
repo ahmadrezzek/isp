@@ -34,7 +34,8 @@ data class HotspotSkin(val id: Int, val name: String, val palette: SkinPalette, 
 
 /** Reads and writes the account's [HotspotTemplateData] as one JSON blob in SharedPreferences. */
 class HotspotTemplateStore(private val context: Context) {
-    private val prefs get() = context.getSharedPreferences(context.accountFile("hotspot_template"), Context.MODE_PRIVATE)
+    private val scope=context.accountFile("hotspot_template")
+    private val prefs get() = context.getSharedPreferences(scope, Context.MODE_PRIVATE)
 
     fun load(): HotspotTemplateData {
         val raw = prefs.getString("data", null) ?: return HotspotTemplateData()
@@ -76,11 +77,27 @@ class HotspotTemplateStore(private val context: Context) {
         prefs.edit().putString("data", obj.toString()).apply()
     }
 
-    /** The id of the most recent on-router backup made by a push, or null if none is known. This is operational state, not part of the account's own template content, so it lives under its own key rather than in [load]/[save]'s JSON blob. */
-    var lastBackupId: String?
-        get() = prefs.getString("lastBackupId", null)
-        set(value) {
-            if (value == null) prefs.edit().remove("lastBackupId").apply()
-            else prefs.edit().putString("lastBackupId", value).apply()
+    // Old unscoped lastBackupId is intentionally not reused on a possibly different router.
+    internal fun backupFor(router:RouterConn):HotspotPageBackup? {
+        val raw=prefs.getString("backup:"+router.id,null) ?: return null
+        val obj=JSONObject(raw)
+        val hashes=obj.getJSONObject("hashes")
+        return HotspotPageBackup(obj.getString("id"),obj.getString("router"),obj.getString("directory"),
+            hashes.keys().asSequence().associateWith{hashes.getString(it)})
+            .takeIf{it.routerKey==widgetBinding(router)}
+    }
+
+    internal fun saveBackup(router:RouterConn,backup:HotspotPageBackup?) {
+        check(context.accountFile("hotspot_template")==scope){"Account changed"}
+        val edit=prefs.edit()
+        if(backup==null)edit.remove("backup:"+router.id)
+        else {
+            require(backup.routerKey==widgetBinding(router))
+            val hashes=JSONObject()
+            backup.hashes.forEach{(name,hash)->hashes.put(name,hash)}
+            edit.putString("backup:"+router.id,JSONObject().put("id",backup.id).put("router",backup.routerKey)
+                .put("directory",backup.directory).put("hashes",hashes).toString())
         }
+        check(edit.commit()){"Hotspot backup pointer was not saved"}
+    }
 }

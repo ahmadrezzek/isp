@@ -30,33 +30,34 @@ class RouterUnreachable(message: String) : RouterException(message)
 /** What the router says about itself. [serial] is null on routers without a serial (for example a virtual one). */
 data class RouterIdentity(val serial: String?, val model: String, val version: String)
 
-/**
- * Router certificates are usually self-signed. We accept the certificate the
- * first time (trust on first use), remember its SHA-256 fingerprint, and reject
- * the connection later if the certificate changes.
- */
+/** A TLS identity must be verified out of band before any authenticated REST request is sent. */
+internal class RouterTlsFailure(message:String):RouterException(message)
+internal class VerifyHttps(val host:String,val port:Int,val fingerprint:String,val previous:String?) :
+    RouterException(tr("Verify the router HTTPS certificate fingerprint before retrying."))
+
+internal fun certificatePinMatches(expected:String?,actual:String?):Boolean {
+    val pin=expected?.replace(":", "")?.lowercase() ?: return false
+    return pin.matches(Regex("[a-f0-9]{64}")) && pin==actual?.replace(":", "")?.lowercase()
+}
+
+/** RouterOS often uses a self-signed certificate. An exact, explicitly approved SHA-256 pin
+ * identifies the device, including when the same router is reached through its WireGuard IP. */
 class PinningTrustManager(private val pinned: String?) : X509TrustManager {
-    @Volatile
-    var seen: String? = null
-
-    override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
-
+    @Volatile var seen: String? = null
+        private set
+    override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) { throw CertificateException("Client certificates not supported") }
     override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
-        val fp = fingerprint(chain[0])
-        seen = fp
-        if (pinned != null && !pinned.equals(fp, ignoreCase = true)) {
-            throw CertificateException(
-                tr("The router certificate changed. Test the connection again in the router settings to trust the new one.")
-            )
-        }
+        val cert=chain.firstOrNull() ?: throw CertificateException("No router certificate")
+        val fp=fingerprint(cert)
+        seen=fp
+        // Reject first contact and any changed certificate during TLS; no HTTP bytes can be sent.
+        if(!certificatePinMatches(pinned,fp)) throw CertificateException("Router certificate not verified")
+        cert.checkValidity()
     }
-
     override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-
     companion object {
         fun fingerprint(cert: X509Certificate): String =
-            MessageDigest.getInstance("SHA-256").digest(cert.encoded)
-                .joinToString(":") { "%02X".format(it) }
+            MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString(":") { "%02X".format(it) }
     }
 }
 
@@ -66,7 +67,8 @@ class RouterApi(
     /** Seconds to wait for an answer. The setup wizard waits longer: signing a certificate can take a while. */
     readSeconds: Long = 20,
     connectSeconds: Long = 8,
-    private val routeCurrent: () -> Boolean = { true }
+    private val routeCurrent: () -> Boolean = { true },
+    private val allowPlainHttp:Boolean=false
 ) {
     private val trust = PinningTrustManager(conn.certFingerprint)
     private val base = "${if (conn.useHttps) "https" else "http"}://${conn.host}:${conn.port}/rest"
@@ -75,6 +77,7 @@ class RouterApi(
 
     /** The connection this object was made with. */
     fun connection(): RouterConn = conn
+    internal fun ensureCurrentRoute(){if(!routeCurrent())throw kotlinx.coroutines.CancellationException("Router route changed")}
 
     private val client: OkHttpClient = OkHttpClient.Builder().apply {
         followRedirects(false)
@@ -96,7 +99,9 @@ class RouterApi(
     internal suspend fun call(method: String, path: String, body: JSONObject? = null): String =
         withContext(Dispatchers.IO) {
             // A route change invalidates this API instance; no subsequent writes may use it.
-            if (!routeCurrent()) throw kotlinx.coroutines.CancellationException("Router route changed")
+            ensureCurrentRoute()
+            if (!conn.useHttps && !(allowPlainHttp && (privateSetupHost(conn.host) || conn.host=="127.0.0.1")))
+                throw RouterException(tr("Unencrypted setup requires approval and a private network address."))
             val requestBody = when {
                 body != null -> body.toString().toRequestBody(json)
                 method == "GET" || method == "DELETE" -> null
@@ -116,6 +121,11 @@ class RouterApi(
             } catch (e: RouterException) {
                 throw e
             } catch (e: IOException) {
+                val fp=trust.seen
+                if(conn.useHttps && fp!=null && !certificatePinMatches(conn.certFingerprint,fp))
+                    throw VerifyHttps(conn.host,conn.port,fp,conn.certFingerprint)
+                if(conn.useHttps && e is javax.net.ssl.SSLException && (fp!=null || !conn.certFingerprint.isNullOrBlank()))
+                    throw RouterTlsFailure(tr("Router TLS verification failed. Check the certificate and device clock."))
                 throw RouterUnreachable(tr("Cannot reach the router: %s", e.message ?: e.javaClass.simpleName))
             }
         }
@@ -166,7 +176,12 @@ class RouterApi(
     /** Light version of the secret list for the background monitor (name, comment and disabled flag). */
     suspend fun secretComments(): List<Triple<String, String, Boolean>> =
         objects(call("GET", "/ppp/secret?.proplist=name,comment,disabled"))
-            .map { Triple(it.optString("name"),it.optString("comment"),it.optBoolean("disabled")) }
+            .map {
+                val name=it.optString("name")
+                val disabled=routerBoolean(it.optString("disabled"))
+                if(name.isBlank() || disabled==null)throw RouterException("Subscriber status unreadable")
+                Triple(name,it.optString("comment"),disabled)
+            }.also{rows->if(rows.map{it.first}.distinct().size!=rows.size)throw RouterException("Duplicate subscriber names")}
 
     suspend fun listActive(): List<JSONObject> = objects(call("GET", "/ppp/active"))
 
@@ -224,7 +239,12 @@ class RouterApi(
     suspend fun kick(username: String) {
         for (o in objects(call("GET", "/ppp/active?name=${enc(username)}"))) {
             val id = o.optString(".id")
-            if (id.isNotBlank()) call("DELETE", "/ppp/active/$id")
+            // Do not trust a filtered list blindly; RouterOS can ignore unsupported query parameters.
+            if (o.optString("name")==username && Regex("^\\*[A-Fa-f0-9]+$").matches(id)) {
+                val live=singletonReply(call("GET","/ppp/active/$id"))
+                check(live.optString(".id")==id && live.optString("name")==username) {"PPP session changed; refresh before disconnecting"}
+                call("DELETE", "/ppp/active/$id")
+            }
         }
     }
 
@@ -275,14 +295,14 @@ class RouterApi(
             if (SectorCodec.isSector(comment)) {
                 SectorCodec.parse(
                     o.optString(".id"), o.optString("host"), comment,
-                    o.optString("interval"), o.optString("status"), o.optString("since")
+                    o.optString("interval"), if(o.optBoolean("disabled"))"disabled" else o.optString("status"), o.optString("since")
                 )?.let { sectors += it }
             } else if (comment.startsWith("Dish |")) {
                 dishes += DishWatch(
                     id = o.optString(".id"),
                     host = o.optString("host"),
                     user = comment.substringAfter("|").trim(),
-                    status = o.optString("status"),
+                    status = if(o.optBoolean("disabled"))"disabled" else o.optString("status"),
                     since = o.optString("since")
                 )
             }
@@ -314,90 +334,63 @@ class RouterApi(
 
     suspend fun listPorts(): List<Port> = objects(call("GET", "/interface"))
         .filter { it.optString("dynamic") != "true" && it.optString("type") in portTypes }
-        .map {
-            Port(
-                name = it.optString("name"),
-                type = it.optString("type"),
-                running = it.optString("running") == "true",
-                disabled = it.optString("disabled") == "true",
-                comment = it.optString("comment")
-            )
-        }
+        .mapNotNull {
+            val running=routerBoolean(it.optString("running")) ?: return@mapNotNull null
+            val disabled=routerBoolean(it.optString("disabled")) ?: return@mapNotNull null
+            val name=it.optString("name").takeIf{n->n.isNotBlank()} ?: return@mapNotNull null
+            Port(name,it.optString("type"),running,disabled,it.optString("comment"))
+        }.groupBy{it.name}.values.mapNotNull{it.singleOrNull()}
 
     /** Link speed and duplex for ethernet ports. Returns name -> (rate, fullDuplex). */
     suspend fun ethernetStatus(names: List<String>): Map<String, Pair<String, Boolean?>> {
         if (names.isEmpty()) return emptyMap()
         val body = JSONObject().put("numbers", names.joinToString(",")).put("once", "")
-        val out = mutableMapOf<String, Pair<String, Boolean?>>()
-        for (o in objects(call("POST", "/interface/ethernet/monitor", body))) {
-            val fd = o.optString("full-duplex")
-            out[o.optString("name")] = o.optString("rate") to
-                (if (fd.isEmpty()) null else fd == "true")
-        }
-        return out
+        return objects(call("POST", "/interface/ethernet/monitor", body)).groupBy{it.optString("name")}
+            .mapNotNull{(name,rows)->
+                if(name !in names || rows.size!=1)return@mapNotNull null
+                val row=rows.single()
+                name to (row.optString("rate") to routerBoolean(row.optString("full-duplex")))
+            }.toMap()
     }
 
     /** Current rx/tx bits per second. Returns name -> (rx, tx). */
     suspend fun trafficNow(names: List<String>): Map<String, Pair<Long, Long>> {
         if (names.isEmpty()) return emptyMap()
         val body = JSONObject().put("interface", names.joinToString(",")).put("once", "")
-        val out = mutableMapOf<String, Pair<Long, Long>>()
-        for (o in objects(call("POST", "/interface/monitor-traffic", body))) {
-            out[o.optString("name")] = (o.optString("rx-bits-per-second").toLongOrNull() ?: 0L) to
-                (o.optString("tx-bits-per-second").toLongOrNull() ?: 0L)
-        }
-        return out
+        return trafficMeasurements(objects(call("POST", "/interface/monitor-traffic", body)),names)
     }
 
     // ---- Ping from the router -----------------------------------------------
-
     suspend fun ping(address: String, count: Int = 4): PingResult {
+        require(count in 1..100)
         val body = JSONObject().put("address", address).put("count", count.toString())
-        val rows = objects(call("POST", "/ping", body))
-        val last = rows.lastOrNull() ?: return PingResult(null, 100, count, 0)
-        val sent = last.optString("sent").toIntOrNull() ?: count
-        val received = last.optString("received").toIntOrNull() ?: 0
-        val loss = last.optString("packet-loss").toIntOrNull() ?: if (received == 0) 100 else 0
-        val avg = parseRtt(last.optString("avg-rtt"))
-        return PingResult(if (received == 0) null else (avg ?: 0.0), loss, sent, received)
-    }
-
-    /** RouterOS 7 writes durations like "2ms340us", "1s5ms" or "850us". Returns milliseconds. */
-    private fun parseRtt(text: String): Double? {
-        if (text.isBlank()) return null
-        text.toDoubleOrNull()?.let { return it }
-        var total = 0.0
-        var found = false
-        Regex("(\\d+(?:\\.\\d+)?)(ms|us|s)").findAll(text).forEach { m ->
-            found = true
-            val v = m.groupValues[1].toDouble()
-            total += when (m.groupValues[2]) { "s" -> v * 1000; "ms" -> v; else -> v / 1000 }
-        }
-        return if (found) total else null
+        return pingMeasurement(objects(call("POST", "/ping", body)),count)
     }
 
     // ---- Default gateway (for the connection checks on the main screen) ---------------------
 
-    private fun isIpv4(s: String) = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(s)
+    private fun isIpv4(s:String)=s.split('.').let{parts->parts.size==4 && parts.all{it.isNotBlank() && it.all(Char::isDigit) && it.toIntOrNull()?.let{n->n in 0..255}==true}}
 
     /**
      * The address of the next hop on the router's active default route, or null if it cannot be found.
      * A PPP connection has the interface name as its gateway, so then the address at the other end of the link is used.
      */
     private suspend fun activeDefaultRoutes(): List<JSONObject> =
-        objects(call("GET", "/ip/route?dst-address=" + enc("0.0.0.0/0") + "&.proplist=gateway,immediate-gw,distance,active,disabled"))
-            .filter { it.optString("active") == "true" && it.optString("disabled") != "true" }
-            .sortedBy { it.optString("distance").toIntOrNull() ?: 255 }
+        defaultRouteRows(objects(call("GET", "/ip/route?dst-address=" + enc("0.0.0.0/0") +
+            "&.proplist=dst-address,gateway,immediate-gw,distance,active,disabled,routing-table")))
 
     suspend fun defaultGateway(): String? {
-        for (r in activeDefaultRoutes()) {
-            for (field in listOf("immediate-gw", "gateway")) {
-                val g = r.optString(field).substringBefore('%').trim()
-                if (isIpv4(g)) return g
-                if (g.isNotBlank()) peerAddress(g)?.let { return it }
+        val candidates=activeDefaultRoutes().map { r ->
+            val immediate=r.optString("immediate-gw").substringBefore('%').trim()
+            val gateway=r.optString("gateway").substringBefore('%').trim()
+            when {
+                isIpv4(immediate)->immediate
+                isIpv4(gateway)->gateway
+                gateway.isNotBlank()->peerAddress(gateway)
+                else->null
             }
         }
-        return null
+        return agreedMeasurement(candidates)
     }
 
     /** The interface the active default route leaves through: the WAN port, or the connection's own name for PPPoE. */
@@ -405,11 +398,11 @@ class RouterApi(
 
     /** The address at the far end of a point-to-point interface (PPPoE, L2TP ...), taken from its address entry. */
     private suspend fun peerAddress(iface: String): String? =
-        objects(call("GET", "/ip/address?interface=" + enc(iface) + "&.proplist=address,network"))
-            .firstNotNullOfOrNull { o ->
+        objects(call("GET", "/ip/address?interface=" + enc(iface) + "&.proplist=interface,address,network"))
+            .filter{it.optString("interface")==iface}.mapNotNull { o ->
                 val own = o.optString("address").substringBefore('/')
                 o.optString("network").takeIf { isIpv4(it) && it != own }
-            }
+            }.distinct().singleOrNull()
 
     // ---- System --------------------------------------------------------------
 
@@ -461,27 +454,85 @@ class RouterApi(
 
     /** The interface the default route leaves through (normally the WAN port). Null if unknown. */
     suspend fun defaultRouteInterface(): String? {
-        return activeDefaultRoutes().firstNotNullOfOrNull {
+        return agreedMeasurement(activeDefaultRoutes().map {
             Addons.gatewayInterface(it.optString("immediate-gw"), it.optString("gateway"))
-        }
+        })
     }
 
-    suspend fun createBackup(name: String) {
+    private val backupFileFields=".id,name,size,creation-time,last-modified"
+    private suspend fun backupFileByName(name:String):RouterFile? {
+        val rows=objects(call("GET","/file?name="+enc(name)+"&.proplist="+backupFileFields))
+            .filter{it.optString("name")==name}
+        require(rows.size<=1){"Duplicate router file name"}
+        return rows.singleOrNull()?.let(::backupFile)
+    }
+
+    /** Save a new binary and text export. Never overwrite a previous file or report an unconfirmed pair. */
+    suspend fun createBackup(name: String):List<RouterFile> {
+        require(validBackupBase(name))
+        require(backupFileByName("$name.backup")==null && backupFileByName("$name.rsc")==null){"Backup name already exists"}
         call("POST", "/system/backup/save", JSONObject().put("name", name))
+        val binary=backupFileByName("$name.backup")
+        require(binary!=null && binary.sizeBytes>0 && validBackupId(binary.id)){"Binary backup not confirmed"}
+        require(backupFileByName("$name.rsc")==null){"Export filename changed"}
         call("POST", "/export", JSONObject().put("file", name))
+        val files=listBackupFiles()
+        val pair=exactBackupPair(files,name)
+        require(pair!=null && pair.first()==binary){"Backup pair not confirmed"}
+        return files
     }
 
-    suspend fun listBackupFiles(): List<RouterFile> = objects(call("GET", "/file"))
-        .filter { val n = it.optString("name"); n.endsWith(".backup") || n.endsWith(".rsc") }
-        .map {
-            RouterFile(
-                it.optString("name"),
-                it.optString("size").toLongOrNull() ?: 0L,
-                it.optString("creation-time"),
-                it.optString(".id")
-            )
+    suspend fun listBackupFiles(): List<RouterFile> = objects(call("GET", "/file?.proplist="+backupFileFields))
+        .filter { val n=it.optString("name");n.endsWith(".backup") || n.endsWith(".rsc") }
+        .map(::backupFile).sortedByDescending{it.created}
+
+    internal suspend fun deleteOwnedAutoBackup(pair:List<RouterFile>) {
+        require(pair.size==2)
+        val name=pair.first().name.substringBeforeLast('.')
+        require(exactBackupPair(pair,name)==pair && name.matches(Regex("isp-auto-[0-9]{8}-[0-9]{6}"))){"Not an owned automatic backup"}
+        val current=listBackupFiles()
+        require(exactBackupPair(current,name)==pair){"Backup pair changed"}
+        for(f in pair){
+            require(backupFileByName(f.name)==f && validBackupId(f.id)){"Backup file changed"}
+            call("DELETE","/file/"+f.id)
         }
-        .sortedByDescending { it.created }
+    }
+
+    /** Transfer once, then stream bytes from RouterOS in base64 pieces to verify SHA-256 on the phone.
+     * No binary bytes are saved to phone storage or logged, and an unsupported read command blocks restore.
+     */
+    internal suspend fun stageRestoreFile(name:String,plan:RestorePlan,current:()->Boolean,progress:(Long)->Unit):VerifiedRestoreFile {
+        require(name.matches(Regex("aram-restore-[0-9]+-[a-f0-9]{16}[.]backup")) && current())
+        require(backupFileByName(name)==null){"Restore filename already exists"}
+        val url="http://10.99.0.1:8080/routers/${plan.router}/backups/${plan.copy}/restore"
+        try {
+            call("POST","/tool/fetch",JSONObject().put("url",url).put("http-header-field","X-Restore: "+plan.ticket)
+                .put("dst-path",name).put("http-max-redirect-count","0"))
+        } catch(e:VerifyHttps){throw e}
+        catch(e:RouterTlsFailure){throw e}
+        catch(e:RouterException){if(e.code in listOf(401,403))throw e /* ambiguous response: read only */}
+        check(current())
+        val before=backupFileByName(name)
+        require(before!=null && before.sizeBytes==plan.size && validBackupId(before.id)){"Transfer size not confirmed"}
+        val valid=verifyBackupDigest(plan.size,plan.digest,current,{offset,count->
+            val script=":local d [/file/read file=\"$name\" offset=$offset chunk-size=$count as-value]; :put [:convert (\$d->\"data\") from=raw to=base64]"
+            call("POST","/execute",JSONObject().put("script",script).put("as-string",""))
+        },progress)
+        require(valid && current() && backupFileByName(name)==before){"Transfer SHA-256 not confirmed"}
+        return VerifiedRestoreFile(before,plan)
+    }
+
+    internal suspend fun loadVerifiedBackup(staged:VerifiedRestoreFile,current:()->Boolean):RestoreOutcome {
+        val file=staged.file
+        val plan=staged.plan
+        require(file.sizeBytes==plan.size && backupHash(plan.digest))
+        require(file.name.matches(Regex("aram-restore-[0-9]+-[a-f0-9]{16}[.]backup")) && validBackupId(file.id))
+        require(current()){"Restore target changed"}
+        val live=identity()
+        require(live.serial==plan.serial && live.version==plan.version && current()){"Restore identity changed"}
+        require(backupFileByName(file.name)==file && current()){"Staged backup changed"}
+        return requestRestore(current){call("POST","/system/backup/load",JSONObject().put("name",file.name).put("password",""))}
+    }
 
     suspend fun deleteFile(id: String) {
         call("DELETE", "/file/" + enc(id))
@@ -491,12 +542,33 @@ class RouterApi(
     suspend fun readFile(name: String): String? = try {
         val obj = JSONObject(call("GET", "/file/" + enc(name)))
         obj.optString("contents").takeIf { obj.has("contents") }
-    } catch (e: Exception) {
+    } catch(e:VerifyHttps){throw e}
+    catch(e:RouterTlsFailure){throw e}
+    catch(e:kotlinx.coroutines.CancellationException){throw e}
+    catch (e: Exception) {
         // A missing file (RouterException from a non-2xx response) and a response body that
         // isn't valid JSON (org.json.JSONException) are both "nothing readable here": the
         // caller (HotspotPush.pushHotspotPages) relies on this never throwing so one file's
         // backup failure can't abort the others already collected in the same push.
         null
+    }
+
+    /** Only an exact, successful file-list read can establish absence. Never confuse a failed read with no file. */
+    internal suspend fun readHotspotFile(name:String):String? {
+        val matches=objects(call("GET","/file?name="+enc(name)+"&.proplist=.id,name,size"))
+            .filter{it.optString("name")==name}
+        if(matches.isEmpty())return null
+        val row=matches.single()
+        val id=row.getString(".id")
+        require(id.matches(Regex("[*][a-fA-F0-9]+"))){"Invalid router file identity"}
+        val size=row.getString("size").toLongOrNull()?.takeIf{it>=0} ?: error("Router file size is unknown")
+        val live=JSONObject(call("GET","/file/$id"))
+        require(live.optString(".id")==id && live.optString("name")==name && live.has("contents") && !live.isNull("contents")) {
+            "Router file contents not confirmed"
+        }
+        val contents=live.getString("contents")
+        require(contents.toByteArray(Charsets.UTF_8).size.toLong()==size){"Router file contents may be incomplete"}
+        return contents
     }
 
     /** Creates or overwrites a file at [name] with [contents]. Throws [RouterException] on failure. */
@@ -512,17 +584,21 @@ class RouterApi(
      * unambiguous, safe answer to use — no enabled server, a server naming a profile that
      * doesn't exist, more than one distinct directory among the enabled servers, or a directory
      * value that looks like an absolute path or a `..` traversal attempt — so the caller can
-     * fall back to the "hotspot" default rather than writing to the wrong place.
+     * refuse the write rather than writing to the wrong place.
      */
     suspend fun hotspotHtmlDirectory(): String? {
         val servers = try {
             objects(call("GET", "/ip/hotspot?.proplist=disabled,profile"))
-        } catch (e: RouterException) {
+        } catch(e:VerifyHttps){throw e}
+        catch(e:RouterTlsFailure){throw e}
+        catch (e: RouterException) {
             return null
         }
         val profiles = try {
             objects(call("GET", "/ip/hotspot/profile?.proplist=name,html-directory,html-directory-override"))
-        } catch (e: RouterException) {
+        } catch(e:VerifyHttps){throw e}
+        catch(e:RouterTlsFailure){throw e}
+        catch (e: RouterException) {
             return null
         }
         return resolveHotspotHtmlDirectory(servers, profiles)
@@ -546,7 +622,9 @@ class RouterApi(
 
     /** Names in /ppp/active (one per session, so a repeated name means two sessions). */
     suspend fun activeNames(): List<String> =
-        objects(call("GET", "/ppp/active?.proplist=name")).map { it.optString("name") }
+        objects(call("GET", "/ppp/active?.proplist=name")).map {
+            it.optString("name").takeIf{n->n.isNotBlank()} ?: throw RouterException("PPP session name unreadable")
+        }
 
     /** Reads the router log and counts failed PPP logins and failed router logins. */
     suspend fun securityInfo(): SecurityInfo {
@@ -577,8 +655,8 @@ class RouterApi(
     // ---- hotspot (read-only status, bypass list) and DHCP alert --------------------------
 
     suspend fun cardCounts(): Pair<Int,Int> {
-        val names = objects(call("GET", "/ip/hotspot/user?.proplist=name,default"))
-            .filterNot { it.optBoolean("default") }.map { it.optString("name") }
+        val names = objects(call("GET", "/ip/hotspot/user?.proplist=name,email,default"))
+            .filter { !it.optBoolean("default") && CardCodec.isCard(it.optString("email")) }.map { it.optString("name") }
             .filter { it.isNotBlank() }.toSet()
         val connected = objects(call("GET", "/ip/hotspot/active?.proplist=user"))
             .map { it.optString("user") }.toSet()
@@ -595,19 +673,13 @@ class RouterApi(
     }
 
     suspend fun hotspotInfo(): HotspotInfo {
-        val servers = try {
-            objects(call("GET", "/ip/hotspot")).map {
-                HotspotServer(
-                    it.optString(".id"), it.optString("name"), it.optString("interface"),
-                    it.optString("profile"), it.optString("address-pool"), it.optString("disabled") == "true"
-                )
-            }
-        } catch (e: RouterException) {
-            emptyList()
+        val servers = objects(call("GET", "/ip/hotspot")).map {
+            HotspotServer(it.optString(".id"),it.optString("name"),it.optString("interface"),
+                it.optString("profile"),it.optString("address-pool"),it.optBoolean("disabled"))
         }
-        val profiles = try { listHotspotProfiles() } catch (e: RouterException) { emptyList() }
-        val users = try { objects(call("GET", "/ip/hotspot/user?.proplist=name")).size } catch (e: RouterException) { 0 }
-        val active = try { objects(call("GET", "/ip/hotspot/active?.proplist=user")).size } catch (e: RouterException) { 0 }
+        val profiles = listHotspotProfiles()
+        val users = objects(call("GET", "/ip/hotspot/user?.proplist=name,default")).count{!it.optBoolean("default")}
+        val active = objects(call("GET", "/ip/hotspot/active?.proplist=user")).size
         return HotspotInfo(servers, profiles, users, active)
     }
 
@@ -630,7 +702,7 @@ class RouterApi(
         if (rateLimit.isNotBlank()) b.put("rate-limit", rateLimit)
         if (sharedUsers.isNotBlank()) b.put("shared-users", sharedUsers)
         if (Addons.limitedCard(rateLimit)) {
-            val queues = objects(call("GET", "/queue/simple?.proplist=name,packet-marks,disabled"))
+            val queues = objects(call("GET", "/queue/simple?.proplist=name,packet-marks,disabled,comment"))
             if (Addons.specs.values.mapNotNull { it.queue }.any { q ->
                     queues.any { !it.optBoolean("disabled") && it.optString("comment") in setOf(RouterTags.queue(q.name),"FREE: "+q.name) && it.optString("name") == q.name &&
                         q.mark in it.optString("packet-marks").split(',') }
@@ -643,44 +715,70 @@ class RouterApi(
     }
 
     suspend fun deleteHotspotProfile(id: String) {
+        val profile=listHotspotProfiles().singleOrNull{it.id==id} ?: error("Profile not found")
+        require(objects(call("GET","/ip/hotspot/user?.proplist=profile")).none{it.optString("profile")==profile.name}){"Profile still in use"}
         call("DELETE", "/ip/hotspot/user/profile/$id")
     }
 
     /** Adds this app's part to the profile's login script, keeping whatever script was already there. */
-    suspend fun installLoginScript(profile: HotspotProfile) {
-        call("PATCH", "/ip/hotspot/user/profile/${profile.id}", JSONObject().put("on-login", HotspotScripts.withOurs(profile.onLogin)))
+    private suspend fun updateLoginScript(profile:HotspotProfile,install:Boolean) {
+        val live=listHotspotProfiles().singleOrNull{it.id==profile.id && it.name==profile.name}
+        require(live?.onLogin==profile.onLogin){"Profile changed; refresh before editing"}
+        if(!install)require(listCards().none{it.profile==profile.name && !it.expired}){"This profile still has managed cards"}
+        val desired=if(install)HotspotScripts.withOurs(profile.onLogin) else HotspotScripts.strip(profile.onLogin)
+        call("PATCH", "/ip/hotspot/user/profile/${profile.id}", JSONObject().put("on-login",desired))
+        require(listHotspotProfiles().singleOrNull{it.id==profile.id && it.name==profile.name}?.onLogin?.trim()==desired.trim()){"Login script not confirmed"}
     }
-
-    suspend fun removeLoginScript(profile: HotspotProfile) {
-        call("PATCH", "/ip/hotspot/user/profile/${profile.id}", JSONObject().put("on-login", HotspotScripts.strip(profile.onLogin)))
-    }
+    suspend fun installLoginScript(profile:HotspotProfile)=updateLoginScript(profile,true)
+    suspend fun removeLoginScript(profile:HotspotProfile)=updateLoginScript(profile,false)
 
     private suspend fun findId(path: String, name: String): String? =
         objects(call("GET", path + "?name=" + enc(name))).firstOrNull()?.optString(".id")
 
-    suspend fun monitorInstalled(): Boolean =
-        objects(call("GET", "/system/script?name=isp-expiry&.proplist=source")).any {
-            HotspotScripts.VERSION in it.optString("source")
-        } && objects(call("GET", "/system/scheduler?name=isp-expiry&.proplist=disabled,on-event,interval")).any {
-            !it.optBoolean("disabled") && it.optString("on-event") == HotspotScripts.MONITOR &&
-                (it.optString("interval") == "00:01:00" || rosSeconds(it.optString("interval")) == 60L)
+    private suspend fun expiryPart(path:String):JSONObject? {
+        val matches=objects(call("GET",path+"?name="+enc(HotspotScripts.MONITOR))).filter{it.optString("name")==HotspotScripts.MONITOR}
+        require(matches.size<=1){"Duplicate expiry components"}
+        return matches.singleOrNull()?.also{require(it.optString(".id").matches(Regex("[*][a-fA-F0-9]+")))}
+    }
+    private fun expiryScript(o:JSONObject)=o.optString("source").replace("\r\n","\n").trim()==HotspotScripts.MONITOR_SOURCE.trim()
+    private fun expirySchedule(o:JSONObject)=o.optString("on-event")==HotspotScripts.MONITOR && cardDuration(o.optString("interval"))==60L
+    private fun ownedExpiry(o:JSONObject,script:Boolean)=o.optString("comment")==RouterTags.scheduler(HotspotScripts.MONITOR) ||
+        (o.optString("comment").isBlank() && if(script)expiryScript(o) else expirySchedule(o))
+    suspend fun monitorInstalled(): Boolean {
+        val script=expiryPart("/system/script") ?: return false
+        val scheduler=expiryPart("/system/scheduler") ?: return false
+        return ownedExpiry(script,true) && ownedExpiry(scheduler,false) && expiryScript(script) &&
+            expirySchedule(scheduler) && !scheduler.optBoolean("disabled")
+    }
+    suspend fun requireCardProfile(name:String) {
+        require(listHotspotProfiles().singleOrNull{it.name==name}?.hasOurScript==true && monitorInstalled()) {
+            "Confirm the profile login script and expiry scheduler before creating or renewing cards"
         }
+    }
 
-    /** The script that ends expired cards, and the scheduler that runs it every minute. */
+    /** Refuse to overwrite similarly named components installed by another administrator. */
     suspend fun installMonitor() {
+        val script=expiryPart("/system/script")
+        val scheduler=expiryPart("/system/scheduler")
+        require(script==null || ownedExpiry(script,true)){"Expiry script belongs to another configuration"}
+        require(scheduler==null || ownedExpiry(scheduler,false)){"Expiry scheduler belongs to another configuration"}
         val policy = "read,write,policy,test"
-        val sid = findId("/system/script", HotspotScripts.MONITOR)
         val sb = JSONObject().put("name", HotspotScripts.MONITOR).put("comment",RouterTags.scheduler(HotspotScripts.MONITOR)).put("source", HotspotScripts.MONITOR_SOURCE).put("policy", policy)
-        if (sid == null) call("PUT", "/system/script", sb) else call("PATCH", "/system/script/$sid", sb)
-        val cid = findId("/system/scheduler", HotspotScripts.MONITOR)
+        if(script==null)call("PUT","/system/script",sb) else call("PATCH","/system/script/"+script.getString(".id"),sb)
         val cb = JSONObject().put("name", HotspotScripts.MONITOR).put("comment",RouterTags.scheduler(HotspotScripts.MONITOR)).put("on-event", HotspotScripts.MONITOR)
             .put("interval", "1m").put("disabled", "no").put("policy", policy).put("start-time", "00:00:00")
-        if (cid == null) call("PUT", "/system/scheduler", cb) else call("PATCH", "/system/scheduler/$cid", cb)
+        if(scheduler==null)call("PUT","/system/scheduler",cb) else call("PATCH","/system/scheduler/"+scheduler.getString(".id"),cb)
+        require(monitorInstalled()){"Expiry installation not confirmed"}
     }
 
     suspend fun removeMonitor() {
-        findId("/system/scheduler", HotspotScripts.MONITOR)?.let { call("DELETE", "/system/scheduler/$it") }
-        findId("/system/script", HotspotScripts.MONITOR)?.let { call("DELETE", "/system/script/$it") }
+        require(listCards().none{!it.expired}){"Managed cards still depend on expiry"}
+        val script=expiryPart("/system/script")
+        val scheduler=expiryPart("/system/scheduler")
+        require(script==null || ownedExpiry(script,true)){"Expiry script belongs to another configuration"}
+        require(scheduler==null || ownedExpiry(scheduler,false)){"Expiry scheduler belongs to another configuration"}
+        scheduler?.let{call("DELETE","/system/scheduler/"+it.getString(".id"))}
+        script?.let{call("DELETE","/system/script/"+it.getString(".id"))}
     }
 
     /**
@@ -1439,7 +1537,7 @@ class RouterApi(
 
     // ---- cards ---------------------------------------------------------------------------
 
-    suspend fun manageHs(row:HsEntry,session:Boolean,action:String,value:String):HotspotCard? {
+    suspend fun manageHs(row:HsEntry,session:Boolean,action:String,value:String,archive:(HotspotCard)->Unit):HotspotCard? {
         require(row.id.matches(Regex("[*][a-fA-F0-9]+")))
         val users="/ip/hotspot/user"
         val active="/ip/hotspot/active"
@@ -1452,16 +1550,42 @@ class RouterApi(
                 return null
             }
         }
-        val id=if(session) (findId(users,row.name) ?: error(tr("Local account not found"))) else row.id
+        val id=if(session) (objects(call("GET","$users?name="+enc(row.name))).filter{it.optString("name")==row.name && !it.optBoolean("default")}.singleOrNull()?.optString(".id") ?: error(tr("Local account not found"))) else row.id
+        require(id.matches(Regex("[*][a-fA-F0-9]+")))
         val path="$users/$id"
         val o=JSONObject(call("GET",path))
         require(o.optString("name")==row.name && !o.optBoolean("default"))
+        require(o.optString(".id")==id){"Account identity changed"}
+        if(!session)require(row.rawComment==o.optString("comment") && row.email==o.optString("email") &&
+            row.profile==o.optString("profile") && row.disabled==o.optBoolean("disabled")){"Account changed; refresh the list"}
         val card=toCard(o)
         val email=o.optString("email")
+        val managed=CardCodec.isCard(email)
+        if(managed && action!="Share / print")require(!hasAmbiguousMetadata(card.comment)){"Card metadata needs review"}
+        suspend fun archiveLive(allowFirstUse:Boolean=false){
+            if(!managed)return
+            val all=listCards()
+            val live=all.singleOrNull{it.id==card.id && it.name==card.name} ?: error("Card changed; refresh the list")
+            val key=cardSaleKey(live)
+            val cid=cardIdentity(live.comment)?.first
+            require(all.count{cardSaleKey(it)==key || cid!=null && cardIdentity(it.comment)?.first==cid}==1){"Duplicate card identity; review before editing"}
+            require(live.email==card.email && live.profile==card.profile &&
+                (live.comment==card.comment && live.state==card.state ||
+                 allowFirstUse && card.state==CardState.NEW && cardIdentity(live.comment)==cardIdentity(card.comment) &&
+                 live.batch==card.batch && live.price==card.price)){"Card changed; refresh the list"}
+            archive(live)
+        }
         val changes=JSONObject()
         suspend fun kick(){
-            for(item in objects(call("GET","$active?user="+enc(row.name))))
-                if(item.optString("user")==row.name) call("DELETE","$active/"+item.getString(".id"))
+            for(item in objects(call("GET","$active?user="+enc(row.name)))) {
+                if(item.optString("user")!=row.name)continue
+                val activeId=item.getString(".id")
+                require(activeId.matches(Regex("[*][a-fA-F0-9]+")))
+                val current=JSONObject(call("GET","$active/$activeId"))
+                require(current.optString("user")==row.name && current.optString("address")==item.optString("address") &&
+                    current.optString("mac-address")==item.optString("mac-address")){"Session changed; refresh the list"}
+                call("DELETE","$active/$activeId")
+            }
         }
         suspend fun reset(){call("POST","$users/reset-counters",JSONObject().put("numbers",id))}
         when(action){
@@ -1469,14 +1593,41 @@ class RouterApi(
                 require(CardCodec.isCard(email) && o.has("password") && card.password!="*****")
                 return card
             }
-            "Delete" -> { kick();call("DELETE",path);return null }
-            "Reset usage" -> { reset();return null }
-            "Enable" -> { require(!card.expired){tr("Extend or renew the expired card")}; changes.put("disabled","no") }
+            "Delete" -> {
+                if(managed){
+                    archiveLive()
+                    call("PATCH",path,JSONObject().put("disabled","yes"))
+                    require(JSONObject(call("GET",path)).optBoolean("disabled")){"Disable not confirmed"}
+                    kick()
+                    archiveLive(true)
+                } else kick()
+                call("DELETE",path)
+                return null
+            }
+            "Reset usage" -> {
+                require(!managed || card.state!=CardState.NEW){"Unused managed card does not need a reset"}
+                archiveLive();reset();return null
+            }
+            "Enable" -> {
+                if(managed) {
+                    requireCardProfile(card.profile)
+                    require(!card.expired && (card.state==CardState.NEW || isValidityCurrent(card,card.validity))){tr("Extend or renew the expired card")}
+                }
+                changes.put("disabled","no")
+            }
             "Disable" -> changes.put("disabled","yes")
-            "Change username" -> {require(value.isNotBlank());changes.put("name",value)}
+            "Change username" -> {
+                require(value.isNotBlank())
+                if(managed) {
+                    require(cardIdentity(card.comment)!=null){"Renew the legacy card before renaming it"}
+                    archiveLive()
+                }
+                changes.put("name",value)
+            }
             "Change password" -> {require(value.isNotEmpty());changes.put("password",value)}
             "Change profile" -> {
-                require(listHotspotProfiles().any { it.name==value && (!CardCodec.isCard(email) || it.hasOurScript) }) {tr("Check profile and login script")}
+                if(managed)requireCardProfile(value)
+                else require(listHotspotProfiles().any { it.name==value }) {tr("Check profile and login script")}
                 changes.put("profile",value)
             }
             "Data limit (MB)" -> {val n=value.toLong(); require(n in 0L..100000000L);changes.put("limit-bytes-total",n*1048576L)}
@@ -1484,25 +1635,41 @@ class RouterApi(
             "Unbind MAC" -> changes.put("mac-address","00:00:00:00:00:00")
             "New validity","Extend validity","Renew as new" -> {
                 require(CardCodec.isCard(email)){tr("Not a managed card")}
+                requireCardProfile(card.profile)
+                archiveLive()
                 val renew=action=="Renew as new"
                 val validity=if(renew) card.validity else CardCodec.changePeriod(card.validity,value,action=="Extend validity")
+                val newEmail=CardCodec.encode(validity)
                 val meta=if(email.endsWith(CardCodec.SUFFIX)) CardCodec.metadata(card.batch,card.price)
                     else Regex("<aram=[^>]*>").find(card.comment)?.value.orEmpty()
-                changes.put("email",CardCodec.encode(validity))
+                changes.put("email",newEmail)
                 if(renew) {
-                    require(card.comment.isBlank() || card.comment.startsWith("<aram=") || "first" in CardCodec.tokens(card.comment)) { "Review existing comment first" }
-                    kick()
-                    reset()
-                    changes.put("comment",meta).put("disabled","no")
+                    val newComment=CardCodec.renewalComment(card)
+                    // Stop logins before resetting. Failure keeps the account disabled for manual review.
+                    try {
+                        call("PATCH",path,JSONObject().put("disabled","yes"))
+                        require(JSONObject(call("GET",path)).optBoolean("disabled")){"Disable not confirmed"}
+                        kick()
+                        // Do not reset if first use raced with disable; archive the live cycle first.
+                        archiveLive()
+                        reset()
+                        call("PATCH",path,changes.put("comment",newComment).put("disabled","yes"))
+                        val verified=toCard(JSONObject(call("GET",path)))
+                        require(verified.name==card.name && verified.id==card.id && verified.comment==newComment &&
+                            verified.email==newEmail && verified.disabled && verified.state==CardState.NEW){"Renewal not confirmed"}
+                        call("PATCH",path,JSONObject().put("disabled","no"))
+                        val enabled=toCard(JSONObject(call("GET",path)))
+                        require(enabled.id==card.id && enabled.name==card.name && cardIdentity(enabled.comment)==cardIdentity(newComment) &&
+                            enabled.email==newEmail && !enabled.disabled){"Enable not confirmed"}
+                    } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                      catch(e:Exception){throw IllegalStateException("Renewal not confirmed. Review account status before retrying.")}
+                    return null
                 } else {
+                    require(card.state==CardState.NEW || isValidityCurrent(card,validity)) {tr("Extension must cover the elapsed period")}
                     val comment=card.comment.replace(Regex("(^| )expired=1(?= |$)"),"").trim()
                     val saved=if(email.endsWith(CardCodec.SUFFIX)) (meta+" "+comment).trim() else comment
                     if(saved!=card.comment) changes.put("comment",saved)
-                    if(card.expired) {
-                        val end=card.firstTime?.plusSeconds(rosSeconds(validity))
-                        require(end!=null && end.isAfter(java.time.LocalDateTime.now())) {tr("Extension must cover the elapsed period")}
-                        changes.put("disabled","no")
-                    }
+                    if(card.expired)changes.put("disabled","no")
                 }
             }
             else -> error("Unknown card action")
@@ -1512,50 +1679,74 @@ class RouterApi(
         return null
     }
 
-    suspend fun listCards(): List<HotspotCard> =
-        objects(call("GET", "/ip/hotspot/user?.proplist=.id,name,password,profile,email,comment,disabled,uptime"))
-            .filter { CardCodec.isCard(it.optString("email")) }
-            .map { toCard(it) }
+    private suspend fun isValidityCurrent(card:HotspotCard,validity:String):Boolean {
+        val clock=setupRead("/system/clock")
+        val now=parseRosDateTime(clock.optString("date")+" "+clock.optString("time")) ?: return false
+        val first=card.firstTime ?: return false
+        if(first.isAfter(now) || cardDuration(CardCodec.tokens(card.comment)["first"].orEmpty())?.let{it>0}!=true)return false
+        val duration=cardDuration(validity)?.takeIf{it>0} ?: return false
+        return first.plusSeconds(duration).isAfter(now)
+    }
 
-    /** Name, profile and comment only: what the background monitor needs to notice first use and expiry. */
+    private val cardFields=".id,name,password,profile,email,comment,disabled,uptime,limit-uptime,limit-bytes-total,bytes-in,bytes-out"
+    suspend fun listCards(): List<HotspotCard> =
+        objects(call("GET", "/ip/hotspot/user?.proplist="+cardFields))
+            .filter { CardCodec.isCard(it.optString("email")) }.map { toCard(it) }
+
+    /** Background monitor uses the same state as the card list, without reading credentials. */
     suspend fun cardStates(): Map<String, Pair<String, CardState>> =
-        objects(call("GET", "/ip/hotspot/user?.proplist=name,profile,email,comment"))
-            .filter { CardCodec.isCard(it.optString("email")) }
-            .associate {
-                val t = CardCodec.tokens(it.optString("comment"))
-                it.optString("name") to (it.optString("profile") to when {
-                    "expired" in t -> CardState.EXPIRED
-                    "first" in t || "at" in t -> CardState.USED
-                    else -> CardState.NEW
-                })
-            }
+        objects(call("GET", "/ip/hotspot/user?.proplist=name,profile,email,comment,uptime,bytes-in,bytes-out"))
+            .filter { CardCodec.isCard(it.optString("email")) }.map{toCard(it)}
+            .associate { it.name to (it.profile to it.state) }
 
     private fun toCard(o: JSONObject): HotspotCard {
         val comment = o.optString("comment")
         val t = CardCodec.tokens(comment)
-        val d = CardCodec.details(o.optString("email"), comment)
+        val email=o.optString("email")
+        val d = CardCodec.details(email, comment)
         return HotspotCard(
             id = o.optString(".id"), name = o.optString("name"), password = o.optString("password"),
-            profile = o.optString("profile"), disabled = o.optString("disabled") == "true", comment = comment,
+            profile = o.optString("profile"), disabled = o.optBoolean("disabled"), comment = comment,
             validity = d.first, batch = d.second, price = d.third, firstAt = t["at"].orEmpty(),
-            expired = "expired" in t, uptime = o.optString("uptime")
+            expired = t["expired"]=="1", uptime = o.optString("uptime"),email=email,
+            limitUptime=o.optString("limit-uptime"),limitBytes=o.optString("limit-bytes-total"),
+            bytesIn=o.optLong("bytes-in"),bytesOut=o.optLong("bytes-out"),passwordReadable=o.has("password") && !o.isNull("password")
         )
     }
 
-    suspend fun addCard(name: String, password: String, profile: String, validity: String, batch: String, price: String, limitUptime: String, limitBytes: String) {
-        val b = JSONObject().put("name", name).put("profile", profile).put("email", CardCodec.encode(validity))
-            .put("comment", CardCodec.metadata(batch, price))
-        if (password.isNotEmpty()) b.put("password", password)
-        if (limitUptime.isNotBlank()) b.put("limit-uptime", limitUptime)
-        if (limitBytes.isNotBlank()) b.put("limit-bytes-total", limitBytes)
-        call("PUT", "/ip/hotspot/user", b)
+    internal suspend fun addConfirmedCard(name:String,password:String,expected:CardExpectation) {
+        val path="/ip/hotspot/user"
+        suspend fun find()=objects(call("GET",path+"?name="+enc(name)+"&.proplist="+cardFields)).filter{it.optString("name")==name}
+        val before=find()
+        if(before.isNotEmpty()){
+            require(before.singleOrNull()?.let{expected.matches(toCard(it),name,password)}==true){"Card code conflicts with a router account"}
+            return
+        }
+        val b=JSONObject().put("name",name).put("profile",expected.profile).put("email",CardCodec.encode(expected.validity))
+            .put("comment",CardCodec.issuanceComment(expected.batch,expected.price,name)).put("password",password)
+        if(expected.uptime.isNotBlank())b.put("limit-uptime",expected.uptime)
+        if(expected.bytes.isNotBlank())b.put("limit-bytes-total",expected.bytes)
+        try { call("PUT",path,b) }
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){ /* response may have been lost; read, do not retry */ }
+        require(find().singleOrNull()?.let{it.has("password") && expected.matches(toCard(it),name,password)}==true) {
+            "Card creation not confirmed; reopen the saved draft"
+        }
     }
 
     suspend fun hotspotUserNames(): Set<String> =
         objects(call("GET", "/ip/hotspot/user?.proplist=name")).map { it.optString("name") }.toSet()
 
-    suspend fun deleteHotspotUser(id: String) {
-        call("DELETE", "/ip/hotspot/user/$id")
+    internal suspend fun deleteVerifiedCard(expected:HotspotCard,archive:(HotspotCard)->Unit) {
+        val live=listCards()
+        val current=live.singleOrNull{it.id==expected.id} ?: error("Card no longer exists")
+        require(current.name==expected.name && current.comment==expected.comment && current.email==expected.email &&
+            current.profile==expected.profile && current.disabled==expected.disabled && current.state==expected.state){"Card changed; refresh the list"}
+        val cid=cardIdentity(current.comment)?.first
+        require(current.expired && current.disabled && current.id.matches(Regex("[*][a-fA-F0-9]+")) &&
+            live.count{cardSaleKey(it)==cardSaleKey(current) || cid!=null && cardIdentity(it.comment)?.first==cid}==1){"Expired card status or identity needs review"}
+        archive(current)
+        call("DELETE","/ip/hotspot/user/"+current.id)
     }
 
     suspend fun listBindings(): List<Binding> = objects(call("GET", "/ip/hotspot/ip-binding")).map {
@@ -1619,8 +1810,8 @@ class RouterApi(
     }
 
     /** Unknown DHCP servers reported by the alerts that are on right now, with their ports. */
-    suspend fun rogueDhcp(): List<RogueDhcp> {
-        val guards = try { listDhcpGuards() } catch (e: RouterException) { return emptyList() }
+    suspend fun rogueDhcp(requireReadable:Boolean=false): List<RogueDhcp> {
+        val guards = try { listDhcpGuards() } catch (e: RouterException) { if(requireReadable)throw e else return emptyList() }
         val found = guards.filter { !it.disabled }.flatMap { g -> g.unknown.map { g.iface to it } }
         if (found.isEmpty()) return emptyList()
         val ports = bridgePorts()

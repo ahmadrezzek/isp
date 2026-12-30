@@ -64,15 +64,30 @@ export function cleanName(v, max = 60) {
 
 // ---- a small limiter, in memory ------------------------------------------------------
 export class Limiter {
-  constructor(max, windowMs) { this.max = max; this.windowMs = windowMs; this.hits = new Map(); }
-  #fresh(key, now) {
-    const l = (this.hits.get(key) ?? []).filter((t) => now - t < this.windowMs);
-    this.hits.set(key, l);
+  constructor(max, windowMs, maxKeys=10000) {
+    this.max=Math.max(1,Math.trunc(max)||1);this.windowMs=windowMs;this.maxKeys=maxKeys;this.hits=new Map();
+  }
+  #fresh(key,now){
+    const l=(this.hits.get(key)??[]).filter(t=>now-t<this.windowMs);
+    if(l.length)this.hits.set(key,l);else this.hits.delete(key);
     return l;
   }
-  blocked(key, now = Date.now()) { return this.#fresh(key, now).length >= this.max; }
-  hit(key, now = Date.now()) { this.#fresh(key, now).push(now); }
-  clear(key) { this.hits.delete(key); }
+  #room(now){
+    if(this.hits.size<this.maxKeys)return true;
+    for(const key of this.hits.keys())this.#fresh(key,now);
+    return this.hits.size<this.maxKeys;
+  }
+  blocked(key,now=Date.now()){
+    const l=this.#fresh(key,now);
+    return l.length>=this.max || (!l.length&&!this.#room(now));
+  }
+  hit(key,now=Date.now()){
+    const l=this.#fresh(key,now);
+    if(!l.length&&!this.#room(now))return;
+    if(l.length<this.max)l.push(now);
+    this.hits.set(key,l);
+  }
+  clear(key){this.hits.delete(key);}
 }
 
 /** The tunnel address for a router number: base 10.99.0.0 and number 300 give 10.99.1.44. */

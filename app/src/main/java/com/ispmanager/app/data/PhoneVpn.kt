@@ -25,6 +25,9 @@ object PhoneVpn {
     }
 
     @Volatile private var backend: GoBackend? = null
+    // Process-local proof that the current server session registered this key. Never trust a
+    // config cached by an old APK or an earlier session to establish a fresh remote tunnel.
+    @Volatile private var registeredToken: String? = null
 
     private fun backend(context: Context): GoBackend =
         backend ?: synchronized(this) {
@@ -34,32 +37,38 @@ object PhoneVpn {
     fun isUp(context: Context): Boolean =
         try { backend(context).getState(PhoneTunnel) == Tunnel.State.UP } catch (e: Exception) { false }
 
-    /** Registers this phone with the server on first use, then brings the tunnel up. */
+    internal fun isUpForSession(context:Context,session:Session):Boolean =
+        session.token?.let{it==registeredToken && isUp(context)}==true
+
+    /** Establish or retain a tunnel only after registering against this device's current session. */
     @Synchronized
     fun up(context: Context, session: Session) {
         val token = session.token ?: throw ServerException("Sign in again")
+        val account=session.accountId.takeIf{it>0}?:throw ServerException("Sign in again")
+        fun current()=session.token==token && session.accountId==account && session.hasActiveLicence()
+        if(!current())throw ServerException("Sign in again")
+        if (registeredToken == token && isUp(context)) return
+        if (isUp(context)) down(context)
         var priv = session.vpnPrivateKey
-        var info = session.vpnInfo?.let { JSONObject(it) }
-        if (priv == null || info == null) {
-            // Persist the key before contacting the hub. A lost reply must retry the same public key,
-            // not allocate a new peer and leak a tunnel address.
-            val kp = if (priv == null) KeyPair() else KeyPair(Key.fromBase64(priv))
-            if (priv == null) {
-                if(session.token!=token)throw ServerException("Sign in again")
-                priv = kp.privateKey.toBase64()
-                session.vpnInfo = null
-                session.vpnPrivateKey = priv
-            }
-            info = ServerApi.registerVpn(token, kp.publicKey.toBase64())
-            if(session.token!=token)throw ServerException("Sign in again")
-            session.vpnInfo = info.toString()
+        val kp = if (priv == null) KeyPair() else KeyPair(Key.fromBase64(priv))
+        if (priv == null) {
+            if(!current())throw ServerException("Sign in again")
+            // Persist the key before requesting an address. A lost reply must retry the same key.
+            priv = kp.privateKey.toBase64()
+            session.vpnInfo = null
+            session.vpnPrivateKey = priv
         }
-        if(session.token!=token)throw ServerException("Sign in again")
-        backend(context).setState(PhoneTunnel, Tunnel.State.UP, buildConfig(priv!!, info!!))
+        val info = ServerApi.registerVpn(token, kp.publicKey.toBase64())
+        if(!current())throw ServerException("Sign in again")
+        session.vpnInfo = info.toString()
+        backend(context).setState(PhoneTunnel, Tunnel.State.UP, buildConfig(priv!!, info))
+        if(!current()){down(context);throw ServerException("Sign in again")}
+        registeredToken = token
     }
 
     @Synchronized
     fun down(context: Context) {
+        registeredToken = null
         backend(context).setState(PhoneTunnel, Tunnel.State.DOWN, null)
     }
 

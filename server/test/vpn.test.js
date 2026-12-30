@@ -58,7 +58,7 @@ describe('RouterOS adapter against a pretend hub', () => {
   let hub, wg;
   before(async () => {
     hub = await fakeHub();
-    wg = new RouterOsAdapter({ wgRouterosUrl: hub.url, wgRouterosUser: 'api', wgRouterosPassword: 'pw', wgRouterosFingerprint: '', wgInterface: 'wg-isp' });
+    wg = new RouterOsAdapter({ wgRouterosUrl: hub.url, wgRouterosUser: 'api', wgRouterosPassword: 'pw', wgRouterosFingerprint: '', wgRouterosAllowHttp:true, wgInterface: 'wg-isp' });
   });
   after(() => new Promise((resolve) => hub.server.close(resolve)));
   beforeEach(() => { hub.state.peers.length = 0; hub.state.rules.length = 0; hub.state.log.length = 0; });
@@ -153,7 +153,8 @@ async function client({ licence = 30, router = true } = {}) {
   const auth = { Authorization: `Bearer ${token}` };
   let r = null;
   if (router) r = (await call('POST', '/routers', { serial: `VPNRTR${String(n).padStart(4, '0')}`, name: 'r' }, auth)).body;
-  return { id, email, auth, router: r, licenceId, register: (k) => call('POST', '/account/vpn', { public_key: k }, auth) };
+  const device=db.prepare("SELECT * FROM devices WHERE account_id=?").get(id);
+  return { id, email, auth, device, router: r, licenceId, register: (k) => call('POST', '/account/vpn', { public_key: k }, auth) };
 }
 
 const peers = (accountId) => db.prepare('SELECT * FROM vpn_peers WHERE account_id = ? ORDER BY id').all(accountId);
@@ -216,9 +217,9 @@ describe('registering a phone', () => {
     };
     const v = createVpnAccess(db, cfg, hub, { error() {} });
     const account = { id: c.id, email: c.email };
-    const first = v.register(account, key(15));
+    const first = v.register(account, key(15), c.device);
     await entered;
-    const second = v.register(account, key(15));
+    const second = v.register(account, key(15), c.device);
     await new Promise(resolve => setImmediate(resolve));
     const overlappingCalls = calls;
     release();
@@ -241,11 +242,115 @@ describe('registering a phone', () => {
     const broken = new NoneAdapter();
     broken.addPeer = async () => { throw new Error('hub down'); };
     const v = createVpnAccess(db, cfg, broken, { error() {} });
-    const r = await v.register({ id: c.id, email: c.email }, key(14));
+    const r = await v.register({ id: c.id, email: c.email }, key(14), c.device);
     assert.equal(r.status, 502);
     assert.equal(peers(c.id).length, 0);
-    const ok = await vpn.register({ id: c.id, email: c.email }, key(14));
+    const ok = await vpn.register({ id: c.id, email: c.email }, key(14), c.device);
     assert.equal(ok.status, 200);
+  });
+});
+
+describe('device-bound VPN entitlement', () => {
+  const secondDevice = async c => {
+    const login=await call('POST','/auth/login',{email:c.email,password:'password123',client_id:'second',device_name:'Second'});
+    assert.equal(login.status,200);
+    const auth={Authorization:`Bearer ${login.body.token}`};
+    return {auth,device:db.prepare("SELECT * FROM devices WHERE account_id=? AND client_id='second'").get(c.id),register:k=>call('POST','/account/vpn',{public_key:k},auth)};
+  };
+  test('logging out one phone immediately revokes only its tunnel and frees its address',async()=>{
+    const c=await client(), d=await secondDevice(c);
+    const first=await c.register(key(60)), second=await d.register(key(61));
+    assert.equal(first.status,200); assert.equal(second.status,200);
+    assert.notEqual(first.body.tunnel_ip,second.body.tunnel_ip);
+    assert.equal((await call('DELETE','/auth/device',undefined,c.auth)).status,200);
+    assert.ok(!wg.peers.has(key(60)) && wg.peers.has(key(61)));
+    assert.ok(!wg.access.has(first.body.tunnel_ip));
+    assert.equal(peers(c.id).length,1);
+    assert.equal((await c.register(key(60))).status,401);
+    await vpn.reconcile(); assert.ok(!wg.peers.has(key(60)));
+  });
+  test('owner termination and password reset revoke device keys without affecting another account',async()=>{
+    const email='vpn-device-owner@example.com';
+    const secret=createOwner(db,cfg,email,'owner-password-123').secret;
+    const login=await call('POST','/owner/api/login',{email,password:'owner-password-123',code:totpAt(secret,Date.now())});
+    const auth={Cookie:login.headers.get('set-cookie').split(';')[0]};
+    const c=await client(), d=await secondDevice(c), other=await client();
+    await c.register(key(62)); await d.register(key(63)); await other.register(key(64));
+    assert.equal((await call('POST',`/owner/api/accounts/${c.id}/end-session`,{device:c.device.id},auth)).status,200);
+    assert.ok(!wg.peers.has(key(62)) && wg.peers.has(key(63)));
+    assert.equal((await call('POST',`/owner/api/accounts/${c.id}/password`,{password:'new-password-123'},auth)).status,200);
+    assert.ok(!wg.peers.has(key(63)) && wg.peers.has(key(64)));
+    assert.equal((await d.register(key(63))).status,401);
+  });
+  test('token rotation invalidates previous VPN, and the new session can re-register the existing key',async()=>{
+    const c=await client(); await c.register(key(65));
+    const login=await call('POST','/auth/login',{email:c.email,password:'password123',client_id:'d',device_name:'T'});
+    assert.equal(login.status,200); await vpn.idle();
+    assert.ok(!wg.peers.has(key(65)));
+    assert.equal((await c.register(key(65))).status,401);
+    const r=await call('POST','/account/vpn',{public_key:key(65)},{Authorization:`Bearer ${login.body.token}`});
+    assert.equal(r.status,200); assert.ok(wg.peers.has(key(65)));
+  });
+  test('one peer per device; rotation reclaims the old key and never shares a live key with another device',async()=>{
+    const c=await client(), d=await secondDevice(c);
+    const first=await c.register(key(66)); assert.equal(first.status,200);
+    assert.equal((await d.register(key(66))).status,409);
+    const second=await c.register(key(67)); assert.equal(second.status,200);
+    assert.equal(first.body.tunnel_ip,second.body.tunnel_ip);
+    assert.ok(!wg.peers.has(key(66)) && wg.peers.has(key(67)));
+    assert.equal(peers(c.id).length,1);
+  });
+  test('failed revocation retains the address until the hub confirms removal',async()=>{
+    const c=await client({router:false}); const hub=new NoneAdapter();
+    const v=createVpnAccess(db,cfg,hub,{error(){}});
+    await v.register({id:c.id},key(68),c.device);
+    const address=peers(c.id)[0].tunnel_ip;
+    const remove=hub.removePeer.bind(hub); let fail=true;
+    hub.removePeer=async args=>{if(fail)throw Error('offline');return remove(args)};
+    db.prepare('DELETE FROM devices WHERE id=?').run(c.device.id);
+    await v.sweep(); assert.equal(peers(c.id)[0].tunnel_ip,address);
+    assert.ok(hub.peers.has(key(68))); assert.notEqual(v.allocate(),address);
+    assert.equal((await v.register({id:c.id},key(68),c.device)).status,401);
+    fail=false; await v.sweep(); assert.equal(peers(c.id).length,0);
+    assert.ok(!hub.peers.has(key(68)));
+  });
+  test('logout reports pending hub revocation, and a queued sweep finishes it',async()=>{
+    const c=await client(); const registered=await c.register(key(71));assert.equal(registered.status,200);
+    const remove=wg.removePeer.bind(wg);wg.removePeer=async args=>{if(args.publicKey===key(71))throw Error('hub temporarily unavailable');return remove(args)};
+    try {
+      const r=await call('DELETE','/auth/device',undefined,c.auth);
+      assert.equal(r.status,200);assert.equal(r.body.vpn_pending,true);
+      assert.ok(wg.peers.has(key(71)));assert.ok(!wg.access.has(registered.body.tunnel_ip));
+      assert.equal((await c.register(key(71))).status,401);
+    } finally {wg.removePeer=remove;}
+    await vpn.sweep();assert.ok(!wg.peers.has(key(71)));assert.equal(peers(c.id).length,0);
+  });
+  test('key rotation cannot reserve another address while previous removal fails',async()=>{
+    const c=await client(), hub=new NoneAdapter(),v=createVpnAccess(db,cfg,hub,{error(){}});
+    const first=await v.register({id:c.id},key(72),c.device);assert.equal(first.status,200);
+    const remove=hub.removePeer.bind(hub);hub.removePeer=async()=>{throw Error('down')};
+    assert.equal((await v.register({id:c.id},key(73),c.device)).status,502);
+    assert.equal(peers(c.id).length,1);assert.ok(!hub.peers.has(key(73)));
+    hub.removePeer=remove;
+    const next=await v.register({id:c.id},key(73),c.device);assert.equal(next.status,200);
+    assert.equal(next.tunnelIp,first.tunnelIp);assert.ok(!hub.peers.has(key(72)));
+  });
+  test('logout during a delayed hub grant does not leave the key authorized',async()=>{
+    const c=await client({router:false}), hub=new NoneAdapter();
+    let resume, entered; const wait=new Promise(r=>resume=r), started=new Promise(r=>entered=r);
+    const add=hub.addPeer.bind(hub);hub.addPeer=async p=>{entered();await wait;return add(p)};
+    const v=createVpnAccess(db,cfg,hub,{error(){}});
+    const reg=v.register({id:c.id},key(69),c.device);await started;
+    db.prepare('DELETE FROM devices WHERE id=?').run(c.device.id);
+    resume();assert.equal((await reg).status,401);
+    assert.ok(!hub.peers.has(key(69)));assert.equal(peers(c.id).length,0);
+  });
+  test('legacy unbound keys are removed, then the authenticated app may register its key again',async()=>{
+    const c=await client({router:false});const k=key(70),ip=vpn.allocate();
+    db.prepare('INSERT INTO vpn_peers(account_id,public_key,tunnel_ip,created_at,on_hub) VALUES(?,?,?,?,1)').run(c.id,k,ip,nowIso());
+    wg.peers.set(k,{tunnelIp:ip});await vpn.sweep();
+    assert.ok(!wg.peers.has(k));assert.equal(peers(c.id).length,0);
+    assert.equal((await c.register(k)).status,200);assert.equal(peers(c.id)[0].device_id,c.device.id);
   });
 });
 
@@ -267,7 +372,7 @@ describe('a phone reaches only its own routers', () => {
     const r = (await call('POST', '/routers', { serial: 'VPNLATE0001', name: 'late' }, c.auth)).body;
     await vpn.idle();
     assert.deepEqual([...wg.access.get(phone)], [r.tunnel_ip]);
-    await call('DELETE', `/routers/${r.id}`, undefined, c.auth);
+    await call('DELETE', `/routers/${r.id}`, {expected_revision:(await call('GET',`/routers/${r.id}`,undefined,c.auth)).body.identity_revision}, c.auth);
     await vpn.idle();
     assert.equal(wg.access.get(phone), undefined);
   });
@@ -276,7 +381,7 @@ describe('a phone reaches only its own routers', () => {
     const quiet = new NoneAdapter();
     const v = createVpnAccess(db, { ...cfg, wgFirewall: false }, quiet);
     const c = await client();
-    await v.register({ id: c.id, email: c.email }, key(23));
+    await v.register({ id: c.id, email: c.email }, key(23), c.device);
     await v.sync(c.id);
     assert.equal(quiet.access.size, 0);
     assert.equal(quiet.peers.size, 1);
@@ -313,7 +418,7 @@ describe('access ends with the licence and comes back with it', () => {
     assert.equal((await c.register(key(31))).body.tunnel_ip, phone);
   });
 
-  test('disabling the account in the owner panel takes the phone off at once, enabling brings it back', async () => {
+  test('disabling the account revokes the phone; enabling requires a fresh sign-in', async () => {
     const ownerCfg = cfg;
     const secret = createOwner(db, ownerCfg, 'vpn-owner@example.com', 'owner-password-123').secret;
     const login = await call('POST', '/owner/api/login', { email: 'vpn-owner@example.com', password: 'owner-password-123', code: totpAt(secret, Date.now()) });
@@ -328,7 +433,8 @@ describe('access ends with the licence and comes back with it', () => {
     const on = await call('POST', `/owner/api/accounts/${c.id}/disabled`, { disabled: false }, { Cookie: cookie });
     assert.equal(on.status, 200);
     await vpn.idle();
-    assert.equal(wg.peers.has(key(32)), true);
+    assert.equal(wg.peers.has(key(32)), false);
+    assert.equal(db.prepare("SELECT count(*) n FROM devices WHERE account_id=?").get(c.id).n,0);
   });
 
   test('a sweep with nothing to do makes no calls to the hub', async () => {
@@ -337,7 +443,7 @@ describe('access ends with the licence and comes back with it', () => {
     for (const m of ['addPeer', 'removePeer', 'setAccess']) { const f = counted[m].bind(counted); counted[m] = (...a) => { calls.push(m); return f(...a); }; }
     const v = createVpnAccess(db, cfg, counted);
     const c = await client();
-    await v.register({ id: c.id, email: c.email }, key(33));
+    await v.register({ id: c.id, email: c.email }, key(33), c.device);
     calls.length = 0;
     await v.sweep(); await v.sweep();
     assert.deepEqual(calls, []);
@@ -367,7 +473,7 @@ describe('when the hub fails', () => {
     const errors = [];
     const v = createVpnAccess(db, cfg, flaky, { error: (m) => errors.push(m) });
     const c = await client();
-    const phone = (await v.register({ id: c.id, email: c.email }, key(40))).tunnelIp;
+    const phone = (await v.register({ id: c.id, email: c.email }, key(40), c.device)).tunnelIp;
     expire(c.licenceId);
     order.length = 0;
     await v.sweep();
@@ -388,7 +494,7 @@ describe('when the hub fails', () => {
     flaky.addPeer = async (a) => { if (fail) throw new Error('hub down'); return addPeer(a); };
     const v = createVpnAccess(db, cfg, flaky, { error() {} });
     const c = await client();
-    await v.register({ id: c.id, email: c.email }, key(41));
+    await v.register({ id: c.id, email: c.email }, key(41), c.device);
     expire(c.licenceId); await v.sweep();
     // Renewed directly in the database, so only this test's own instance reacts to it.
     db.prepare('UPDATE licences SET expires_at = ? WHERE id = ?').run(new Date(Date.now() + 30 * 86_400_000).toISOString(), c.licenceId);
@@ -402,8 +508,8 @@ describe('when the hub fails', () => {
     const fresh = new NoneAdapter();
     const v = createVpnAccess(db, cfg, fresh);
     const good = await client(); const lapsed = await client();
-    await v.register({ id: good.id, email: good.email }, key(42));
-    await v.register({ id: lapsed.id, email: lapsed.email }, key(43));
+    await v.register({ id: good.id, email: good.email }, key(42), good.device);
+    await v.register({ id: lapsed.id, email: lapsed.email }, key(43), lapsed.device);
     expire(lapsed.licenceId);
     const rebuilt = new NoneAdapter();
     rebuilt.peers.set(key(43), { tunnelIp: 'x', comment: 'left over' });
@@ -418,12 +524,14 @@ describe('when the hub fails', () => {
 describe('addresses', () => {
   test('the lowest free address is used and an address in use is never handed out twice', async () => {
     const c = await client({ router: false });
+    const d = await client({ router: false });
     const a = (await c.register(key(50))).body.tunnel_ip;
-    const b = (await c.register(key(51))).body.tunnel_ip;
+    const b = (await d.register(key(51))).body.tunnel_ip;
     assert.notEqual(a, b);
-    db.prepare('DELETE FROM vpn_peers WHERE public_key = ?').run(key(50)); // as if its account had been deleted
-    const next = (await c.register(key(52))).body.tunnel_ip;
-    assert.equal(next, a, 'the freed address is reused');
+    assert.equal((await call('DELETE','/auth/device',undefined,c.auth)).status,200);
+    const e = await client({ router: false });
+    const next = (await e.register(key(52))).body.tunnel_ip;
+    assert.equal(next, a, 'the freed address is reused after confirmed removal');
     assert.notEqual(next, b, 'and the one still in use is not');
   });
 
@@ -434,7 +542,7 @@ describe('addresses', () => {
     for (let i = 2; i <= 251; i++) {
       db.prepare('INSERT INTO vpn_peers (account_id, public_key, tunnel_ip, created_at) VALUES (?, ?, ?, ?)').run(c.id, `fill${i}`, `10.98.200.${i}`, nowIso());
     }
-    const r = await v.register({ id: c.id, email: c.email }, key(53));
+    const r = await v.register({ id: c.id, email: c.email }, key(53), c.device);
     assert.equal(r.status, 503);
   });
 });
@@ -451,9 +559,11 @@ describe('older databases', () => {
         INSERT INTO vpn_peers (account_id, public_key, tunnel_ip, created_at) VALUES (1, 'k', '10.99.200.2', 'now');`);
       old.close();
       const upgraded = openDb(path);
-      const row = upgraded.prepare('SELECT on_hub, access_sig FROM vpn_peers').get();
+      const row = upgraded.prepare('SELECT on_hub, access_sig, device_id, session_hash FROM vpn_peers').get();
       assert.equal(row.on_hub, 1);
       assert.equal(row.access_sig, null);
+      assert.equal(row.device_id,null); assert.equal(row.session_hash,null);
+      assert.equal(upgraded.prepare("SELECT count(*) n FROM vpn_bound_peers").get().n,0);
       upgraded.close();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

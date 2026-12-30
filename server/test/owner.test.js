@@ -93,7 +93,7 @@ describe('owner login', () => {
   });
 
   test('right password and code open a session cookie', async () => {
-    const r = await call('POST', '/owner/api/login', { email: OWNER_EMAIL, password: OWNER_PASS, code: totpAt(secret, Date.now()) });
+    const r = await call('POST', '/owner/api/login', { email: OWNER_EMAIL, password: OWNER_PASS, code: totpAt(secret, Date.now()-30000) });
     assert.equal(r.status, 200, r.text);
     const setCookie = r.headers.get('set-cookie');
     assert.match(setCookie, /owner_sid=/);
@@ -419,7 +419,7 @@ describe('routers and client activity', () => {
     const missing = await call('DELETE', '/owner/api/routers/999999', undefined, { Cookie: ownerCookie });
     assert.equal(missing.status, 404);
 
-    const r = await call('DELETE', `/owner/api/routers/${routerId}`, undefined, { Cookie: ownerCookie });
+    const r = await call('DELETE', `/owner/api/routers/${routerId}`, {expected_revision:before.body.find(x=>x.id===routerId).identity_revision}, { Cookie: ownerCookie });
     assert.equal(r.status, 200, r.text);
 
     const after = await call('GET', '/routers', undefined, { Authorization: `Bearer ${clientToken}` });

@@ -106,12 +106,14 @@ object RouterSetup {
             val known=if(https && port==input.savedPort) input.savedPin else null
             val conn=RouterConn(id="setup",name="",host=input.host.trim(),port=port,
                 username=input.adminUser.trim(),password=input.adminPassword,useHttps=https,certFingerprint=known)
-            val api=RouterApi(conn,readSeconds=120,connectSeconds=input.policy.timeout.toLong())
+            val api=RouterApi(conn,readSeconds=120,connectSeconds=input.policy.timeout.toLong(),allowPlainHttp=input.allowPlainHttp)
             attempts.add((if(https)"HTTPS" else "HTTP")+":$port")
             try {
                 api.verifySetupResource()
                 return api
-            } catch(e:RouterException) {
+            } catch(e:VerifyHttps){throw e}
+            catch(e:RouterTlsFailure){throw e}
+            catch(e:RouterException) {
                 if(known!=null && api.seenFingerprint?.equals(known,ignoreCase=true)==false)
                     throw SetupFailure(tr("Router certificate mismatch."))
                 when(e.code) {
@@ -127,7 +129,7 @@ object RouterSetup {
             for(p in setupHttpsPorts(input.httpsPort)) attempt(true,p)?.let { return it }
         }
         if(method!=SetupMethod.HTTPS) {
-            if(register==null && !privateSetupHost(input.host)) throw SetupFailure(tr("HTTPS unavailable. Connect to the private LAN and check www-ssl in WinBox."))
+            if(!privateSetupHost(input.host)) throw SetupFailure(tr("HTTPS unavailable. Connect to the private LAN and check www-ssl in WinBox."))
             if(!input.allowPlainHttp) throw SetupNeeds(SetupNeeds.Kind.PlainHttp,tr("Allow unencrypted setup only on a trusted network or VPN."))
             if(method==SetupMethod.Auto || method==SetupMethod.HTTP)
                 attempt(false,if(method==SetupMethod.HTTP)input.httpsPort?:80 else 80)?.let { return it }
@@ -155,9 +157,9 @@ object RouterSetup {
         throw SetupFailure(tr("Could not reach the router.")+" "+attempts.joinToString(" · "))
     }
 
-    private suspend fun limitedProblem(conn: RouterConn): String? =
+    private suspend fun limitedProblem(conn: RouterConn,allowPlainHttp:Boolean): String? =
         try {
-            val api = RouterApi(conn, readSeconds = 60, connectSeconds = 6)
+            val api = RouterApi(conn, readSeconds = 60, connectSeconds = 6,allowPlainHttp=allowPlainHttp)
             api.systemSummary()
             if (api.runSelfTest().isEmpty()) tr("The router did not confirm the app's test script.") else null
         } catch (e: RouterException) {
@@ -244,10 +246,10 @@ object RouterSetup {
             }
             val adminConn = adminApi.connection()
             val limited = adminConn.copy(username = APP_USER, password = appPassword)
-            val problem = limitedProblem(limited)
+            val problem = limitedProblem(limited,input.allowPlainHttp)
             if (problem != null) throw SetupFailure(tr("The app user cannot run scripts: %s", problem))
             within(tr("Cannot prepare temporary VPN access")) {
-                RouterApi(limited, 30, 6).ensureTempSweeper()
+                RouterApi(limited, 30, 6,allowPlainHttp=input.allowPlainHttp).ensureTempSweeper()
             }
             report(step, StepState.Done, APP_USER)
 
@@ -370,6 +372,10 @@ object RouterSetup {
             report(step, StepState.Done, tr("Connected, certificate verified"))
             if(!ident.serial.isNullOrBlank()) session.rememberBoard(seen,serial)
             return finalConn.copy(certFingerprint = seen)
+        } catch(e:VerifyHttps) {
+            if(step!=SetupStep.Connect)throw SetupFailure(tr("Router certificate mismatch."))
+            report(step,StepState.Warning,"HTTPS")
+            throw e
         } catch(e:VerifySsh) {
             report(step,StepState.Warning,"SSH")
             throw e

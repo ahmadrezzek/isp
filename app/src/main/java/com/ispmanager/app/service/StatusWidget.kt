@@ -36,19 +36,30 @@ class StatusWidget:AppWidgetProvider(){
         edit.apply()
     }
     companion object {
-        fun publish(ctx:Context,key:String,online:Int?,total:Int,offline:Int?,down:Int?,speed:Pair<Long,Long>?,monitor:Boolean=false) {
-            val prefs=ctx.widgetPrefs()
-            val now=System.currentTimeMillis()
-            val edit=prefs.edit()
-            val old=prefs.getString("values$key","").orEmpty().split(",")
-            val recent=monitor && speed==null && now-prefs.getLong("speed$key",0L) in 0L..30000L
-            if(monitor && speed!=null)edit.putLong("speed$key",0L)
-            if(!monitor)edit.putLong("speed$key",if(speed==null)0L else now)
-            val rx=if(recent)old.getOrNull(4)?.toLongOrNull() else speed?.first
-            val tx=if(recent)old.getOrNull(5)?.toLongOrNull() else speed?.second
-            edit.putString("values$key",listOf(online,total,offline,down,rx,tx).joinToString(","))
-                .putLong("time$key",System.currentTimeMillis()).putBoolean("failed$key",false).apply()
-            refresh(ctx)
+        private val writeLock=Any()
+        fun publish(ctx:Context,key:String,online:Int?,total:Int,offline:Int?,down:Int?,speed:Pair<Long,Long>?,
+                    monitor:Boolean=false,scope:String=ctx.accountFile("widget_v2"),current:()->Boolean={true}) {
+            synchronized(writeLock){
+                if(scope!=ctx.accountFile("widget_v2") || !current())return
+                val prefs=ctx.getSharedPreferences(scope,0)
+                val binding=runCatching{ConnectionStore(ctx).loadAll().singleOrNull{it.id==key}?.let(::widgetBinding)}.getOrNull() ?: return
+                val now=System.currentTimeMillis()
+                val measured=speed?.takeIf{it.first>=0 && it.second>=0}
+                // A background sample from another route or an unmeasured speed must not be reused.
+                if(!current() || scope!=ctx.accountFile("widget_v2"))return
+                prefs.edit().putString("values$key",listOf(online,total,offline,down,measured?.first,measured?.second).joinToString(","))
+                    .putLong("time$key",now).putLong("speed$key",if(measured==null)0L else now).putString("binding$key",binding)
+                    .putBoolean("failed$key",false).putBoolean("unavailable$key",false).apply()
+            }
+            if(scope==ctx.accountFile("widget_v2") && current())refresh(ctx)
+        }
+        fun unavailable(ctx:Context,key:String,scope:String,failed:Boolean) {
+            synchronized(writeLock){
+                if(scope!=ctx.accountFile("widget_v2"))return
+                ctx.getSharedPreferences(scope,0).edit().putBoolean("unavailable$key",true)
+                    .putBoolean("failed$key",failed).putLong("speed$key",0L).apply()
+            }
+            if(scope==ctx.accountFile("widget_v2"))refresh(ctx)
         }
         fun refresh(context:Context){
             val m=AppWidgetManager.getInstance(context)
@@ -58,10 +69,12 @@ class StatusWidget:AppWidgetProvider(){
             val v=RemoteViews(ctx.packageName,R.layout.widget_status)
             val p=ctx.widgetPrefs()
             val router=runCatching {
-                if(Session(ctx).token==null) null else {
+                val session=Session(ctx)
+                if(!session.hasActiveLicence()) null else {
                     val store=ConnectionStore(ctx)
                     val key=p.getString("router$id",store.loadActiveId())
-                    store.loadAll().firstOrNull{it.id==key}
+                    store.loadAll().singleOrNull{it.id==key && it.useHttps &&
+                        !it.certFingerprint.isNullOrBlank() && session.permitsRouter(it)}
                 }
             }.getOrNull()
             val key=router?.id
@@ -69,21 +82,26 @@ class StatusWidget:AppWidgetProvider(){
             val height=m.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,96)
             val pages=widgetPages(p.getString("order$id","").orEmpty(),height)
             val index=p.getInt("page$id",0).mod(pages.size)
-            val values=if(key==null)emptyList() else p.getString("values$key","").orEmpty().split(",")
             val t=p.getLong("time$key",0)
+            val now=System.currentTimeMillis()
+            val ttl=maxOf(120_000L,MonitorPrefs(ctx).intervalSec*3000L)
+            val fresh=key!=null && router?.let{widgetBinding(it)==p.getString("binding$key",null)}==true &&
+                !p.getBoolean("unavailable$key",false) && widgetFresh(now,t,ttl)
+            val speedFresh=fresh && widgetFresh(now,p.getLong("speed$key",0),30_000L)
+            val values=if(fresh)p.getString("values$key","").orEmpty().split(",") else emptyList()
             val time=if(key==null || t==0L)"—" else android.text.format.DateFormat.format("HH:mm",t).toString()
-            val failed=key!=null && (p.getBoolean("failed$key",false) || (values.getOrNull(3)?.toIntOrNull()?:0)>0)
+            val failed=key!=null && (p.getBoolean("failed$key",false) || fresh && (values.getOrNull(3)?.toIntOrNull()?:0)>0)
             val dark=(ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES
             val bg=if(failed){if(dark)0xff581c22 else 0xffffe3e3} else if(dark)0xff142335 else 0xffedf5ff
             val fg=if(dark)0xffffffff.toInt() else 0xff142335.toInt()
             v.setInt(R.id.w_root,"setBackgroundColor",bg.toInt())
-            v.setTextViewText(R.id.w_title,(router?.name?:"ARAM-TEK")+" · "+time+if(t>0 && System.currentTimeMillis()-t>3600000)" !" else "")
+            v.setTextViewText(R.id.w_title,(router?.name?:"ARAM-TEK")+" · "+time+if(key!=null && !fresh)" !" else "")
             val rows=listOf(R.id.w_row0,R.id.w_row1,R.id.w_row2,R.id.w_row3,R.id.w_row4,R.id.w_row5)
             rows.forEachIndexed{i,r->
                 val field=pages[index].getOrNull(i)
                 v.setViewVisibility(r,if(field==null)View.GONE else View.VISIBLE)
                 if(field!=null){
-                    val n=values.getOrNull(field)?.toLongOrNull()
+                    val n=values.getOrNull(field)?.toLongOrNull()?.takeIf{it>=0 && (field<4 || speedFresh)}
                     val value=if(n==null)"—" else if(field<4)n.toString() else String.format(Locale.US,"%.2f Mbps",n/1e6)
                     v.setTextViewText(r,labels(ar)[field]+"  "+value)
                 }

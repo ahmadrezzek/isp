@@ -53,7 +53,7 @@ data class PayInfo(
     val currency:String = "$"
 ) {
     /** The fee after the discount. This is what the subscriber pays. */
-    val net: Double? get() = fee?.let { (it - (discount ?: 0.0)).coerceAtLeast(0.0) }
+    val net: Double? get() = netBillingAmount(fee,discount)
 
     fun isPaid(year: Int, month: Int): Boolean? = months[year]?.get(month)
 
@@ -108,7 +108,7 @@ fun payStatus(info: PayInfo, today: LocalDate = LocalDate.now()): PayStatus {
 fun unpaidMonths(info: PayInfo, today: LocalDate = LocalDate.now()): List<Pair<Int, Int>> {
     val recorded = info.months.flatMap { (y, m) -> m.keys.map { y to it } }
     val currentOwed = payStatus(info, today).kind == PayKind.UNPAID
-    val start = recorded.filter { (year,month) -> month in 1..12 && (year < today.year || year==today.year && month<=today.monthValue) }.minWithOrNull(compareBy({ it.first }, { it.second }))
+    val start = recorded.filter { (year,month) -> year in 1..today.year && month in 1..12 && (year < today.year || year==today.year && month<=today.monthValue) }.minWithOrNull(compareBy({ it.first }, { it.second }))
         ?: return if (currentOwed) listOf(today.year to today.monthValue) else emptyList()
     val out = mutableListOf<Pair<Int, Int>>()
     var d = LocalDate.of(start.first, start.second, 1)
@@ -166,7 +166,9 @@ data class Port(
     val rate: String = "",
     val fullDuplex: Boolean? = null,
     val rxBps: Long = 0,
-    val txBps: Long = 0
+    val txBps: Long = 0,
+    val trafficKnown:Boolean=false,
+    val linkKnown:Boolean=true
 )
 
 data class PingResult(val avgMs: Double?, val lossPercent: Int, val sent: Int, val received: Int)

@@ -1,7 +1,7 @@
 /**
  * Who may use the phone VPN, and keeping the hub in step with that.
  *
- * A phone may be on the hub only while its account is entitled: not disabled, and holding an active licence that has
+ * A phone may be on the hub only while its current device session is valid and its account is entitled: not disabled, and holding an active licence that has
  * not expired. When the account stops being entitled the phone's WireGuard peer is removed from the hub; when it is
  * entitled again the peer is put back with the same address, so the app does not have to do anything.
  *
@@ -63,15 +63,16 @@ export function createVpnAccess(db, cfg, wg, log = console) {
     const email = db.prepare('SELECT email FROM accounts WHERE id = ?').get(accountId)?.email;
     const routers = ok ? routerAddresses(accountId) : [];
     const sig = routers.join(',');
-    const peers = db.prepare('SELECT * FROM vpn_peers WHERE account_id = ? ORDER BY id').all(accountId);
+    const peers = db.prepare('SELECT p.*, EXISTS(SELECT 1 FROM vpn_bound_peers b WHERE b.id=p.id) AS bound FROM vpn_peers p WHERE account_id = ? ORDER BY id').all(accountId);
     if (cfg.wgAdapter==='ubuntu') {
       try { await wg.sync(); return {entitled:ok,phones:peers.length,failures:0}; }
       catch { return {entitled:ok,phones:peers.length,failures:1}; }
     }
     let failures = 0;
     for (const p of peers) {
+      const allowed = ok && !!p.bound;
       try {
-        if (ok) {
+        if (allowed) {
           if (force || !p.on_hub) {
             await wg.addPeer({ publicKey: p.public_key, tunnelIp: p.tunnel_ip, comment: comment(accountId, email) });
             db.prepare('UPDATE vpn_peers SET on_hub = 1 WHERE id = ?').run(p.id);
@@ -83,21 +84,22 @@ export function createVpnAccess(db, cfg, wg, log = console) {
           }
         } else {
           // Take the firewall rules away first, so that if removing the peer fails the phone still reaches nothing.
-          if (cfg.wgFirewall && (force || p.access_sig !== '')) {
+          if (cfg.wgFirewall && (force || !p.bound || p.access_sig !== '')) {
             await wg.setAccess({ from: p.tunnel_ip, to: [] });
             db.prepare("UPDATE vpn_peers SET access_sig = '' WHERE id = ?").run(p.id);
           }
-          if (force || p.on_hub) {
+          if (force || !p.bound || p.on_hub) {
             await wg.removePeer({ publicKey: p.public_key });
             db.prepare('UPDATE vpn_peers SET on_hub = 0 WHERE id = ?').run(p.id);
             if (p.on_hub) audit(accountId, 'vpn.revoke', p.tunnel_ip);
           }
+          if (!p.bound) db.prepare('DELETE FROM vpn_peers WHERE id=? AND id NOT IN (SELECT id FROM vpn_bound_peers)').run(p.id);
         }
       } catch (e) {
         failures++;
         // Leave the state as it was, so the next sweep tries again. A failed removal is retried every sweep.
-        if (ok && force) db.prepare('UPDATE vpn_peers SET on_hub = 0, access_sig = NULL WHERE id = ?').run(p.id);
-        if (!ok && force) db.prepare('UPDATE vpn_peers SET on_hub = 1, access_sig = NULL WHERE id = ?').run(p.id);
+        if (allowed && force) db.prepare('UPDATE vpn_peers SET on_hub = 0, access_sig = NULL WHERE id = ?').run(p.id);
+        if (!allowed && force) db.prepare('UPDATE vpn_peers SET on_hub = 1, access_sig = NULL WHERE id = ?').run(p.id);
         log.error?.(`vpn: could not update the hub for phone ${p.tunnel_ip} (account ${accountId}): ${e.message}`);
       }
     }
@@ -137,45 +139,75 @@ export function createVpnAccess(db, cfg, wg, log = console) {
   }
   const purge = (accountId) => queued(accountId, () => purgeNow(accountId));
 
-  /** Registers a phone's public key, or returns the address it already has. */
-  function register(account, publicKey) {
-    return queued(account.id, () => registerNow(account, publicKey));
+  /** Register exactly one peer per authenticated device session. */
+  function register(account, publicKey, device) {
+    return queued(account.id, () => registerNow(account, publicKey, device));
   }
 
-  // Registration and reconciliation must share the same per-account queue.
-  // Do not enqueue sync again from inside this queue (that would deadlock).
-  async function registerNow(account, publicKey) {
-    if (cfg.wgAdapter === 'ubuntu') {
-      if (!validKey(publicKey) || publicKey===cfg.wgServerPublicKey) return {status:400,error:'invalid key'};
-      if (db.prepare('SELECT 1 FROM routers WHERE public_key=? UNION SELECT 1 FROM wg_blocked WHERE pub=?').get(publicKey,publicKey))
-        return {status:403,error:'key unavailable'};
-    }
-    const existing = db.prepare('SELECT * FROM vpn_peers WHERE public_key = ?').get(publicKey);
-    if (existing && existing.account_id !== account.id) return { status: 409, error: 'key already registered' };
+  function currentDevice(account, device) {
+    return !!device && !!db.prepare('SELECT 1 FROM devices WHERE id=? AND account_id=? AND token_hash=?')
+      .get(device.id, account.id, device.token_hash);
+  }
+
+  // Do not enqueue sync again inside the account queue. Recheck a device after asynchronous hub
+  // operations so a concurrent logout or token rotation cannot complete a stale registration.
+  async function registerNow(account, publicKey, device) {
+    if (!currentDevice(account, device)) return {status:401,error:'device session revoked'};
+    if (!validKey(publicKey) || publicKey===cfg.wgServerPublicKey) return {status:400,error:'invalid key'};
+    if (db.prepare('SELECT 1 FROM routers WHERE public_key=? UNION SELECT 1 FROM wg_blocked WHERE pub=?').get(publicKey,publicKey))
+      return {status:403,error:'key unavailable'};
     if (!entitled(account.id)) return { status: 403, error: 'no active licence for this account' };
 
-    if (!existing) {
-      const tunnelIp = allocate();
-      if (!tunnelIp) return { status: 503, error: 'no VPN addresses left' };
-      db.prepare('INSERT INTO vpn_peers (account_id, public_key, tunnel_ip, created_at, on_hub, access_sig) VALUES (?, ?, ?, ?, 0, NULL)')
-        .run(account.id, publicKey, tunnelIp, nowIso());
-      try {
-        await wg.addPeer({ publicKey, tunnelIp, comment: comment(account.id, account.email) });
-      } catch (e) {
-        db.prepare('DELETE FROM vpn_peers WHERE public_key = ?').run(publicKey);
-        return { status: 502, error: 'could not register the phone with the hub, try again' };
-      }
-      db.prepare('UPDATE vpn_peers SET on_hub = 1 WHERE public_key = ?').run(publicKey);
-      audit(account.id, 'vpn.register', tunnelIp);
-      // Routers may already exist: write this phone's rules now. A failure here is retried by the next sweep.
-      await syncNow(account.id).catch((e) => log.error?.(`vpn: ${e.message}`));
-      return { status: 200, tunnelIp };
-    }
+    const existing = db.prepare('SELECT p.*, EXISTS(SELECT 1 FROM vpn_bound_peers b WHERE b.id=p.id) AS bound FROM vpn_peers p WHERE public_key=?').get(publicKey);
+    if (existing && (existing.account_id!==account.id || (existing.bound && existing.device_id!==device.id)))
+      return {status:409,error:'key already registered'};
 
-    // Known phone: bring the hub back in step (it may have been revoked), but never fail an existing phone over it.
-    const r = await syncNow(account.id).catch((e) => ({ failures: 1, error: e.message }));
-    if (!existing.on_hub && r.failures) return { status: 502, error: 'could not register the phone with the hub, try again' };
-    return { status: 200, tunnelIp: existing.tunnel_ip };
+    // A lost/replaced key must be removed from the hub before its address can be reassigned.
+    const old=db.prepare('SELECT * FROM vpn_peers WHERE device_id=? AND public_key<>?').get(device.id, publicKey);
+    if(old) {
+      db.prepare('UPDATE vpn_peers SET session_hash=NULL WHERE id=?').run(old.id);
+      await syncNow(account.id);
+      if(db.prepare('SELECT 1 FROM vpn_peers WHERE id=?').get(old.id))
+        return {status:502,error:'could not remove the previous phone key, try again'};
+    }
+    if (!currentDevice(account,device)) return {status:401,error:'device session revoked'};
+    if (!entitled(account.id)) return {status:403,error:'no active licence for this account'};
+
+    if(db.prepare('SELECT 1 FROM routers WHERE public_key=? UNION SELECT 1 FROM wg_blocked WHERE pub=?').get(publicKey,publicKey))return {status:403,error:'key unavailable'};
+    // Re-read after an awaited sync: it may have removed an unbound legacy row.
+    const prior=db.prepare('SELECT p.*, EXISTS(SELECT 1 FROM vpn_bound_peers b WHERE b.id=p.id) AS bound FROM vpn_peers p WHERE public_key=?').get(publicKey);
+    if(prior && (prior.account_id!==account.id || (prior.bound && prior.device_id!==device.id)))
+      return {status:409,error:'key already registered'};
+    let tunnelIp=prior?.tunnel_ip;
+    if(prior) {
+      db.prepare('UPDATE vpn_peers SET device_id=?,session_hash=? WHERE id=?').run(device.id,device.token_hash,prior.id);
+    } else {
+      tunnelIp=allocate();
+      if(!tunnelIp) return {status:503,error:'no VPN addresses left'};
+      db.prepare('INSERT INTO vpn_peers (account_id,public_key,tunnel_ip,created_at,on_hub,access_sig,device_id,session_hash) VALUES (?,?,?,?,0,NULL,?,?)')
+        .run(account.id,publicKey,tunnelIp,nowIso(),device.id,device.token_hash);
+    }
+    const result=await syncNow(account.id);
+    if (!currentDevice(account,device)) {
+      await syncNow(account.id);
+      return {status:401,error:'device session revoked'};
+    }
+    if (!entitled(account.id)) {
+      await syncNow(account.id);
+      return {status:403,error:'no active licence for this account'};
+    }
+    const peer=db.prepare('SELECT * FROM vpn_bound_peers WHERE public_key=? AND device_id=?').get(publicKey,device.id);
+    if(!peer?.on_hub || result.failures) {
+      // An add could have reached the hub before a failed response. Keep its reservation until
+      // removal is confirmed; a failed hub response can never free an address still in use.
+      if(!prior && !peer?.on_hub) {
+        db.prepare('UPDATE vpn_peers SET session_hash=NULL,on_hub=1,access_sig=NULL WHERE public_key=?').run(publicKey);
+        await syncNow(account.id);
+      }
+      return {status:502,error:'could not register the phone with the hub, try again'};
+    }
+    if(!prior) audit(account.id,'vpn.register',tunnelIp);
+    return {status:200,tunnelIp};
   }
 
   /** Looks for accounts whose phones are not in the state they should be, and syncs only those. */
@@ -188,8 +220,8 @@ export function createVpnAccess(db, cfg, wg, log = console) {
       for (const accountId of accounts) {
         const ok = entitled(accountId);
         const sig = ok ? routerAddresses(accountId).join(',') : '';
-        const peers = db.prepare('SELECT on_hub, access_sig FROM vpn_peers WHERE account_id = ?').all(accountId);
-        const stale = peers.some((p) => (ok !== !!p.on_hub) || (cfg.wgFirewall && p.access_sig !== sig));
+        const peers = db.prepare('SELECT p.on_hub,p.access_sig,EXISTS(SELECT 1 FROM vpn_bound_peers b WHERE b.id=p.id) AS bound FROM vpn_peers p WHERE account_id=?').all(accountId);
+        const stale = peers.some((p) => !p.bound || (ok !== !!p.on_hub) || (cfg.wgFirewall && p.access_sig !== sig));
         if (!stale) continue;
         synced++;
         await sync(accountId).catch((e) => log.error?.(`vpn: sync failed for account ${accountId}: ${e.message}`));

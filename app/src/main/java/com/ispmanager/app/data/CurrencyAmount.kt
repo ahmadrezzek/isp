@@ -16,12 +16,12 @@ internal fun parsePrice(text:String,defaultUnit:String="$"):CurrencyAmount? {
     if(!validUnit(unit) || unit in setOf("NaN","Infinity"))return null
     val raw=whole.replace(",","")+(if(fraction.isEmpty())"" else "."+fraction)
     val amount=raw.toBigDecimalOrNull() ?: return null
-    if(amount.precision()>15)return null
+    if(!validBillingAmount(amount.toDouble()) || java.math.BigDecimal.valueOf(amount.toDouble()).compareTo(amount)!=0)return null
     return CurrencyAmount(amount.toDouble(),unit)
 }
 // Keep price numeric so previous releases can still read it.
 internal fun profilePriceText(amount:Double,unit:String):String {
-    require(validUnit(unit))
+    require(validUnit(unit) && validBillingAmount(amount))
     return "price:"+java.math.BigDecimal.valueOf(amount).stripTrailingZeros().toPlainString()+
         (if(unit=="$")"" else " | aram-unit:"+unit)
 }
@@ -29,6 +29,7 @@ internal fun profilePrice(comment:String):CurrencyAmount? {
     val fields=comment.split('|').map{it.trim()}
     val unit=fields.firstOrNull{it.startsWith("aram-unit:",true)}?.substringAfter(':')?.trim() ?: "$"
     val text=fields.firstOrNull{it.startsWith("price:",true)}?.substringAfter(':') ?: return null
+    if(!validUnit(unit))return null
     return parsePrice(text,unit) ?: billingAmountOrNull(text)?.let{ CurrencyAmount(it,unit) }
 }
 internal fun priced(value:Double,unit:String):String {

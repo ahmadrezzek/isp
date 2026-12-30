@@ -4,7 +4,7 @@
  */
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../src/config.js';
@@ -44,9 +44,10 @@ function makeClient(email, phone, serial, routerTokenRaw, deviceTokenRaw) {
   ).run(email, phone, hashPassword('client-password-1'), 'Client', `Net ${serial}`, nowIso(), nowIso()).lastInsertRowid);
   db.prepare('INSERT INTO devices (account_id, client_id, name, token_hash, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)')
     .run(accountId, 'dev-1', 'phone', sha256(deviceTokenRaw), nowIso(), nowIso());
+  db.prepare("INSERT INTO licences(account_id,serial,plan,status,starts_at,expires_at,created_at) VALUES(?,?,'paid','active',?,?,?)").run(accountId,serial,nowIso(),new Date(Date.now()+86400000).toISOString(),nowIso());
   const id = Number(db.prepare(
-    'INSERT INTO routers (account_id, name, serial, tunnel_index, tunnel_ip, created_at, router_token_hash) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  ).run(accountId, 'Tower', serial, accountId + 1, `10.99.0.${accountId + 1}`, nowIso(), sha256(routerTokenRaw)).lastInsertRowid);
+    'INSERT INTO routers (account_id, name, serial, tunnel_index, tunnel_ip, created_at, router_token_hash,public_key) VALUES (?, ?, ?, ?, ?, ?, ?,?)',
+  ).run(accountId, 'Tower', serial, accountId + 1, `10.99.0.${accountId + 1}`, nowIso(), sha256(routerTokenRaw),Buffer.alloc(32,accountId).toString('base64')).lastInsertRowid);
   return { id, accountId, token: routerTokenRaw, client: deviceTokenRaw };
 }
 
@@ -327,7 +328,7 @@ describe('the owner panel', () => {
 
 describe('binary backups', () => {
   const bin = Buffer.concat([Buffer.from([0x88, 0xac, 0xa1, 0xb1]), Buffer.from('x'.repeat(400))]);
-  const putBin = (body, query = '?kind=backup') => call('PUT', `/routers/${routerB.id}/backups${query}`, { body, headers: { ...routerAuth(routerB), 'Content-Type': 'application/octet-stream' } });
+  const putBin = (body, query = '?kind=backup') => call('PUT', `/routers/${routerB.id}/backups${query}`, { body, headers: { ...routerAuth(routerB), 'Content-Type': 'application/octet-stream','X-RouterOS-Version':'7.24.1 (stable)' } });
   let id;
 
   test('a binary backup is stored, and the identical file is not stored twice', async () => {
@@ -341,13 +342,27 @@ describe('binary backups', () => {
 
   test('restore tickets require original account, original serial and tunnel',async()=>{
     const path='/routers/'+routerB.id+'/backups/'+id;
-    assert.equal((await call('POST',path+'/prepare',{headers:clientAuth(routerA)})).status,404);
-    const r=await call('POST',path+'/prepare',{headers:clientAuth(routerB)});
+    const prep=(who,version='7.24.1 (stable)')=>call('POST',path+'/prepare',{headers:{...clientAuth(who),'Content-Type':'application/json'},body:JSON.stringify({version})});
+    assert.equal((await prep(routerA)).status,404);
+    assert.equal((await prep(routerB,'7.23 (stable)')).status,409);
+    const r=await prep(routerB);
     assert.equal(r.status,200,r.text);
+    assert.equal(r.body.sha256,sha256(bin));
+    assert.equal(r.body.size,bin.length);
+    assert.equal(r.body.version,'7.24.1 (stable)');
+    const validate=(size,hash)=>call('POST',path+'/validate',{headers:{...clientAuth(routerB),'Content-Type':'application/json'},body:JSON.stringify({version:r.body.version,size,sha256:hash})});
+    assert.equal((await validate(bin.length,'0'.repeat(64))).status,409);
+    const confirmed=await validate(bin.length,sha256(bin));
+    assert.equal(confirmed.status,200,confirmed.text);
+    assert.equal(confirmed.body.ticket,undefined);
+    assert.equal(confirmed.body.sha256,sha256(bin));
     assert.equal((await call('GET',path+'/restore',{headers:{'X-Restore':r.body.ticket}})).status,403);
     db.prepare("UPDATE backup_origin SET serial='wrong' WHERE copy=?").run(id);
-    assert.equal((await call('POST',path+'/prepare',{headers:clientAuth(routerB)})).status,409);
+    assert.equal((await prep(routerB)).status,409);
     db.prepare('UPDATE backup_origin SET serial=? WHERE copy=?').run(r.body.serial,id);
+    db.prepare('UPDATE router_backups SET ros_version=NULL WHERE id=?').run(id);
+    assert.equal((await prep(routerB)).status,409);
+    db.prepare('UPDATE router_backups SET ros_version=? WHERE id=?').run(r.body.version,id);
   });
   test('it downloads as the same bytes with a .backup name, and cannot be compared', async () => {
     const res = await call('GET', `/routers/${routerB.id}/backups/${id}`, { headers: clientAuth(routerB), raw: true });
@@ -602,7 +617,7 @@ describe('keeping the newest only', () => {
 describe('removing a router', () => {
   test('deleting it removes its exports too, rows and files', async () => {
     assert.ok(filesOf(routerB).length > 0);
-    const res = await call('DELETE', `/routers/${routerB.id}`, { headers: clientAuth(routerB) });
+    const res = await call('DELETE', `/routers/${routerB.id}`, { body:JSON.stringify({expected_revision:(await call('GET',`/routers/${routerB.id}`,{headers:clientAuth(routerB)})).body.identity_revision}),headers: clientAuth(routerB) });
     assert.equal(res.status, 200, res.text);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM router_backups WHERE router_id = ?').get(routerB.id).n, 0);
     assert.equal(existsSync(join(dir, String(routerB.id))), false);
@@ -611,9 +626,125 @@ describe('removing a router', () => {
   test('the owner deleting a router does the same', async () => {
     const before = filesOf(routerA).length;
     assert.ok(before > 0);
-    const res = await call('DELETE', `/owner/api/routers/${routerA.id}`, { headers: { Cookie: ownerCookie } });
+    const res = await call('DELETE', `/owner/api/routers/${routerA.id}`, { body:JSON.stringify({expected_revision:(await call('GET',`/routers/${routerA.id}`,{headers:clientAuth(routerA)})).body.identity_revision}),headers: { Cookie: ownerCookie } });
     assert.equal(res.status, 200, res.text);
     assert.equal(existsSync(join(dir, String(routerA.id))), false);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM router_backups WHERE router_id = ?').get(routerA.id).n, 0);
   });
+});
+
+describe('backup integrity and interrupted uploads',()=>{
+  test('a corrupt latest snapshot cannot suppress a new identical valid export',async()=>{
+    const r=makeClient('repair-backup@example.com','963933900071','REPAIR071','rb-token-71','cb-token-71');
+    const data=exportText({rules:['add chain=input action=drop']});
+    const first=await push(r,data);
+    assert.equal(first.status,201,first.text);
+    const path=join(dir,String(r.id),first.body.id+'.enc');
+    writeFileSync(path,'corrupt');
+    assert.equal((await call('GET',`/routers/${r.id}/backups/${first.body.id}`,{headers:clientAuth(r)})).status,409);
+    const repaired=await push(r,data);
+    assert.equal(repaired.status,201,repaired.text);
+    assert.notEqual(repaired.body.id,first.body.id);
+    const row=db.prepare('SELECT content_hash,size FROM router_backups WHERE id=?').get(repaired.body.id);
+    assert.equal(row.content_hash,sha256(Buffer.from(data)));
+    assert.equal(row.size,Buffer.byteLength(data));
+    assert.equal((await call('GET',`/routers/${r.id}/backups/${repaired.body.id}`,{headers:clientAuth(r),raw:true})).status,200);
+    db.prepare('UPDATE router_backups SET full_hash=? WHERE id=?').run('0'.repeat(64),repaired.body.id);
+    assert.equal((await call('GET',`/routers/${r.id}/backups/${repaired.body.id}`,{headers:clientAuth(r)})).status,409);
+  });
+  test('an orphan from a crash is never replaced by a new database row',async()=>{
+    const r=makeClient('orphan-backup@example.com','963933900072','ORPHAN072','rb-token-72','cb-token-72');
+    const next=db.prepare("SELECT seq FROM sqlite_sequence WHERE name='router_backups'").get().seq+1;
+    const folder=join(dir,String(r.id));mkdirSync(folder);
+    const orphan=join(folder,next+'.enc');writeFileSync(orphan,'previous encrypted orphan',{mode:0o600});
+    const result=await push(r,exportText());
+    assert.equal(result.status,201,result.text);
+    assert.ok(result.body.id>next);
+    assert.equal(readFileSync(orphan,'utf8'),'previous encrypted orphan');
+    assert.equal(db.prepare('SELECT 1 FROM router_backups WHERE id=?').get(next),undefined);
+    assert.ok(filesOf(r).every(n=>!n.startsWith('.pending-')));
+  });
+  test('retention preserves the older good copy if the intended retained set is corrupt',async()=>{
+    const r=makeClient('retain-backup@example.com','963933900073','RETAIN073','rb-token-73','cb-token-73');
+    const keep=cfg.routerBackupKeep;
+    cfg.routerBackupKeep=2;
+    try{
+      const one=await push(r,exportText({rules:['add chain=input action=accept']}));
+      const two=await push(r,exportText({rules:['add chain=input action=drop']}));
+      assert.equal(one.status,201);assert.equal(two.status,201);
+      writeFileSync(join(dir,String(r.id),two.body.id+'.enc'),'corrupt');
+      const three=await push(r,exportText({rules:['add chain=input action=reject']}));
+      assert.equal(three.status,201,three.text);
+      assert.ok(existsSync(join(dir,String(r.id),one.body.id+'.enc')));
+      assert.equal(db.prepare('SELECT count(*) AS n FROM router_backups WHERE router_id=?').get(r.id).n,3);
+    }finally{cfg.routerBackupKeep=keep}
+  });
+  test('a versioned binary copy is stored immediately even if the old copy is identical',async()=>{
+    const r=makeClient('version-backup@example.com','963933900074','VERSION074','rb-token-74','cb-token-74');
+    const body=Buffer.from([0,1,2,3,4,5]);
+    const legacy=await push(r,body,'?kind=backup');
+    const prepare=id=>call('POST',`/routers/${r.id}/backups/${id}/prepare`,{
+      headers:clientAuth(r),body:JSON.stringify({version:'7.24.1 (stable)'})});
+    assert.equal(legacy.status,201);
+    assert.equal((await prepare(legacy.body.id)).status,409);
+    const versioned=await call('PUT',`/routers/${r.id}/backups?kind=backup`,{
+      headers:{...routerAuth(r),'X-RouterOS-Version':'7.24.1 (stable)'},body});
+    assert.equal(versioned.status,201,versioned.text);
+    assert.equal((await prepare(versioned.body.id)).status,200);
+    // Changing the authenticated plaintext manifest prevents new restore tickets.
+    db.prepare('UPDATE router_backups SET content_hash=? WHERE id=?').run('0'.repeat(64),versioned.body.id);
+    assert.equal((await prepare(versioned.body.id)).status,409);
+  });
+  test('piece metadata is fixed and empty or noncanonical base64 is rejected',async()=>{
+    const r=makeClient('piece-backup@example.com','963933900075','PIECE075','rb-token-75','cb-token-75');
+    const piece=(q,body,headers={})=>call('POST',`/routers/${r.id}/backups/part?kind=backup&up=${q}`,{headers:{...routerAuth(r),...headers},body});
+    assert.equal((await piece('meta&total=4&seq=0&last=0','ab',{'X-RouterOS-Version':'7.24.1 (stable)'})).status,202);
+    assert.equal((await piece('meta&total=4&seq=1&last=1','cd',{'X-RouterOS-Version':'7.25 (stable)'})).status,409);
+    assert.equal((await piece('b64&total=1&seq=0&last=1&enc=base64','YQ')).status,400);
+    assert.equal((await piece('empty&total=1&seq=0&last=0','')).status,400);
+    assert.equal((await piece('last&total=2&seq=0&last=0','ab')).status,422);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM router_backups WHERE router_id=?').get(r.id).n,0);
+  });
+  test('a lost final-piece reply returns the original receipt without saving twice',async()=>{
+    const r=makeClient('retry-backup@example.com','963933900076','RETRY076','rb-token-76','cb-token-76');
+    const url=`/routers/${r.id}/backups/part?kind=backup&up=lastone&total=4&seq=0&last=1`;
+    const send=()=>call('POST',url,{body:'abcd',headers:routerAuth(r)});
+    const first=await send(),again=await send();
+    assert.equal(first.status,201,first.text);
+    assert.equal(again.status,200,again.text);
+    assert.equal(again.body.id,first.body.id);
+    assert.equal(again.body.why,'already_received');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM router_backups WHERE router_id=?').get(r.id).n,1);
+  });
+});
+
+test('replacement preserves original export identity without reusing or pruning old snapshots',async()=>{
+  const r=makeClient('replacement-backup@example.com','963933900078','REPLACE078','rb-token-78','cb-token-78');
+  const original=exportText({rules:['add chain=input action=drop']});
+  const first=await push(r,original);
+  assert.equal(first.status,201,first.text);
+  const row=(await call('GET','/routers/'+r.id,{headers:clientAuth(r)})).body;
+  const swap=await call('POST','/routers/'+r.id+'/replace',{headers:clientAuth(r),body:JSON.stringify({serial:'REPLACE079',expected_revision:row.identity_revision})});
+  assert.equal(swap.status,200,swap.text);
+  db.prepare('UPDATE routers SET public_key=?,router_token_hash=? WHERE id=?').run(Buffer.alloc(32,78).toString('base64'),sha256('new-router-78'),r.id);
+  r.token='new-router-78';
+  const oldKeep=cfg.routerBackupKeep;
+  cfg.routerBackupKeep=1;
+  let fresh;
+  try{
+    fresh=await push(r,original);
+    assert.equal(fresh.status,201,fresh.text);
+    assert.notEqual(fresh.body.id,first.body.id);
+    assert.equal(fresh.body.reason,'first');
+    const latest=await push(r,exportText({rules:['add chain=input action=accept']}));
+    assert.equal(latest.status,201,latest.text);
+    const copies=(await call('GET','/routers/'+r.id+'/backups',{headers:clientAuth(r)})).body.backups;
+    assert.deepEqual(copies.map(b=>b.origin_serial),['REPLACE079','REPLACE078']);
+    assert.ok(filesOf(r).includes(first.body.id+'.enc'));
+    const diff=await call('GET','/routers/'+r.id+'/backups/diff?from='+first.body.id+'&to='+latest.body.id,{headers:clientAuth(r)});
+    assert.equal(diff.status,409,diff.text);
+    const download=await call('GET','/routers/'+r.id+'/backups/'+first.body.id,{headers:clientAuth(r),raw:true});
+    assert.equal(download.status,200);
+    assert.ok(download.headers.get('content-disposition').includes('REPLACE078'));
+  }finally{cfg.routerBackupKeep=oldKeep;}
 });

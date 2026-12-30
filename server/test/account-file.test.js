@@ -53,8 +53,8 @@ function makeClient({ phone = false } = {}) {
   if (phone) {
     out.phoneKey = Buffer.alloc(32, 200 + n).toString('base64');
     out.phoneIp = `10.99.200.${n + 1}`;
-    db.prepare('INSERT INTO vpn_peers (account_id, public_key, tunnel_ip, created_at, on_hub, access_sig) VALUES (?, ?, ?, ?, 1, ?)')
-      .run(accountId, out.phoneKey, out.phoneIp, nowIso(), `10.99.0.${100 + n}`);
+    db.prepare('INSERT INTO vpn_peers (account_id, public_key, tunnel_ip, created_at, on_hub, access_sig, device_id, session_hash) VALUES (?, ?, ?, ?, 1, ?, ?, ?)')
+      .run(accountId, out.phoneKey, out.phoneIp, nowIso(), `10.99.0.${100 + n}`, db.prepare('SELECT id FROM devices WHERE account_id=?').get(accountId).id, sha256(client));
     hub.peers.set(out.phoneKey, { tunnelIp: out.phoneIp, comment: `phone ${email}` });
     hub.access.set(out.phoneIp, new Set([`10.99.0.${100 + n}`]));
   }
@@ -76,7 +76,9 @@ async function call(method, path, { body, headers = {} } = {}) {
 const asClient = (c) => ({ Authorization: `Bearer ${c.client}` });
 const asRouter = (c) => ({ Authorization: `Bearer ${c.routerToken}` });
 const asOwner = () => ({ Cookie: ownerCookie });
-const send = (c, events) => call('POST', '/account/actions', { body: { events }, headers: asClient(c) });
+const send = (c, events) => call('POST', '/account/actions', { body: {
+  events:events.map(e=>e&&typeof e==='object'?{router_serial:'SERIAL'+String(c.n).padStart(4,'0'),...e}:e)
+}, headers: asClient(c) });
 const ev = (tag, n, extra = {}) => ({ id: `evt_${tag}_${n}_abcdefgh`, at: new Date().toISOString(), action: 'speed.update', label: `Changed speed ${n}`, router: true, ...extra });
 const pushRsc = (c, text) => call('PUT', `/routers/${c.routerId}/backups`, { body: text, headers: { ...asRouter(c), 'Content-Type': 'text/plain' } });
 const pushBin = (c, bytes) => call('PUT', `/routers/${c.routerId}/backups?kind=backup&trigger=auto`, { body: bytes, headers: { ...asRouter(c), 'Content-Type': 'application/octet-stream' } });
@@ -488,4 +490,44 @@ test('rejected app logins are owner-only, do not expose passwords and are cleare
   assert.equal((await call('POST',path,{body,headers:asOwner()})).status,200);
   assert.equal(count('SELECT count(*) n FROM app_login_failures WHERE account=?',c.accountId),0);
   assert.equal(count('SELECT count(*) n FROM accounts WHERE id=?',c.accountId),0);
+});
+
+test('protocol 2 acknowledges exact action IDs and never invents router attribution', async()=>{
+  const c=makeClient(),other=makeClient();
+  const serial='SERIAL'+String(c.n).padStart(4,'0');
+  const foreign='SERIAL'+String(other.n).padStart(4,'0');
+  const evt=ev('v2',1,{router_serial:serial});
+  const post=events=>call('POST','/account/actions',{headers:asClient(c),body:{protocol:2,events}});
+  let result=(await post([evt,ev('v2',2,{router_serial:foreign}),ev('v2',3,{router_serial:null})])).body;
+  assert.deepEqual(result.receipts.map(x=>x.status),['accepted','accepted','accepted']);
+  result=(await post([evt,{...evt,label:'a different action'}])).body;
+  assert.deepEqual(result.receipts.map(x=>x.status),['duplicate','conflict']);
+  assert.equal(result.rejected,1);
+  const rows=db.prepare('SELECT event_id,router_id,router_serial FROM client_actions WHERE account_id=? ORDER BY id').all(c.accountId);
+  assert.deepEqual(rows.map(x=>x.router_id),[c.routerId,null,null]);
+  assert.deepEqual(rows.map(x=>x.router_serial),[serial,null,null]);
+});
+
+test('backup note is tied to one router, not another router in the account or an offline historical action', async()=>{
+  const c=makeClient();
+  const own='SERIAL'+String(c.n).padStart(4,'0'), second='OTHER'+String(c.n).padStart(4,'0');
+  const secondId=Number(db.prepare(`INSERT INTO routers(account_id,name,serial,tunnel_index,tunnel_ip,public_key,created_at,router_token_hash,last_seen)
+    VALUES(?,?,?,?,?,?,?,?,?)`).run(c.accountId,'Other',second,1000+c.n,'10.88.0.'+c.n,Buffer.alloc(32,77).toString('base64'),
+      nowIso(),sha256('second-token-'+c.n),nowIso()).lastInsertRowid);
+  db.prepare("INSERT INTO licences(account_id,serial,plan,status,starts_at,expires_at,created_at) VALUES(?,?,'paid','active',?,?,?)")
+    .run(c.accountId,second,nowIso(),new Date(Date.now()+86400000).toISOString(),nowIso());
+  const other={...c,routerId:secondId,routerToken:'second-token-'+c.n};
+  await pushRsc(c,exportText());await pushRsc(other,exportText());
+  backdateAll(c.routerId,1);backdateAll(other.routerId,1);
+  await send(c,[
+    ev('scoped',1,{router_serial:own,label:'first only'}),
+    ev('scoped',2,{router_serial:second,label:'second only'}),
+    ev('scoped',3,{router_serial:null,label:'legacy unscoped'}),
+    ev('scoped',4,{router_serial:own,at:new Date(Date.now()-7200000).toISOString(),label:'old offline action'})
+  ]);
+  const changed=exportText({rules:['add action=drop chain=input protocol=icmp']});
+  assert.equal((await pushRsc(c,changed)).status,201);
+  assert.equal((await pushRsc(other,changed)).status,201);
+  assert.equal((await listBackups(c)).backups[0].note,'first only');
+  assert.equal((await listBackups(other)).backups[0].note,'second only');
 });

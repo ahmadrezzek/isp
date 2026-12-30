@@ -26,6 +26,9 @@ object ServerApi {
         }.getOrNull()
     }
     private val http = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
@@ -52,9 +55,10 @@ object ServerApi {
         return data
     }
 
-    internal fun cloud(token:String,key:String,value:Any?=null):JSONObject =
+    internal fun cloud(token:String,key:String,value:Any?=null,revision:Long?=null):JSONObject =
         if(value==null)call("GET","/account-cloud/$key",token=token)
-        else call("POST","/account-cloud/$key",JSONObject().put("value",value),token)
+        else call("POST","/account-cloud/$key",JSONObject().put("value",value)
+            .put("base_revision",requireNotNull(revision)),token)
 
     fun latestRelease()=call("GET","/download/latest.json")
     fun syncRows(token:String):List<JSONObject>{
@@ -124,15 +128,18 @@ object ServerApi {
         call("POST","/routers/$id/removal-grant",body,token=token)
     }
 
-    internal fun unlinkExact(token:String,id:Int) {
-        call("DELETE","/routers/$id",token=token)
+    internal fun unlinkExact(token:String,id:Int,revision:String) {
+        require(revision.matches(Regex("[a-f0-9]{64}")))
+        call("DELETE","/routers/$id",JSONObject().put("expected_revision",revision),token=token)
     }
 
     fun support(token:String,chat:Boolean,body:String?=null)=call(if(body==null)"GET" else "POST","/support?chat="+(if(chat)"1" else "0"),body?.let{JSONObject().put("body",it)},token)
-    fun prepareRestore(token:String,id:Int,copy:Long)=call("POST","/routers/$id/backups/$copy/prepare",JSONObject(),token)
-    fun pushDevice(session:String,registration:String?,binding:String) {
-        if(registration==null)call("DELETE","/push-device",token=session)
-        else call("POST","/push-device",JSONObject().put("token",registration).put("binding",binding).put("build",BuildConfig.VERSION_CODE),session)
+    fun prepareRestore(token:String,id:Int,copy:Long,version:String)=call("POST","/routers/$id/backups/$copy/prepare",JSONObject().put("version",version),token)
+    internal fun validateRestore(token:String,plan:RestorePlan)=call("POST","/routers/${plan.router}/backups/${plan.copy}/validate",
+        JSONObject().put("version",plan.version).put("size",plan.size).put("sha256",plan.digest),token)
+    fun pushDevice(session:String,registration:String?,binding:String,revision:Long) {
+        call("POST","/push-device",JSONObject().put("token",registration?:JSONObject.NULL)
+            .put("binding",binding).put("build",BuildConfig.VERSION_CODE).put("revision",revision),session)
     }
 
     fun logout(token: String) {
@@ -200,7 +207,7 @@ object ServerApi {
 
     /** Reports what the client did in the app. Events: id, at (ISO time), action (code), label, router. Idempotent by id. */
     fun postActions(token: String, events: JSONArray): JSONObject =
-        call("POST", "/account/actions", JSONObject().put("events", events), token = token)
+        call("POST", "/account/actions", JSONObject().put("events", events).put("protocol",2), token = token)
 
     /** The reported actions of this account, newest first. [before] is the `next_before` of the previous page. */
     fun getActions(token: String, limit: Int, before: Long?): JSONObject =

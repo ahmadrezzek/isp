@@ -46,7 +46,12 @@ fun ActivityScreen(vm: AppViewModel, onBack: () -> Unit) {
                 items.forEach {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(fmt.format(Date(it.time)), color = Ui.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
-                        Text(it.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Column(Modifier.weight(1f)){
+                            Text(it.text,fontSize=13.sp)
+                            if(it.rejected)Text(phrase("محلي فقط: رفض الخادم المزامنة","Local only: server rejected sync"),color=Ui.Warn,fontSize=11.sp)
+                            else if(!it.sent)Text(phrase("بانتظار المزامنة","Sync pending"),color=Ui.Muted,fontSize=11.sp)
+                            it.routerSerial?.let{serial->Text(serial,color=Ui.Muted,fontSize=11.sp)}
+                        }
                     }
                 }
             }

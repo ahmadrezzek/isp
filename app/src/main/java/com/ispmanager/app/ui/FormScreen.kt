@@ -59,8 +59,18 @@ fun FormScreen(
     val profiles by vm.profiles.collectAsStateWithLifecycle()
     val sectors by vm.sectors.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
-    val existing = id?.let { key -> subs.firstOrNull { it.id == key } }
-    val isNew = existing == null
+    val activeRouter by vm.activeId.collectAsStateWithLifecycle()
+    val formRouter=remember(id){activeRouter}
+    // Freeze the original row. A background refresh must not authorize overwriting fields from a stale form.
+    val existing = remember(id){id?.let { key -> subs.firstOrNull { it.id == key } }}
+    val isNew = id == null
+    if(activeRouter!=formRouter || !isNew && existing==null){
+        Column(Modifier.fillMaxSize()){
+            Bar("Edit subscriber",onBack=onBack)
+            Text(if(vm.language.value==com.ispmanager.app.data.Lang.AR)"تغير الراوتر أو اختفى المشترك. ارجع وافتح السجل من جديد." else "Router or subscriber changed. Go back and open the record again.",modifier=Modifier.padding(16.dp),color=Ui.Bad)
+        }
+        return
+    }
 
     var name by remember { mutableStateOf(existing?.info?.name.orEmpty()) }
     var phone by remember { mutableStateOf(existing?.info?.phone.orEmpty()) }
@@ -127,7 +137,7 @@ fun FormScreen(
                 Field(dishMac, { dishMac = it }, "Receiver dish MAC", KeyboardType.Ascii, "Used to find the dish on the sector radio, even when it shows no address.")
             }
             SectionCard("Billing") {
-                Field(day, { day = it }, "Payment day of the month (1 to 28)", KeyboardType.Number)
+                Field(day, { day = it }, "Payment day of the month (1 to 31)", KeyboardType.Number)
                 val pPrice = profiles.firstOrNull { it.name == profile }?.price
                 if (pPrice != null) {
                     Text("سعر الباقة "+com.ispmanager.app.data.priced(pPrice,profiles.first{it.name==profile}.currency), color = Ui.Muted, fontSize = 13.sp)
@@ -137,6 +147,7 @@ fun FormScreen(
                 Field(discount, { discount = it }, "الخصم الشهري بعملة الاشتراك", KeyboardType.Decimal, "Taken off the monthly fee for this subscriber. Leave empty for none.")
                 if (isNew) {
                     Text("Current month")
+                    Text(if(vm.language.value==com.ispmanager.app.data.Lang.AR)"الحالة الأولية لا تُسجل إيصالاً في دفتر التحصيل." else "Initial status does not create a sales receipt.",fontSize=12.sp,color=Ui.Muted)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(selected = paid, onClick = { paid = true })
                         Text("Paid")
@@ -150,7 +161,12 @@ fun FormScreen(
                 }
             }
             CommentPreview(
-                CommentCodec.encode(SubForm(name, phone, username, password, profile, sector, dish, day, fee, paid, enabled, dishMac, discount).toInfo(existing?.info))
+                runCatching {
+                    val info=SubForm(name, phone, username, password, profile, sector, dish, day, fee, paid, enabled, dishMac, discount)
+                        .toInfo(existing?.rawComment?.let(CommentCodec::parse))
+                    if(existing==null)com.ispmanager.app.data.checkedSubscriberComment(info)
+                    else com.ispmanager.app.data.subscriberEditComment(existing.rawComment,info)
+                }.getOrElse{if(vm.language.value==com.ispmanager.app.data.Lang.AR)"راجع بيانات المشترك وسعة التعليق." else "Review subscriber fields and comment capacity."}
             )
             error?.let { Text(it, color = Ui.Bad) }
             Button(
@@ -158,11 +174,13 @@ fun FormScreen(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     error = when {
+                        vm.activeId.value!=formRouter -> if(vm.language.value==com.ispmanager.app.data.Lang.AR)"تغير الراوتر. أعد فتح النموذج." else "Router changed; reopen the form."
                         username.isBlank() -> tr("Enter a username.")
                         isNew && password.isBlank() -> tr("Enter a password.")
                         profile.isBlank() -> tr("Choose a speed profile.")
                         profiles.firstOrNull{it.name==profile}?.price==null && fee.isNotBlank() && com.ispmanager.app.data.parsePrice(fee,defaultCurrency)==null ->
                             tr("Invalid monthly fee.")
+                        day.isNotBlank() && day.toIntOrNull()?.let{it in 1..31}!=true -> if(vm.language.value==com.ispmanager.app.data.Lang.AR)"يجب أن يكون يوم الدفع بين 1 و31." else "Payment day must be between 1 and 31."
                         !com.ispmanager.app.data.validBillingInput(discount) -> tr("Invalid discount.")
                         else -> null
                     }
@@ -189,7 +207,7 @@ internal fun CommentPreview(text: String) {
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Will be saved in the router comment", color = androidx.compose.ui.graphics.Color(0xFF9FB3C8), fontSize = 11.sp)
+            Text("Comment preview", color = androidx.compose.ui.graphics.Color(0xFF9FB3C8), fontSize = 11.sp)
             Text(
                 text.ifBlank { "-" },
                 color = androidx.compose.ui.graphics.Color.White,
