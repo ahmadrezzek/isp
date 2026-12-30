@@ -13,12 +13,17 @@ gpg --batch --passphrase '' --quick-generate-key 'Drill <drill@example.invalid>'
 printf 'NODE_ENV=production\nMASTER_KEY=%s\nADMIN_KEY=%s\nDB_PATH=/opt/isp/data/server.db\nLICENCE_KEY_PATH=/opt/isp/data/licence-signing.pem\nAPK_DIR=/opt/isp/data/apk\nROUTER_BACKUP_DIR=/opt/isp/data/router-backups\nWG_ADAPTER=none\nHOST=127.0.0.1\nPORT=18080\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > "$src/etc/isp/server.env"
 printf '[Interface]\nPrivateKey = %s\n' "$(wg genkey)" > "$src/etc/wireguard/wg-isp.conf"
 awk '/^PrivateKey/ {print $3}' "$src/etc/wireguard/wg-isp.conf" | wg pubkey > "$tmp/public"
-echo fixture > "$src/opt/isp/data/apk/test.apk"
+printf 'synthetic APK bytes for recovery only\n' > "$src/opt/isp/data/apk/test.apk"
+apk_sha=$(sha256sum "$src/opt/isp/data/apk/test.apk" | cut -d' ' -f1)
+apk_name="$apk_sha.apk"
+mv "$src/opt/isp/data/apk/test.apk" "$src/opt/isp/data/apk/$apk_name"
 echo router > "$src/opt/isp/data/router-backups/test.enc"
 (
 cd server
 node --env-file="$src/etc/isp/server.env" --input-type=module - "$src/opt/isp" > "$tmp/token" <<'JS'
 import {openDb} from './src/db.js';
+import {readFileSync,readdirSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {backupDatabase} from './src/backup.js';
 import {loadSigningKeys,signLicence} from './src/licence.js';
 import {createApp} from './src/app.js';
@@ -33,6 +38,11 @@ db.exec(`INSERT INTO accounts(id,email,phone,password_hash,created_at)
  VALUES(1,'fixture',7,'10.88.0.7',CURRENT_TIMESTAMP,'TEST-7');
  INSERT INTO licences(account_id,serial,plan,starts_at,expires_at,created_at)
  VALUES(1,'TEST-7','test',CURRENT_TIMESTAMP,'2099-01-01',CURRENT_TIMESTAMP);`);
+const apkName=readdirSync(root+'/data/apk').find(name=>name.endsWith('.apk'));
+const bytes=readFileSync(root+'/data/apk/'+apkName),digest=createHash('sha256').update(bytes).digest('hex');
+if(apkName!==digest+'.apk')throw Error('fixture filename mismatch');
+db.prepare(`INSERT INTO app_releases(version_name,version_code,sha256,size,signature,status,uploaded_by,created_at)
+  VALUES('drill',118,?,?,'synthetic-recovery','active','fixture',CURRENT_TIMESTAMP)`).run(digest,bytes.length);
 const keys=loadSigningKeys(root+'/data/licence-signing.pem');
 console.log(signLicence({serial:'TEST-7'},keys.privateKey));
 backupDatabase(db,process.env.MASTER_KEY,root+'/backups');
@@ -49,7 +59,7 @@ bash deploy/restore-bundle.sh "$tmp/drill.gpg" "$dst"
 awk '/^PrivateKey/ {print $3}' "$dst/etc/wireguard/wg-isp.conf" | wg pubkey | cmp - "$tmp/public"
 sudo install -m600 "$dst/etc/isp/server.env" /etc/isp/server.env
 sudo install -m600 "$dst/etc/wireguard/wg-isp.conf" /etc/wireguard/wg-isp.conf
-for item in "$dst/opt/isp/"{data/licence-signing.pem,data/apk/test.apk,data/router-backups/test.enc,backups/server-*.db.enc}; do
+for item in "$dst/opt/isp/"{data/licence-signing.pem,data/apk/"$apk_name",data/router-backups/test.enc,backups/server-*.db.enc}; do
     sudo install -o isp -g isp -m600 "$item" "/opt/isp/${item#"$dst/opt/isp/"}"
 done
 run=(sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp
@@ -57,6 +67,15 @@ run=(sudo systemd-run --wait --pipe --collect -p User=isp -p Group=isp
   -p PrivateNetwork=yes -p NoNewPrivileges=yes -p RuntimeMaxSec=60)
 backup=$(sudo find /opt/isp/backups -name 'server-*.db.enc' -print -quit)
 restore=("${run[@]}" /usr/bin/node verify-backup.mjs /opt/isp/backups --restore-new "$(basename "$backup")")
+# Same-sized corrupt APK must fail before the restored DB is installed.
+sudo python3 - "/opt/isp/data/apk/$apk_name" <<'PYAPK'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1]); data=bytearray(p.read_bytes()); data[0]^=1; p.write_bytes(data)
+PYAPK
+if "${restore[@]}"; then exit 1; fi
+sudo test ! -e /opt/isp/data/server.db
+sudo install -o isp -g isp -m600 "$dst/opt/isp/data/apk/$apk_name" "/opt/isp/data/apk/$apk_name"
 "${restore[@]}"
 before=$(sudo sha256sum /opt/isp/data/server.db)
 if "${restore[@]}"; then exit 1; fi
@@ -87,6 +106,9 @@ try {
   }
   assert.equal(response?.status,200);
   assert.equal((await response.json()).database,'ok');
+  const latest=await fetch('http://127.0.0.1:18080/download/latest.json');
+  assert.equal(latest.status,200);
+  assert.equal((await latest.json()).version_code,118);
 } finally { child.kill('SIGTERM'); }
 JS
 echo 'Offline disaster recovery drill passed'
@@ -113,6 +135,16 @@ bash deploy/restore-bundle.sh "$tmp/automatic.gpg" "$tmp/automatic"
 cmp "$tmp/automatic/etc/isp/server.env" "$dst/etc/isp/server.env"
 diff -r "$tmp/automatic/opt/isp/data" "$dst/opt/isp/data"
 test "$(find "$tmp/automatic/opt/isp/backups" -name '*.db.enc' | wc -l)" = 1
+# A broken referenced file may not publish a new full backup or evict the last good one.
+sudo python3 - "/opt/isp/data/apk/$apk_name" <<'PYAPK'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1]); data=bytearray(p.read_bytes()); data[-1]^=1; p.write_bytes(data)
+PYAPK
+if sudo systemctl start aram-full.service; then exit 1; fi
+sudo cmp "$first" "$tmp/automatic.gpg"
+test "$(sudo find "$base" -name recovery.gpg | wc -l)" = 1
+sudo install -o isp -g isp -m600 "$dst/opt/isp/data/apk/$apk_name" "/opt/isp/data/apk/$apk_name"
 settings "$fingerprint" 0
 if sudo systemctl start aram-full.service; then exit 1; fi
 settings 0000000000000000000000000000000000000000 1

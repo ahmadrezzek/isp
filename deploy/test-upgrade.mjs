@@ -48,6 +48,8 @@ async function run(root,file,phase){
       assert.equal(routers[0].cpu,31);
       pem=(await api('/licence/public-key')).public_key;
       signed=(await api('/licence/tokens')).licences[0].token;
+      // A deleted higher release must still reserve its version code after upgrade.
+      db.prepare("INSERT INTO audit(at,actor,action,detail) VALUES(CURRENT_TIMESTAMP,'owner:fixture','release.delete','1.0.0 (118)')").run();
       backup=backupDatabase(db,master,join(dir,'backups'));
     }
     assert.equal((await api('/health')).database,'ok');
@@ -64,6 +66,8 @@ async function run(root,file,phase){
         return r;
       });
       assert.deepEqual(comparable,routers);
+      if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_sequence'").get())
+        assert.equal(db.prepare('SELECT max_code FROM release_sequence WHERE id=1').get().max_code,118);
     }else assert.deepEqual(listed,routers);
     assert.equal((await api('/licence/public-key')).public_key,pem);
     const current=(await api('/licence/tokens')).licences[0].token;

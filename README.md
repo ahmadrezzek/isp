@@ -1,25 +1,21 @@
-[تحديث الإضافات والمعالج وفتح السكتر](docs/mobile-update-ar.md)
+# ARAM-TEK / ISP Manager
 
-[دليل تشغيل WireGuard على Ubuntu](docs/ubuntu-wireguard-ar.md)
+تطبيق Android لإدارة MikroTik RouterOS v7، مع خادم Node.js/SQLite ولوحة مالك واتصال WireGuard.
+Android application (Kotlin + Jetpack Compose), Node.js server, and Ubuntu deployment tooling.
 
-# ISP Manager (phase 1)
+## التوثيق
+- [قائمة اعتماد الإصدار والتقرير النهائي للمراحل العشر](docs/release-readiness-ar.md)
+- [توقيع تطبيق الإنتاج بالمفتاح الرسمي](docs/release-signing.md)
+- [نشر APK والتحقق من الهوية](docs/apk-publishing-ar.md)
+- [ضوابط إزالة الراوتر والاستبدال](docs/router-lifecycle-integrity-ar.md)
+- [نسخ الخادم واستعادته في عزلة](deploy/RECOVERY-AR.md)
+- [تحديث الخادم الكامل](docs/recovery-108-ar.md)
+- [دليل تشغيل WireGuard](docs/ubuntu-wireguard-ar.md)
 
-Android app (Kotlin + Jetpack Compose) that manages MikroTik RouterOS v7 PPPoE subscribers over the REST API.
+## التطوير المحلي
+افتح المشروع في Android Studio باستخدام JDK 17 وGradle 8.9. استخدم إعدادات الاختبار الخاصة بك، ولا تدخل بيانات الإنتاج أو مفتاح توقيع الإنتاج في المستودع.
+- `gradle testDebugUnitTest testReleaseUnitTest assembleRelease` — بناء محلي غير موقّع إن لم تُضبط بيانات توقيع.
+- `cd server && npm test` — Node.js 22.13+ أو 24.
+- `cd deploy && python3 -B -m unittest test_hub test_socket test_release_workflows` — فحص متحكم WireGuard وضوابط الإصدار.
 
-## Open and build
-1. Install Android Studio (latest stable). Open this folder with File > Open.
-2. Wait for Gradle sync (it downloads everything it needs).
-3. Build > Build Bundle(s) / APK(s) > Build APK(s). The file is app/build/outputs/apk/debug/app-debug.apk
-4. Copy it to the phone and install (allow "install unknown apps").
-
-## Router setup (run in the RouterOS terminal)
-    /certificate add name=api-cert common-name=router days-valid=3650 key-usage=digital-signature,key-encipherment,tls-server
-    /certificate sign api-cert
-    /ip service set www-ssl certificate=api-cert disabled=no port=8443
-    /user group add name=app-api policy=read,write,api,rest-api,test,policy,sensitive
-    /user add name=appuser group=app-api password=CHANGE-ME
-
-Then in the app: Router tab > address, port 8443, user, password > Test connection > Save.
-
-## Comment format (kept in each PPP secret)
-    Name | Phone | day:15 | fee:15 | sec:2 | ap:10.10.1.5 | 2026: paid1 paid2 unpaid3
+لا تشغّل سكربتات نشر على جهاز الإنتاج لمجرد نجاح الاختبارات. إعداد أو استعادة راوتر يجب اختباره باستخدام إدارة محلية ونسخ مستقلة. اتبع دليل الإصدار للموافقة والتوقيع والنشر اليدوي.

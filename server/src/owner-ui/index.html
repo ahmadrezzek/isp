@@ -225,6 +225,7 @@ summary{cursor:pointer;font-weight:bold;padding:10px 0}#totals span{background:v
             <input name="version_name" dir="ltr" placeholder="Version Name، مثل 1.4.0" maxlength="40" required>
             <input name="version_code" dir="ltr" type="number" min="1" step="1" placeholder="Version Code (أكبر من السابق)" required>
           </div>
+          <p id="releaseMinCode" class="muted" role="status"></p>
           <textarea name="notes" maxlength="500" placeholder="ملاحظات الإصدار (اختياري)"></textarea>
           <div class="row"><button type="submit" id="releaseSubmit">رفع ونشر</button><span id="releaseState" class="muted"></span></div>
           <progress id="releaseProgress" class="hidden" max="100" value="0"></progress>

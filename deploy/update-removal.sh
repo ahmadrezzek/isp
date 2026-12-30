@@ -2,6 +2,12 @@
 set -Eeuo pipefail
 umask 077
 cd "$(dirname "$(realpath "$0")")"
+# This historical script copies only a subset of now interdependent modules.
+# It cannot deploy the cumulative hardening release safely.
+if [[ -f ../server/src/router-lifecycle.js || -f ../server/src/apk-storage.js ]]; then
+  echo 'Legacy partial deployment retired. See docs/release-readiness-ar.md for full code staging.' >&2
+  exit 64
+fi
 src=/opt/isp/server/src
 data=/opt/isp/data
 [[ $EUID == 0 && ( ${1:-} == --check || ${1:-} == --apply ) ]] || { echo 'sudo bash deploy/update-removal.sh --check or --apply'; exit 1; }

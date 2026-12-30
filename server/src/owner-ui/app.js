@@ -1048,6 +1048,7 @@
 
   // ---- app releases ------------------------------------------------------------------
   let releaseMaxBytes = 100 * 1024 * 1024;
+  let highestReleaseCode = 0;
   const mb = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
   function armedButton(label, confirmLabel, action) {
@@ -1075,6 +1076,9 @@
     try {
       const data = await api('GET', '/releases');
       releaseMaxBytes = data.max_bytes;
+      highestReleaseCode=data.highest_version_code||0;
+      $('#releaseMinCode').textContent='رقم إصدار جديد أكبر من '+highestReleaseCode;
+      $('#releaseForm [name=version_code]').min=String(highestReleaseCode+1);
       const body = $('#releaseRows');
       if (!data.releases.length) {
         body.replaceChildren(el('tr', {}, el('td', { colspan: '7', class: 'muted', text: 'لم يُرفع أي إصدار بعد.' })));
@@ -1117,6 +1121,8 @@
     if (!/\.apk$/i.test(file.name)) return say('الملف يجب أن يكون بصيغة .apk', true);
     if (file.size > releaseMaxBytes) return say(`الملف أكبر من الحد المسموح (${mb(releaseMaxBytes)})`, true);
 
+    if(!Number.isSafeInteger(Number(f.get('version_code'))) || Number(f.get('version_code'))<=highestReleaseCode || Number(f.get('version_code'))>2100000000)
+      return say('رقم الإصدار يجب أن يكون أكبر من '+highestReleaseCode+' وألّا يتجاوز 2100000000',true);
     const query = new URLSearchParams({
       version_name: String(f.get('version_name')).trim(),
       version_code: String(f.get('version_code')).trim(),

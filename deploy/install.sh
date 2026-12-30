@@ -1,6 +1,12 @@
 #!/bin/bash
 set -Eeuo pipefail
 cd "$(dirname "$(realpath "$0")")"
+# This historical script copies only a subset of now interdependent modules.
+# It cannot deploy the cumulative hardening release safely.
+if [[ -f ../server/src/router-lifecycle.js || -f ../server/src/apk-storage.js ]]; then
+  echo 'Legacy partial deployment retired. See docs/release-readiness-ar.md for full code staging.' >&2
+  exit 64
+fi
 [[ $EUID == 0 ]] || { echo 'Use sudo'; exit 1; }
 case "${1:-}" in --check|--apply) ;; *) echo 'Choose --check or --apply'; exit 1;; esac
 trap 'echo "Preflight failed at line $LINENO. Check the listed prerequisite." >&2' ERR

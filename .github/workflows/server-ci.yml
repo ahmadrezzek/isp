@@ -24,7 +24,7 @@ jobs:
       - run: node deploy/test-upgrade.mjs previous-release
       - run: npm test
         working-directory: server
-      - run: python3 -B -m unittest test_hub test_socket
+      - run: python3 -B -m unittest test_hub test_socket test_release_workflows
         working-directory: deploy
       - run: for f in deploy/*.sh; do bash -n "$f" || exit 1; done
       - run: bash deploy/test-recovery.sh
@@ -211,6 +211,7 @@ jobs:
             ${{ runner.temp }}/first.apk
             ${{ runner.temp }}/second.apk
   android-install:
+    name: Android install (API ${{ matrix.api }}, ${{ matrix.variant }})
     needs: apk-compatibility
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -218,7 +219,17 @@ jobs:
       fail-fast: false
       max-parallel: 5
       matrix:
-        api: [31, 32, 33, 34, 35, 36]
+        include:
+          - {api: 31, variant: standard}
+          - {api: 32, variant: standard}
+          - {api: 33, variant: standard}
+          - {api: 34, variant: standard}
+          - {api: 35, variant: standard}
+          - {api: 36, variant: standard}
+          - api: 35
+            variant: 16kb
+            image: 'system-images;android-35;google_apis_playstore_ps16k;x86_64'
+            required_page: 16384
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -227,12 +238,19 @@ jobs:
       - name: Install, upgrade and launch
         env:
           API: ${{ matrix.api }}
+          IMAGE: ${{ matrix.image }}
+          REQUIRED_PAGE: ${{ matrix.required_page }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
-          image="system-images;android-$API;google_apis;x86_64"
           sdkmanager --list > "$RUNNER_TEMP/images"
-          if ! grep -Fq "$image " "$RUNNER_TEMP/images"; then image="system-images;android-$API;default;x86_64"; fi
+          if [[ -n "$IMAGE" ]]; then
+            image="$IMAGE"
+            # Do not substitute a 4 KB image for the explicit 16 KB test.
+          else
+            image="system-images;android-$API;google_apis;x86_64"
+            if ! grep -Fq "$image " "$RUNNER_TEMP/images"; then image="system-images;android-$API;default;x86_64"; fi
+          fi
           sdkmanager "emulator" "$image" >/dev/null
           export ANDROID_USER_HOME="$HOME/.android"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
@@ -251,7 +269,9 @@ jobs:
           kill -0 "$pid" || { tail -40 "$RUNNER_TEMP/boot.log"; exit 1; }
           trap 'adb emu kill || true' EXIT
           timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r") == 1 ]]; do sleep 3; done' || { tail -40 "$RUNNER_TEMP/boot.log"; exit 1; }
-          adb shell getconf PAGE_SIZE || true
+          page=$(adb shell getconf PAGE_SIZE | tr -d '\r')
+          echo "Android page size: $page"
+          if [[ -n "$REQUIRED_PAGE" ]]; then test "$page" = "$REQUIRED_PAGE"; fi
           adb install "$RUNNER_TEMP/first.apk"
           adb install -r "$RUNNER_TEMP/second.apk"
           adb shell dumpsys package com.ispmanager.app | grep 'versionCode=3 '

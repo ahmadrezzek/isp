@@ -174,6 +174,25 @@ export function openDb(path) {
 
 function migrate(db) {
   db.exec(SCHEMA);
+  // Publishing reserves a version code permanently, even if an archived row
+  // is later deleted. Recover historical codes from our own structured audit
+  // records when migrating a pre-watermark database.
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS one_active_app_release ON app_releases(status) WHERE status='active';
+    CREATE TABLE IF NOT EXISTS release_sequence(
+      id INTEGER PRIMARY KEY CHECK(id=1), max_code INTEGER NOT NULL CHECK(max_code BETWEEN 0 AND 2100000000));
+    INSERT OR IGNORE INTO release_sequence VALUES(1,0);
+    CREATE TRIGGER IF NOT EXISTS release_sequence_insert AFTER INSERT ON app_releases
+      BEGIN UPDATE release_sequence SET max_code=max(max_code,NEW.version_code) WHERE id=1; END;
+    CREATE TRIGGER IF NOT EXISTS release_sequence_update AFTER UPDATE OF version_code ON app_releases
+      BEGIN UPDATE release_sequence SET max_code=max(max_code,NEW.version_code) WHERE id=1; END;
+  `);
+  let high=db.prepare('SELECT MAX(version_code) n FROM app_releases').get().n??0;
+  for(const {detail} of db.prepare("SELECT detail FROM audit WHERE action IN ('release.upload','release.delete','release.activate') AND account_id IS NULL").iterate()){
+    const match=/^[0-9A-Za-z][0-9A-Za-z._+-]{0,39} \(([0-9]{1,10})\)(?: sha256 [a-f0-9]{16} [0-9]+ bytes)?$/.exec(detail??'');
+    if(match&&Number(match[1])<=2100000000)high=Math.max(high,Number(match[1]));
+  }
+  db.prepare('UPDATE release_sequence SET max_code=max(max_code,?) WHERE id=1').run(high);
   const backupCols=db.prepare('PRAGMA table_info(router_backups)').all().map(c=>c.name);
   if(!backupCols.includes('content_hash'))db.exec('ALTER TABLE router_backups ADD COLUMN content_hash TEXT');
   if(!backupCols.includes('ros_version'))db.exec('ALTER TABLE router_backups ADD COLUMN ros_version TEXT');

@@ -13,8 +13,8 @@
  * switch to streamed encryption before it grows past a few hundred MB.
  */
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, mkdtempSync, linkSync, lstatSync, existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, mkdtempSync, linkSync, lstatSync, existsSync, openSync, fsyncSync, closeSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { encrypt, decrypt } from './util.js';
 
 const PREFIX = 'server-';
@@ -26,6 +26,16 @@ function stamp(date = new Date()) {
 
 function validateKeep(keep) {
   if (!Number.isSafeInteger(keep) || keep < 1) throw new RangeError('Invalid BACKUP_KEEP');
+}
+
+function syncDirectory(path){
+  const fd=openSync(path,'r');
+  try{fsyncSync(fd);}finally{closeSync(fd);}
+}
+function orderedBackups(dir){
+  return readdirSync(dir,{withFileTypes:true})
+    .filter(f=>f.isFile()&&/^server-\d{8}-\d{6}\.db\.enc$/.test(f.name))
+    .map(f=>f.name).sort();
 }
 
 /** Write an encrypted snapshot of the database into dir. Returns the file path. */
@@ -44,7 +54,11 @@ export function backupDatabase(db, masterKeyHex, dir, keep = 14) {
     rmSync(tmp);
     restoreBackup(masterKeyHex, pending, join(stage, 'roundtrip.db'));
     linkSync(pending, out); // never replace another backup stamped in the same second
-    prune(dir, keep);
+    syncDirectory(dir);
+    // A regressed clock must not cause the newly verified backup or older
+    // recovery points to be deleted as if this were the newest snapshot.
+    if(orderedBackups(dir).at(-1)===basename(out))prune(dir,keep);
+    else console.warn('Backup clock regression: retention skipped');
     return out;
   } finally {
     rmSync(stage, { recursive: true, force: true });
@@ -54,11 +68,9 @@ export function backupDatabase(db, masterKeyHex, dir, keep = 14) {
 /** Keep only the newest `keep` backup files. */
 export function prune(dir, keep) {
   validateKeep(keep);
-  const files = readdirSync(dir, {withFileTypes:true})
-    .filter(f => f.isFile() && /^server-\d{8}-\d{6}\.db\.enc$/.test(f.name))
-    .map(f => f.name)
-    .sort(); // names carry a UTC timestamp, so lexical order is time order
-  for (const f of files.slice(0, Math.max(0, files.length - keep))) rmSync(join(dir, f));
+  const files=orderedBackups(dir);
+  for (const f of files.slice(0,Math.max(0,files.length-keep)))rmSync(join(dir,f));
+  if(files.length>keep)syncDirectory(dir);
   return Math.max(0, files.length - keep);
 }
 
@@ -82,6 +94,7 @@ export function restoreBackup(masterKeyHex, encPath, outPath) {
       if (lstatSync(outPath + suffix, {throwIfNoEntry:false})) throw new Error('Existing SQLite sidecar');
     }
     linkSync(pending, outPath);
+    syncDirectory(dirname(outPath));
     return outPath;
   } finally {
     rmSync(stage, { recursive:true, force:true });

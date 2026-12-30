@@ -31,7 +31,8 @@ export async function verifyApkIdentity(path, meta, cfg, tool=androidTool) {
   const fingerprints=[...signed.matchAll(/^(?:Signer #\d+|V\d+(?:\.\d+)? Signer:) certificate SHA-256 digest: *([a-f0-9]{64})\r?$/gmi)];
   if (!/^Verified using v2 scheme .*: true\r?$/m.test(signed) ||
       fingerprints.length===0 || fingerprints.some(m=>m[1].toLowerCase()!==pin) ||
-      /^Number of signers: (?!1\s*$)/m.test(signed))
+      (signed.match(/^Number of signers:.*$/gm)||[]).length!==1 ||
+      !/^Number of signers: 1[ \t]*\r?$/m.test(signed))
     throw new ApkCheckError('APK signing certificate or signature scheme mismatch');
   const manifest=await tool(dir,'aapt',['dump','badging',file]);
   const pkg=/^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']*)'(?: |\r?$)/m.exec(manifest);
