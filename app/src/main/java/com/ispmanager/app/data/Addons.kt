@@ -52,6 +52,9 @@ class AddonSnapshot(
 object Addons {
     const val WHATSAPP = "whatsapp"
     const val PUBG = "pubg"
+    const val SHAM_CASH = "sham-cash"
+    const val TELEGRAM = "telegram"
+    const val AI = "ai"
     const val SPEED_FREE = "speed-free"
     const val SPEED_BLOCK = "speed-block"
     const val PORN = "porn"
@@ -62,7 +65,7 @@ object Addons {
     const val TTL_COMMENT = "ARAM-TEK - Prevent Hotspot Sharing"
     const val FALLBACK_DNS_SERVERS = "8.8.8.8,8.8.4.4"
 
-    val ids = listOf(WHATSAPP, PUBG, SPEED_FREE, SPEED_BLOCK, PORN)
+    val ids = listOf(WHATSAPP, PUBG, SHAM_CASH, TELEGRAM, AI, SPEED_FREE, SPEED_BLOCK, PORN)
 
     private fun mark(comment: String, mark: String, vararg extra: Pair<String, String>) = AddonRule(
         comment,
@@ -111,28 +114,72 @@ object Addons {
     const val SPEED_LIST = "SpeedTest IPs"
     const val PORN_LIST = "Porn Sites"
 
-    val specs: Map<String, AddonSpec> = listOf(
-        AddonSpec(
-            WHATSAPP, needsDns = true,
-            dns = AddonDns(WA_LIST, whatsappDomains),
-            queue = AddonQueue("Whatsapp", "WhatsApp"),
-            mangle = listOf(
+    // Recognize older installations for cleanup only. Never install these rules.
+    val legacyDns = mapOf(
+        WHATSAPP to AddonDns(WA_LIST, whatsappDomains),
+        PUBG to AddonDns(PUBG_LIST, pubgDomains)
+    )
+    val legacyRules = mapOf(
+        WHATSAPP to listOf(
                 mark("FREE: Whatsapp download", "WhatsApp", "src-address-list" to WA_LIST),
                 mark("FREE: Whatsapp upload", "WhatsApp", "dst-address-list" to WA_LIST),
+        ),
+        PUBG to listOf(
+                mark("FREE: PUBG download", "Game", "src-address-list" to PUBG_LIST),
+                mark("FREE: PUBG upload", "Game", "dst-address-list" to PUBG_LIST),
+        )
+    )
+
+    private fun domainExemption(id: String, name: String, vararg domains: String): AddonSpec {
+        val list = "ARAMTEK-$name"
+        return AddonSpec(
+            id, needsDns = true, dns = AddonDns(list, domains.toList()),
+            queue = AddonQueue(list, list),
+            mangle = listOf(
+                mark("FREE: $name download", list, "src-address-list" to list),
+                mark("FREE: $name upload", list, "dst-address-list" to list)
+            )
+        )
+    }
+
+    // IPv4 ranges published at https://core.telegram.org/resources/cidr.txt
+    private val telegramNetworks = listOf(
+        "91.108.56.0/22", "91.108.4.0/22", "91.108.8.0/22", "91.108.16.0/22",
+        "91.108.12.0/22", "149.154.160.0/20", "91.105.192.0/23", "91.108.20.0/22", "185.76.151.0/24"
+    )
+
+    val specs: Map<String, AddonSpec> = listOf(
+        AddonSpec(
+            WHATSAPP,
+            queue = AddonQueue("Whatsapp", "WhatsApp"),
+            mangle = listOf(
                 mark("FREE: WhatsApp TCP ports", "WhatsApp", "protocol" to "tcp", "port" to "4244,5222,5223,5228"),
                 mark("FREE: WhatsApp UDP ports", "WhatsApp", "protocol" to "udp", "port" to "3478,45395,50318,59234")
             )
         ),
         AddonSpec(
-            PUBG, needsDns = true,
-            dns = AddonDns(PUBG_LIST, pubgDomains),
+            PUBG,
             queue = AddonQueue("Game", "Game"),
             mangle = listOf(
-                mark("FREE: PUBG download", "Game", "src-address-list" to PUBG_LIST),
-                mark("FREE: PUBG upload", "Game", "dst-address-list" to PUBG_LIST),
                 mark("FREE: PUBG UDP ports", "Game", "protocol" to "udp", "port" to "10000-10100,17500,20000-20002,11140,17000"),
                 mark("FREE: PUBG TCP ports", "Game", "protocol" to "tcp", "port" to "8011,8085,8086,9030,10012,17500,15692,20371")
             )
+        ),
+        AddonSpec(
+            TELEGRAM,
+            queue = AddonQueue("ARAMTEK-Telegram", "ARAMTEK-Telegram"),
+            mangle = telegramNetworks.flatMap { network ->
+                listOf(
+                    mark("FREE: Telegram download $network", "ARAMTEK-Telegram", "src-address" to network),
+                    mark("FREE: Telegram upload $network", "ARAMTEK-Telegram", "dst-address" to network)
+                )
+            }
+        ),
+        domainExemption(SHAM_CASH, "ShamCash", "shamcash.sy", "shamcash.com"),
+        domainExemption(AI, "AI",
+            "chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com",
+            "claude.ai", "anthropic.com", "gemini.google.com", "generativelanguage.googleapis.com",
+            "copilot.microsoft.com", "deepseek.com", "perplexity.ai", "grok.com", "api.x.ai"
         ),
         AddonSpec(
             SPEED_FREE, needsDns = true, conflict = SPEED_BLOCK,
@@ -192,6 +239,7 @@ object Addons {
      * block share one list, so names left by one of them must not make the other look half made.
      */
     fun state(spec: AddonSpec, snap: AddonSnapshot): AddonState {
+        if (legacyRules[spec.id].orEmpty().any { it.comment in snap.mangleComments }) return AddonState.PARTIAL
         val ownFound = spec.mangle.count { it.comment in snap.mangleComments } +
             spec.filter.count { it.comment in snap.filterComments } +
             (if (spec.queue != null && snap.queues[spec.queue.name]?.split(',')?.contains(spec.queue.mark) == true) 1 else 0)

@@ -34,6 +34,9 @@ private class AddonInfo(val id:String,val title:String)
 private val addonInfos=listOf(
     AddonInfo(Addons.WHATSAPP,"Exempt WhatsApp from the account speed"),
     AddonInfo(Addons.PUBG,"Exempt PUBG Mobile from the account speed"),
+    AddonInfo(Addons.SHAM_CASH,"Exempt Sham Cash from the account speed"),
+    AddonInfo(Addons.TELEGRAM,"Exempt Telegram from the account speed"),
+    AddonInfo(Addons.AI,"Exempt AI apps from the account speed"),
     AddonInfo(Addons.SPEED_FREE,"Exempt speed-test apps from the account speed"),
     AddonInfo(Addons.SPEED_BLOCK,"Block speed-test apps"),
     AddonInfo(Addons.PORN,"Block porn sites")
@@ -92,6 +95,10 @@ fun AddonsScreen(vm: AppViewModel) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(tr(info.title)+(if(info.id in listOf(Addons.SPEED_FREE,Addons.SPEED_BLOCK)) " · FAST.com / Netflix" else ""), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            when (info.id) {
+                                Addons.WHATSAPP, Addons.PUBG -> Text(tr("Ports only. Other apps using these ports may also be exempt."), color = Ui.Muted, fontSize = 13.sp)
+                                Addons.AI -> Text("ChatGPT · Claude · Gemini · Copilot · DeepSeek · Perplexity · Grok", color = Ui.Muted, fontSize = 13.sp)
+                            }
                             when (state) {
                                 null -> Text("Checking the router...", color = Ui.Muted, fontSize = 13.sp)
                                 AddonState.ON -> Text("On", color = Ui.Good, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)

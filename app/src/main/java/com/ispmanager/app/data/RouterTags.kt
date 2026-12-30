@@ -14,6 +14,7 @@ internal object RouterTags {
     }
     fun queue(name:String) = "ARAM-TEK - " + when(name) {
         "Whatsapp" -> "WhatsApp Speed Bypass"
+        "ARAMTEK-Telegram", "ARAMTEK-ShamCash", "ARAMTEK-AI" -> name.removePrefix("ARAMTEK-") + " Speed Bypass"
         "Game" -> "PUBG Speed Bypass"
         "Speedtest" -> "Speedtest Bypass"
         "free-all" -> "Unlimited Speed All"
@@ -35,6 +36,7 @@ internal object RouterTags {
         }
     }
     fun known(row:JSONObject):String? = Addons.specs.values.asSequence().flatMap { (it.mangle+it.filter).asSequence() }
+        .plus(Addons.legacyRules.values.asSequence().flatten())
         .firstOrNull { matches(row,it) }?.comment
 
     // Refresh active IPs in RAM, never write a static entry for each login.

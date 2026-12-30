@@ -1360,7 +1360,7 @@ class RouterApi(
     /** Removes every name that carries the list's comment. */
     private suspend fun removeDnsNames(list: String) {
         val ids = objects(call("GET", "/ip/dns/static?.proplist=.id,name,type,address-list,comment"))
-            .filter { it.optString("comment") in setOf(list,RouterTags.dns(list)) && it.optString("address-list")==list && it.optString("type")=="FWD" && Addons.specs.values.any { spec -> spec.dns?.list==list && spec.dns.domains.contains(it.optString("name")) } }.map { it.optString(".id") }
+            .filter { it.optString("comment") in setOf(list,RouterTags.dns(list)) && it.optString("address-list")==list && it.optString("type")=="FWD" && (Addons.specs.values.mapNotNull { spec -> spec.dns } + Addons.legacyDns.values).any { dns -> dns.list == list && it.optString("name") in dns.domains } }.map { it.optString(".id") }
         for (chunk in ids.chunked(4)) {
             coroutineScope { chunk.map { id -> async { call("DELETE", "/ip/dns/static/$id") } }.awaitAll() }
         }
@@ -1428,6 +1428,9 @@ class RouterApi(
         migrateTags()
         val snapshot=addonSnapshot()
         val states = Addons.states(snapshot)
+        for ((id, rules) in Addons.legacyRules) {
+            if (rules.any { it.comment in snapshot.mangleComments }) enableAddon(id)
+        }
         if(listOf(Addons.SPEED_FREE,Addons.SPEED_BLOCK).any { states[it]==AddonState.PARTIAL }) {
             val dns=requireNotNull(Addons.specs.getValue(Addons.SPEED_FREE).dns)
             addDnsNames(dns,snapshot.dns[dns.list].orEmpty())
@@ -1436,6 +1439,12 @@ class RouterApi(
         val active = Addons.specs.values.filter { refreshed[it.id] == AddonState.ON }
         if (active.any { it.needsDns }) ensureDnsPrereqs()
         if (active.any { it.queue != null }) placeCardQueuesLast()
+    }
+
+    private suspend fun removeLegacyMatchers(id: String) {
+        val dns = Addons.legacyDns[id] ?: return
+        removeDnsNames(dns.list)
+        removeByComment("/ip/firewall/mangle", Addons.legacyRules.getValue(id).map { it.comment }.toSet())
     }
 
     /** Removes what the add-on made. A DNS list that another add-on still needs stays. */
@@ -1497,6 +1506,7 @@ class RouterApi(
         for (r in spec.filter.filter { it.comment !in snap.filterComments }) {
             labelled(tr("Could not add the rule \"%s\"", r.comment)) { addFirst("/ip/firewall/filter", ruleBody(r)) }
         }
+        removeLegacyMatchers(id)
         if (Addons.state(spec, addonSnapshot()) != AddonState.ON) {
             throw RouterException(tr("The router did not finish setting this up. Open it again to finish."))
         }
@@ -1505,6 +1515,7 @@ class RouterApi(
     /** Turns one add-on off: removes only what it made. */
     suspend fun disableAddon(id: String, keepLists: Set<String>) {
         val spec = Addons.specs[id] ?: throw RouterException(tr("Unknown add-on."))
+        removeLegacyMatchers(id)
         removeAddonParts(spec, keepLists)
         val snap = addonSnapshot()
         val left = spec.mangle.count { it.comment in snap.mangleComments } +
