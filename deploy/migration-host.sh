@@ -80,7 +80,7 @@ restore-lab)
     cd /root/aram-migration
     [[ $(stat -c '%u:%a' .) == 0:700 ]] || die 'Private directory required'
     sha256sum -c <<'HASH'
-d5b1f7145a74aa30420ae24709a51b52af38ab772409d380de04db4f58399ceb  migration.py
+7a68631b98d443b23d1f6388448368d7a46325bbf9094ce5901886cd10a63524  migration.py
 b29562600b28b34eebf66267cc23322f5e40827b525acd670dfc95e781db69be  stage-migration.py
 HASH
     [[ $(sha256sum "$archive" | cut -d' ' -f1) == "$3" ]] || die 'Incorrect backup hash'
