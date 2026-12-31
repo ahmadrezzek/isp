@@ -19,25 +19,27 @@ data class DishProbe(
 
 class DishException(message: String) : Exception(message)
 
+internal data class DishAccess(val secrets: SectorSecrets, val lan: DishLan? = null)
+
 /** Reads and changes Ubiquiti airOS radios over SSH. Passwords and keys are never printed or logged. */
-object DishSsh {
+internal object DishSsh {
     private const val TAG_ROLLBACK = "/tmp/app-rollback.pid"
 
     /** Only plain characters, so the value can be placed inside a single-quoted sed command safely. */
     fun cleanValue(v: String, min: Int, max: Int): Boolean =
         v.length in min..max && v.all { it.code in 32..126 && it !in "'\"\\|&$`" }
 
-    private suspend fun run(host: String, c: SshCreds, command: String, secrets: SectorSecrets? = null): String =
-        withContext(Dispatchers.IO) { SectorSsh.exec(host, c, secrets, command, 6000) }
+    private suspend fun run(host: String, c: SshCreds, command: String, access: DishAccess): String =
+        withContext(Dispatchers.IO) { SectorSsh.exec(host, c, access.secrets, command, 6000, access.lan) }
 
-    suspend fun probe(host: String, c: SshCreds, secrets: SectorSecrets? = null): DishProbe {
+    suspend fun probe(host: String, c: SshCreds, access: DishAccess): DishProbe {
         // The key itself is never read: sed blanks it before it leaves the radio.
         val out = run(
             host, c,
             "echo '##VER'; cat /etc/version 2>/dev/null; echo '##CFG'; " +
                 "grep -E '^(wireless\\.1\\.ssid|resolv\\.host\\.1\\.name|radio\\.1\\.mode|wireless\\.1\\.mode|users\\.1\\.name)=|\\.psk=' /tmp/system.cfg " +
                 "| sed 's/\\.psk=.*/.psk=SET/'",
-            secrets
+            access
         )
         val ver = out.substringAfter("##VER", "").substringBefore("##CFG").trim().lineSequence().firstOrNull().orEmpty()
         val cfg = out.substringAfter("##CFG", "").lines().mapNotNull { l ->
@@ -55,10 +57,10 @@ object DishSsh {
     }
 
     /** Waits until SSH answers again (a radio takes about a minute to restart). */
-    suspend fun waitUntilReachable(host: String, c: SshCreds, seconds: Int, secrets: SectorSecrets? = null): DishProbe? {
+    suspend fun waitUntilReachable(host: String, c: SshCreds, seconds: Int, access: DishAccess): DishProbe? {
         val end = System.currentTimeMillis() + seconds * 1000L
         while (System.currentTimeMillis() < end) {
-            try { return probe(host, c, secrets) } catch(e:SshApprovalRequired){throw e}
+            try { return probe(host, c, access) } catch(e:SshApprovalRequired){throw e}
             catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch (e: Exception) { /* not back yet */ }
             delay(6000)
@@ -71,7 +73,7 @@ object DishSsh {
      * A reboot is scheduled in 15 minutes: unless [confirmWireless] cancels it, the radio returns
      * to the configuration saved on its flash.
      */
-    suspend fun stageWireless(host: String, c: SshCreds, ssid: String, key: String, secrets: SectorSecrets? = null) {
+    suspend fun stageWireless(host: String, c: SshCreds, ssid: String, key: String, access: DishAccess) {
         require(cleanValue(ssid, 1, 32)) { "Invalid SSID" }
         require(cleanValue(key, 8, 63)) { "Invalid key" }
         val out = run(
@@ -83,7 +85,7 @@ object DishSsh {
                 "sed -i 's|^wireless\\.1\\.ssid=.*|wireless.1.ssid=$ssid|' /tmp/system.cfg; " +
                 "sed -i 's|^\\([A-Za-z0-9_.]*\\.psk\\)=.*|\\1=$key|' /tmp/system.cfg; " +
                 "nohup /usr/etc/rc.d/rc.softrestart >/dev/null 2>&1 & echo STAGED",
-            secrets
+            access
         )
         when {
             "NOKEY" in out -> throw DishException("This radio has no wireless key (open network?). Not changed.")
@@ -93,13 +95,13 @@ object DishSsh {
     }
 
     /** The radio answers on the new network: cancel the automatic reboot and save to flash. */
-    suspend fun confirmWireless(host: String, c: SshCreds, ssid: String, secrets: SectorSecrets? = null) {
-        val p = probe(host, c, secrets)
+    suspend fun confirmWireless(host: String, c: SshCreds, ssid: String, access: DishAccess) {
+        val p = probe(host, c, access)
         if (p.ssid != ssid) throw DishException("The radio still shows the old name; not saved.")
         val out = run(
             host, c,
             "kill \$(cat $TAG_ROLLBACK 2>/dev/null) 2>/dev/null; cfgmtd -w -p /etc/ && echo SAVED",
-            secrets
+            access
         )
         if ("SAVED" !in out) throw DishException("Could not save the configuration on the radio.")
     }
@@ -112,13 +114,13 @@ object DishSsh {
     }
 
     /** Read only: who the radio is (name, MAC addresses, network it joined, access point MAC). */
-    suspend fun identify(host: String, c: SshCreds, secrets: SectorSecrets? = null): DishIdentity {
+    suspend fun identify(host: String, c: SshCreds, secrets: SectorSecrets): DishIdentity {
         val out = run(
             host, c,
             "echo '##MAC'; for i in ath0 wifi0 eth0 br0; do m=\$(cat /sys/class/net/\$i/address 2>/dev/null); [ -n \"\$m\" ] && echo \$i=\$m; done; " +
                 "echo '##MCA'; mca-status 2>/dev/null | grep -E '^(deviceName|apMac|essid|wlanOpmode|signal|platform|firmwareVersion)='; " +
                 "echo '##CFG'; grep -E '^(resolv\\.host\\.1\\.name|wireless\\.1\\.ssid|radio\\.1\\.mode)=' /tmp/system.cfg; cat /etc/version 2>/dev/null",
-            secrets
+            DishAccess(secrets)
         )
         if (out.isBlank()) throw DishException("This does not look like a Ubiquiti radio.")
         fun block(a: String, b: String?) = out.substringAfter(a, "").let { if (b == null) it else it.substringBefore(b) }.trim()
@@ -143,14 +145,14 @@ object DishSsh {
     }
 
     /** Read only: uptime, the user lines of the configuration (hashes cut short) and the tools the radio has. */
-    suspend fun inspect(host: String, c: SshCreds, secrets: SectorSecrets? = null): String {
+    suspend fun inspect(host: String, c: SshCreds, access: DishAccess): String {
         val out = run(
             host, c,
             "echo '##UP'; cut -d' ' -f1 /proc/uptime; " +
                 "echo '##CFG'; grep -E '^users\\.[0-9]+\\.(name|password|status)=' /tmp/system.cfg | sed -E 's/(password=.{0,7}).*/\\1.../'; " +
                 "echo '##PWD'; grep -E '^(ubnt|admin|root)' /etc/passwd | cut -c1-24; " +
                 "echo '##BIN'; for b in cfgmtd reboot setsid; do which \$b >/dev/null 2>&1 && echo \$b=yes || echo \$b=NO; done",
-            secrets
+            access
         )
         val up = out.substringAfter("##UP", "").substringBefore("##CFG").trim().substringBefore('.').toLongOrNull()
         val cfg = out.substringAfter("##CFG", "").substringBefore("##PWD").trim().lines().joinToString("  ")
@@ -163,7 +165,7 @@ object DishSsh {
      * Changes the radio's login password. The old password hash is kept in memory so that, if the radio
      * restarts without accepting the new password, the old one is put back.
      */
-    suspend fun changePassword(host: String, c: SshCreds, newPassword: String, secrets: SectorSecrets? = null) {
+    suspend fun changePassword(host: String, c: SshCreds, newPassword: String, access: DishAccess) {
         require(cleanValue(newPassword, 6, 40)) { "Invalid password" }
         require(cleanValue(c.user, 1, 32)) { "Invalid user name" }
         val before = run(
@@ -172,7 +174,7 @@ object DishSsh {
                 "[ \"\$(grep '^users\\.1\\.name=' /tmp/system.cfg | cut -d= -f2)\" = '${c.user}' ] || { echo OTHERUSER; exit 1; }; " +
                 "which cfgmtd >/dev/null 2>&1 || { echo NOCFGMTD; exit 1; }; " +
                 "echo OLD=\$(grep '^users\\.1\\.password=' /tmp/system.cfg | cut -d= -f2-)",
-            secrets
+            access
         )
         when {
             "NOUSER" in before -> throw DishException("The radio has no user password entry. Not changed.")
@@ -191,11 +193,11 @@ object DishSsh {
             "grep -q '^$u:' /etc/passwd || { echo NOPASSWD; exit 1; }; " +
                 "sed -i 's|^users\\.1\\.password=.*|users.1.password=$hash|' /tmp/system.cfg; " +
                 "if cfgmtd -w -p /etc/; then echo SAVED; sync; fi",
-            secrets
+            access
         )
         if ("NOPASSWD" in out) throw DishException("The radio has no login line for this user. Not changed.")
         if ("SAVED" !in out) {
-            run(host, c, "sed -i 's|^users\\.1\\.password=.*|users.1.password=$oldHash|' /tmp/system.cfg", secrets)
+            run(host, c, "sed -i 's|^users\\.1\\.password=.*|users.1.password=$oldHash|' /tmp/system.cfg", access)
             throw DishException("The radio did not confirm the change.")
         }
         // 2) Make it work now: change the user's line in the live password file. Written with cat so a link is kept.
@@ -203,20 +205,20 @@ object DishSsh {
             host, c,
             "OLDLINE=\$(grep '^$u:' /etc/passwd | head -n1); echo \"OLDLINE=\$OLDLINE\"; " +
                 "sed 's|^$u:[^:]*:|$u:$hash:|' /etc/passwd > /tmp/pw.new && [ -s /tmp/pw.new ] && cat /tmp/pw.new > /etc/passwd && echo LIVE; rm -f /tmp/pw.new",
-            secrets
+            access
         )
         val oldLine = live.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("OLDLINE=") }?.removePrefix("OLDLINE=").orEmpty()
         // 3) Check that the new password really logs in.
         val newCreds = c.copy(password = newPassword)
-        val works = "LIVE" in live && try { probe(host, newCreds, secrets); true } catch (e: Exception) { false }
+        val works = "LIVE" in live && try { probe(host, newCreds, access); true } catch (e: Exception) { false }
         if (works) return
         // The new password was not accepted now. Put the old entries back, using whichever password still works.
         val restoreCmd = "sed -i 's|^users\\.1\\.password=.*|users.1.password=$oldHash|' /tmp/system.cfg; cfgmtd -w -p /etc/; " +
             (if (oldLine.length > u.length + 3 && oldLine.startsWith("$u:") && oldLine.all { it.code in 32..126 && it !in "'\"\\|&`" })
                 "printf '%s\\n' '$oldLine' > /tmp/pw.old; grep -v '^$u:' /etc/passwd >> /tmp/pw.old; cat /tmp/pw.old > /etc/passwd; rm -f /tmp/pw.old; " else "") +
             "echo RESTORED"
-        val restored = try { run(host, c, restoreCmd, secrets) } catch (e: Exception) {
-            try { run(host, newCreds, restoreCmd, secrets) } catch (e2: Exception) { "" }
+        val restored = try { run(host, c, restoreCmd, access) } catch (e: Exception) {
+            try { run(host, newCreds, restoreCmd, access) } catch (e2: Exception) { "" }
         }
         if ("RESTORED" in restored) throw DishException("The radio did not accept the new password without a restart. The old one was put back.")
         throw DishException("The radio did not answer with either password. Check it on site.")

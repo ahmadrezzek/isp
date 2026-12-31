@@ -41,6 +41,9 @@ fun DishToolsScreen(vm: AppViewModel, onBack: () -> Unit, onOpenSector: (String)
     val sel by vm.dishSel.collectAsStateWithLifecycle()
     val runs by vm.dishRuns.collectAsStateWithLifecycle()
     val busy by vm.dishBusy.collectAsStateWithLifecycle()
+    val route by vm.routeState.collectAsStateWithLifecycle()
+    val outside by vm.outside.collectAsStateWithLifecycle()
+    val local = route == "Local network" && !outside
     var approve by remember { mutableStateOf(false) }
     var step by remember { mutableStateOf(0) }
     var user by remember { mutableStateOf("ubnt") }
@@ -61,17 +64,20 @@ fun DishToolsScreen(vm: AppViewModel, onBack: () -> Unit, onOpenSector: (String)
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            when (step) {
+            if (!local) {
+                Text(tr("Connect to the selected router's local network to control receivers."), color = Ui.Warn)
+            }
+            if (local || step != 0) when (step) {
                 0 -> {
                     SectionCard("Radio login") {
-                        Text("Enter the login of the receivers. It is checked on every one before anything can be changed, and it is never saved.", color = Ui.Muted, fontSize = 12.sp)
+                        Text(tr("Enter the receiver login. The first SSH key is saved automatically on the local network. Your password is not saved."), color = Ui.Muted, fontSize = 12.sp)
                         OutlinedTextField(user, { user = it }, singleLine = true, label = { Text("Username") }, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(
                             pass, { pass = it }, singleLine = true, label = { Text("Password") },
                             visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
                         )
                         Button(
-                            enabled = user.isNotBlank() && pass.isNotEmpty() && chosen.isNotEmpty(),
+                            enabled = !busy && user.isNotBlank() && pass.isNotEmpty() && chosen.isNotEmpty(),
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { vm.verifyDishes(chosen.map { it.username }, user, pass); step = 1 }
                         ) { Text(tr("Check the login on %s receivers", chosen.size)) }
@@ -84,10 +90,10 @@ fun DishToolsScreen(vm: AppViewModel, onBack: () -> Unit, onOpenSector: (String)
                         Text(tr("%s verified · %s failed · %s left", ok, bad, chosen.size - ok - bad), fontWeight = FontWeight.SemiBold)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
-                                enabled = !busy && bad > 0, modifier = Modifier.weight(1f),
+                                enabled = local && !busy && bad > 0, modifier = Modifier.weight(1f),
                                 onClick = { vm.verifyDishes(chosen.filter { runs[it.username]?.state == 3 }.map { it.username }, user, pass) }
                             ) { Text("Retry failed") }
-                            Button(enabled = !busy && ok > 0, modifier = Modifier.weight(1f), onClick = {
+                            Button(enabled = local && !busy && ok > 0, modifier = Modifier.weight(1f), onClick = {
                                 okKeys = chosen.filter { runs[it.username]?.state == 2 }.map { it.username }
                                 apKeys = chosen.filter { runs[it.username]?.station == false }.map { it.username }.toSet()
                                 if(vm.passwordsOnly)approve=true else step = 2
@@ -98,12 +104,12 @@ fun DishToolsScreen(vm: AppViewModel, onBack: () -> Unit, onOpenSector: (String)
                     }
                     if(approve)ConfirmDialog("تغيير كلمة مرور UBNT","تم التحقق من "+okKeys.size+" أجهزة. هل توافق على متابعة تعديل كلمة المرور فقط؟","متابعة",true,{approve=false;step=2},{approve=false})
                     if(!vm.passwordsOnly)OutlinedButton(
-                        enabled = !busy && ok > 0, modifier = Modifier.fillMaxWidth(),
+                        enabled = local && !busy && ok > 0, modifier = Modifier.fillMaxWidth(),
                         onClick = { vm.inspectDishes(chosen.filter { runs[it.username]?.state == 2 }.map { it.username }.take(3)) }
                     ) { Text("Inspect the configuration (first 3, read only)") }
                     chosen.forEach { RunRow(it.label, it.info.dishIp, runs[it.username]) }
                 }
-                else -> SettingsStep(vm, verified, apKeys, sectors, runs, busy, onOpenSector)
+                else -> SettingsStep(vm, verified, apKeys, sectors, runs, busy || !local, onOpenSector)
             }
         }
     }

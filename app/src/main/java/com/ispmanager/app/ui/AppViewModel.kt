@@ -29,6 +29,10 @@ import com.ispmanager.app.data.ConnectionStore
 import com.ispmanager.app.data.accountFile
 import com.ispmanager.app.data.Csv
 import com.ispmanager.app.data.DishWatch
+import com.ispmanager.app.data.DishAccess
+import com.ispmanager.app.data.DishLan
+import com.ispmanager.app.data.localDishAddress
+import com.ispmanager.app.data.localSnmpNetwork
 import com.ispmanager.app.data.EventLog
 import com.ispmanager.app.data.I18n
 import com.ispmanager.app.data.ImportRow
@@ -281,6 +285,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         dashError.value = null
         routerLatencyMs.value=null
         appPrefs.outsideNetwork = outsideNetwork
+        if (outsideNetwork) verifiedLan = null
         outside.value = outsideNetwork
         apiCache = null
         resetWan()
@@ -813,7 +818,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setDishSelection(users: Set<String>) { dishSel.value = users }
 
-    private var dishGeneration=0L
+    @Volatile internal var verifiedLan: Pair<RouterConn, android.net.Network>? = null
+    @Volatile private var dishGeneration=0L
     fun clearDishSession() {
         dishGeneration++
         dishCreds = null
@@ -857,15 +863,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Runs [work] on each key, four at a time. Keys are dish usernames, or "sector:N" for a sector radio. */
     private fun dishJob(
         keys: List<String>,
-        target: (String) -> Triple<String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?>?,
         onSuccess:(String)->Unit={},
-        work: suspend (String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?) -> DishRun
+        firstLogin: Boolean = false,
+        work: suspend (String, com.ispmanager.app.data.SshCreds, DishAccess) -> DishRun
     ) {
         if (dishBusy.value) return
         val scope=sectorData
         val generation=dishGeneration
         fun current()=scope===sectorData && generation==dishGeneration
-        val targets=keys.distinct().associateWith { target(it) }
+        val verified = verifiedLan
+        val lan = verified?.let { (router, network) ->
+            DishLan(network, firstLogin) {
+                current() && verifiedLan == verified && activeConn() == router &&
+                    routeState.value == "Local network" && !outside.value &&
+                    localSnmpNetwork(application) == network
+            }
+        }
+        val targets=keys.distinct().associateWith { dishTarget(it) }
         val repeated=targets.values.mapNotNull{it?.first?.trim()?.lowercase()}.groupingBy{it}.eachCount()
         dishBusy.value = true
         targets.keys.forEach { setRun(it, DishRun(0)) }
@@ -879,10 +893,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 if(!current())return@async
                                 setRun(k, DishRun(1))
                                 val t = targets[k]?.takeIf {
-                                    repeated[it.first.trim().lowercase()]==1 && target(k)==it
+                                    repeated[it.first.trim().lowercase()]==1 && dishTarget(k)==it
                                 }
                                 val r = if (t == null) DishRun(3, tr("No address or login for this radio."))
-                                else try { work(t.first, t.second, t.third) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                else try {
+                                    val host = t.first
+                                    val access = if (k.startsWith("sector:")) {
+                                        DishAccess(scope.secrets)
+                                    } else {
+                                        if (verified == null || lan == null) throw IllegalStateException(
+                                            tr("Connect to the selected router's local network to control receivers."))
+                                        lan.checkRoute()
+                                        if (!localDishAddress(host, verified.first)) throw IllegalArgumentException(
+                                            tr("Check the receiver's private IP address."))
+                                        // Registered sectors keep the explicit approval flow, even in the IP picker.
+                                        if (sectors.value.any { it.host == host }) DishAccess(scope.secrets)
+                                        else DishAccess(scope.secrets, lan)
+                                    }
+                                    work(host, t.second, access)
+                                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                                 catch (e: Exception) { if(current())requestSshApproval(e,scope); DishRun(3, friendly(e)) }
                                 if(current()){
                                     if(r.state==2)onSuccess(k)
@@ -898,17 +927,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun dishTarget(key: String): Triple<String, com.ispmanager.app.data.SshCreds, com.ispmanager.app.data.SectorSecrets?>? {
+    private fun dishTarget(key: String): Pair<String, com.ispmanager.app.data.SshCreds>? {
         val c = dishCreds ?: return null
         if (key.startsWith("sector:")) {
             val sec = sectors.value.singleOrNull { it.num.toString() == key.removePrefix("sector:") } ?: return null
             val sc = sectorSecrets.get(sec.host) ?: return null
-            return Triple(sec.host, sc, sectorSecrets)
+            return sec.host to sc
         }
         val radio = com.ispmanager.app.data.radioHost(key, radioPicked)?.takeIf { activeId.value == radioRouter && !outside.value }
         val host = radio ?: subscribers.value.singleOrNull { it.username == key }?.info?.dishIp?.takeIf { it.isNotBlank() } ?: return null
         val own = dishChanged[key]
-        return Triple(host, if (own != null) c.copy(password = own) else c, sectorSecrets)
+        return host to (if (own != null) c.copy(password = own) else c)
     }
 
     /** Checks the login on every selected dish before anything is changed. */
@@ -916,7 +945,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (dishBusy.value) return
         dishCreds = com.ispmanager.app.data.SshCreds(user.trim(), password, 22)
         dishChanged.clear()
-        dishJob(users, { dishTarget(it) }) { host, c, sec ->
+        dishJob(users, firstLogin = true) { host, c, sec ->
             val p = com.ispmanager.app.data.DishSsh.probe(host, c, sec)
             DishRun(2, "", p.ssid, p.firmware, p.isStation)
         }
@@ -924,7 +953,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Read only: shows what the radio keeps for its users, to find out why a change was not applied. */
     fun inspectDishes(users: List<String>) {
-        dishJob(users, { dishTarget(it) }) { host, c, sec ->
+        dishJob(users) { host, c, sec ->
             DishRun(2, com.ispmanager.app.data.DishSsh.inspect(host, c, sec))
         }
     }
@@ -932,7 +961,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun changeDishPassword(users: List<String>, newPassword: String) {
         dishCreds ?: return
         val scope=sectorData
-        dishJob(users, { dishTarget(it) }, { dishChanged[it]=newPassword }) { host, c, sec ->
+        dishJob(users, onSuccess = { dishChanged[it]=newPassword }) { host, c, sec ->
             com.ispmanager.app.data.DishSsh.changePassword(host, c, newPassword, sec)
             scope.secrets.get(host)?.takeIf { it.user == c.user && it.port == c.port }
                 ?.let { scope.secrets.put(host, it.copy(password = newPassword)) }
@@ -942,14 +971,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stageDishWireless(keys: List<String>, ssid: String, key: String) {
-        dishJob(keys, { dishTarget(it) }) { host, c, sec ->
+        dishJob(keys) { host, c, sec ->
             com.ispmanager.app.data.DishSsh.stageWireless(host, c, ssid, key, sec)
             DishRun(2, tr("Applied, not saved. Reverts by itself in 15 minutes."))
         }
     }
 
     fun confirmDishWireless(keys: List<String>, ssid: String) {
-        dishJob(keys, { dishTarget(it) }) { host, c, sec ->
+        dishJob(keys) { host, c, sec ->
             com.ispmanager.app.data.DishSsh.confirmWireless(host, c, ssid, sec)
             logAct(tr("Wireless settings saved on %s", host), "dish.wireless")
             DishRun(2, tr("Saved"))
@@ -2448,6 +2477,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         dhcpGuards.value=emptyList()
         rogueNow.value=emptyList()
         bridgeNames.value=emptyList()
+        verifiedLan = null
         sshApprovals.value=emptyList()
         sectorData=com.ispmanager.app.data.SectorData(application,activeId.value,connections.value.map{it.id})
         sectorBusy.value=null

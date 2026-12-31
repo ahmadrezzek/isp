@@ -58,7 +58,7 @@ class SectorSecrets internal constructor(context: Context,suffix:String) {
 
     fun remove(host: String) {
         val editor=prefs.edit().remove("u:$host").remove("p:$host").remove("port:$host").remove("fp:$host")
-        for(k in prefs.all.keys)if(k.startsWith("ssh:pin:${host.lowercase()}:") || k.startsWith("ssh:legacy:${host.lowercase()}:"))editor.remove(k)
+        for(k in prefs.all.keys)if(k.startsWith("ssh:pin:${host.lowercase()}:") || k.startsWith("ssh:legacy:${host.lowercase()}:") || k.startsWith("ssh:dish:${host.lowercase()}:"))editor.remove(k)
         editor.apply()
     }
 
@@ -72,10 +72,20 @@ class SectorSecrets internal constructor(context: Context,suffix:String) {
     internal fun fingerprint(host:String,port:Int):String? = prefs.getString(pinKey(host,port),null)
         ?: prefs.getString("fp:$host",null)?.takeIf{prefs.getInt("port:$host",22)==port}
     internal fun legacyAllowed(host:String,port:Int)=privateSetupHost(host) && prefs.getBoolean(legacyKey(host,port),false)
-    internal fun approve(challenge:SshApproval):Boolean {
+    // Automatic pins belong to the receiver tools only, never to SFTP, setup or sector reports.
+    private fun dishKey(host:String,port:Int)="ssh:dish:${host.lowercase()}:$port"
+    internal fun dishFingerprint(host:String,port:Int):String? =
+        fingerprint(host,port) ?: prefs.getString(dishKey(host,port),null)
+
+    internal fun approve(challenge:SshApproval):Boolean = synchronized(SectorSecrets::class.java) {
         if(challenge.port !in 1..65535 || challenge.host.isBlank())return false
         if(challenge.legacy) return privateSetupHost(challenge.host) && prefs.edit().putBoolean(legacyKey(challenge.host,challenge.port),true).commit()
         val pin=canonicalSshPin(challenge.fingerprint) ?: return false
+        if (challenge.dishOnly) {
+            if (fingerprint(challenge.host,challenge.port) != null ||
+                dishFingerprint(challenge.host,challenge.port) != challenge.previous) return false
+            return prefs.edit().putString(dishKey(challenge.host,challenge.port),pin).commit()
+        }
         if(fingerprint(challenge.host,challenge.port)!=challenge.previous)return false
         return prefs.edit().putString(pinKey(challenge.host,challenge.port),pin).remove("fp:${challenge.host}").commit()
     }
@@ -183,15 +193,20 @@ class SectorReportStore internal constructor(context: Context,suffix:String,priv
 
 /** Reads a sector radio over SSH. Ubiquiti airOS and MikroTik are supported; each has its own commands. */
 object SectorSsh {
-    /** Shared by sector, dish and SFTP operations. Unknown and changed keys fail during SSH
-     * key exchange; explicit approval is required before any retry sends a password. */
-    internal fun openSession(host: String, c: SshCreds, secrets: SectorSecrets?, connectMs: Int? = null): Session {
+    /** Only the selected local receiver login may remember a new key during key exchange. */
+    internal fun openSession(host: String, c: SshCreds, secrets: SectorSecrets?, connectMs: Int? = null, dish: DishLan? = null): Session {
         require(c.port in 1..65535)
         val store=requireNotNull(secrets){"SSH identity storage is required"}
-        val prior=store.fingerprint(host,c.port)
-        val repo=StrictSshRepository(prior)
+        val dishOnly = dish != null && store.fingerprint(host, c.port) == null
+        val prior = if (dishOnly) store.dishFingerprint(host,c.port) else store.fingerprint(host,c.port)
+        val repo = StrictSshRepository(prior, checkRoute = { dish?.checkRoute() },
+            rememberFirst = if (dish?.firstLogin == true && dishOnly) { pin ->
+                store.approve(SshApproval(host, c.port, pin, null, dishOnly = true))
+            } else null
+        )
         val jsch = JSch().apply{setHostKeyRepository(repo)}
         val session = jsch.getSession(c.user, host, c.port)
+        if (dish != null) session.setSocketFactory(dish.sockets(connectMs ?: 8000))
         session.setPassword(c.password)
         session.setConfig("StrictHostKeyChecking", "yes")
         val legacy=store.legacyAllowed(host,c.port)
@@ -210,7 +225,10 @@ object SectorSsh {
         catch(e:Exception){
             session.disconnect()
             val seen=repo.seen
-            if(seen!=null && seen!=canonicalSshPin(prior))throw SshApprovalRequired(SshApproval(host,c.port,seen,prior))
+            if(seen != null && seen != repo.pin) {
+                if (dishOnly && prior == null) throw DishException(tr("Check the receiver login again on the local network."))
+                throw SshApprovalRequired(SshApproval(host,c.port,seen,prior,dishOnly=dishOnly))
+            }
             if(!legacy && privateSetupHost(host) && (e.javaClass.simpleName=="JSchAlgoNegoFailException" || e.message.orEmpty().contains("Algorithm negotiation fail",true)))
                 throw SshApprovalRequired(SshApproval(host,c.port,null,prior,legacy=true))
             throw e
@@ -218,9 +236,10 @@ object SectorSsh {
         return session
     }
 
-    internal fun exec(host: String, c: SshCreds, secrets: SectorSecrets?, command: String, connectMs: Int? = null): String {
-        val session = openSession(host, c, secrets, connectMs)
+    internal fun exec(host: String, c: SshCreds, secrets: SectorSecrets?, command: String, connectMs: Int? = null, dish: DishLan? = null): String {
+        val session = openSession(host, c, secrets, connectMs, dish)
         try {
+            dish?.checkRoute()
             val ch = session.openChannel("exec") as ChannelExec
             ch.setCommand(command)
             val input = ch.inputStream

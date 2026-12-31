@@ -18,12 +18,22 @@ internal fun canonicalSshPin(pin:String?):String? {
 }
 
 /** JSch calls check during key exchange, BEFORE password or keyboard-interactive authentication. */
-internal class StrictSshRepository(expected:String?):HostKeyRepository {
-    private val pin=canonicalSshPin(expected)
+internal class StrictSshRepository(
+    expected: String?,
+    private val checkRoute: () -> Unit = {},
+    rememberFirst: ((String) -> Boolean)? = null
+) : HostKeyRepository {
+    // A stored, even outdated, identity is never eligible for first-use enrollment.
+    private val enroll = rememberFirst.takeIf { expected == null }
+    var pin = canonicalSshPin(expected)
+        private set
     @Volatile var seen:String?=null
         private set
     override fun check(host:String,key:ByteArray):Int {
-        val fp=sshSha256(key);seen=fp
+        checkRoute()
+        val fp = sshSha256(key)
+        seen = fp
+        if (pin == null && enroll?.invoke(fp) == true) pin = fp
         return if(fp==pin)HostKeyRepository.OK else if(pin==null)HostKeyRepository.NOT_INCLUDED else HostKeyRepository.CHANGED
     }
     override fun add(k:HostKey,u:UserInfo?) {}
@@ -34,8 +44,8 @@ internal class StrictSshRepository(expected:String?):HostKeyRepository {
     override fun getHostKey(h:String?,t:String?)=emptyArray<HostKey>()
 }
 
-/** A challenge applies to exactly one host and port, and is never automatically accepted. */
-internal data class SshApproval(val host:String,val port:Int,val fingerprint:String?,val previous:String?,val legacy:Boolean=false)
+/** A decision applies to one address, port and trust scope only. */
+internal data class SshApproval(val host:String,val port:Int,val fingerprint:String?,val previous:String?,val legacy:Boolean=false, val dishOnly:Boolean=false)
 /** New identities and legacy requests can be reviewed together. A changed fingerprint never is. */
 internal fun batchApprovals(all:List<SshApproval>)=all.filter{it.previous==null}
 

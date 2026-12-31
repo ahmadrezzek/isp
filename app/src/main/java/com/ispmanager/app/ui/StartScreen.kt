@@ -113,11 +113,14 @@ fun RouteMonitor(vm:AppViewModel) {
                     (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                         caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
             }
+            val lan = localSnmpNetwork(ctx)
             if(localRouteReady(mode,c.host.isNotBlank() && c.host!=c.tunnelHost,hasLan) {
                     probe(c,reportUnreachable=true)
                 }) {
                 if(!current() || physical!=fingerprint())return "Disconnected"
                 withContext(Dispatchers.IO){runCatching { if(PhoneVpn.isUp(ctx)) PhoneVpn.down(ctx) }}
+                // Only a network present throughout the router identity check can host receiver logins.
+                vm.verifiedLan = lan?.takeIf { it == localSnmpNetwork(ctx) }?.let { c to it }
                 return "Local network"
             }
             if(mode==1) return "Disconnected"
