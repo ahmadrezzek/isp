@@ -77,3 +77,32 @@ main{max-width:1100px}.brand{font-size:21px;letter-spacing:.04em}.lead,.tiles,.t
 .feature-group .card p{line-height:1.85;margin-bottom:1.3rem}
 .feature-group .card a{margin-top:auto;font-weight:650;text-underline-offset:4px}
 @media(min-width:701px) and (max-width:900px){.feature-group .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.feature-group article:last-child{grid-column:1/-1}}
+
+/* Tutorials. Keep portrait recordings intact on phones and wide displays. */
+.tutorials > .row { margin: 12px 0 20px; }
+.tutorials h1 { margin: 0; font-size: clamp(24px, 4vw, 34px); }
+.tutorial-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(270px, 1fr); gap: 22px; align-items: start; }
+.tutorial-player { border-radius: 18px; background: #0b233c; color: white; overflow: hidden; }
+.tutorial-player video { display: block; width: 100%; height: clamp(300px, 60vh, 660px); object-fit: contain; background: #061629; }
+.tutorial-player > div { padding: 16px 20px; }
+.tutorial-player h2 { margin: 0; overflow-wrap: anywhere; }
+.tutorial-player a { color: #79ecd0; font-size: 14px; }
+.tutorial-list { padding: 16px; }
+.tutorial-list h2 { display: flex; gap: 10px; align-items: center; padding-inline: 6px; }
+.tutorial-list ul { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow-y: auto; }
+.tutorial-list li + li { border-top: 1px solid var(--line); }
+.tutorial-list a { display: flex; gap: 12px; padding: 13px 10px; align-items: center; text-decoration: none; color: inherit; border-radius: 12px; }
+.tutorial-list a:hover { background: var(--bg); }
+.tutorial-list a:focus-visible { outline-offset: -3px; }
+.tutorial-list a[aria-current] { background: #102e48; color: white; }
+.tutorial-info { display: grid; gap: 3px; overflow-wrap: anywhere; font-weight: 600; }
+.tutorial-info small { color: var(--muted); justify-self: start; font-weight: 400; }
+.tutorial-list [aria-current] small { color: #9ceadf; }
+.play-symbol { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: #c8f4eb; color: #073348; }
+.play-symbol::before { content: ""; border: 7px solid transparent; border-right: 0; border-left: 11px solid; margin-left: 3px; }
+.tutorial-empty { padding: clamp(20px, 5vw, 56px); text-align: center; }
+@media (max-width: 760px) {
+  .tutorial-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .tutorial-list ul { max-height: none; }
+  .tutorial-player video { height: min(57vh, 155vw); }
+}

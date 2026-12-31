@@ -1,3 +1,4 @@
+import { VIDEO_LIMIT, listVideos, uploadVideo, renameVideo, deleteVideo } from './videos.js';
 import {currentRouter,identityRevision} from './router-lifecycle.js';
 import {RequestError,readJsonObject,ownerOriginAllowed} from './request-auth.js';
 import {clientAddress} from './account-controls.js';
@@ -644,6 +645,24 @@ export function createOwnerRoutes(db, cfg, wgAdapter, { releases, routerBackups,
     // Router backups: list, compare and download a client's exports (see router-backups.js).
     if (parts[2] === 'routers' && parts[4] === 'backups' && routerBackups) {
       await routerBackups.handleOwnerPath(req, res, parts, method, { actor, audit, authorize });
+      return true;
+    }
+
+    if (parts[2] === 'videos') {
+      const log = (action, detail) => audit(null, actor, action, detail);
+      if (parts.length === 3 && method === 'GET') {
+        send(res, 200, { videos: listVideos(db), max_bytes: cfg.videoMaxBytes ?? VIDEO_LIMIT });
+      } else if (parts.length === 3 && method === 'POST') {
+        send(res, 201, await uploadVideo(req, db, cfg, authorize, log));
+      } else if (parts.length === 4 && /^[1-9]\d{0,14}$/.test(parts[3]) && method === 'PATCH') {
+        if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
+          throw new RequestError(415, 'JSON required');
+        renameVideo(db, Number(parts[3]), (await readJson(req, 2048)).title, log);
+        send(res, 200, { ok: true });
+      } else if (parts.length === 4 && /^[1-9]\d{0,14}$/.test(parts[3]) && method === 'DELETE') {
+        deleteVideo(db, cfg, Number(parts[3]), log);
+        send(res, 200, { ok: true });
+      } else fail(res, 404, 'not found');
       return true;
     }
 

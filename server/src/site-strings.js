@@ -7,6 +7,12 @@
  */
 export const STRINGS = {
   ar: {
+    'nav.videos': 'فيديوهات تعليمية',
+    'page.videos.title': 'فيديوهات تعليمية — ARAM-TEK',
+    'page.videos.desc': 'شاهد خطوات استخدام تطبيق ARAM-TEK من داخل التطبيق.',
+    'videos.empty': 'لم تُنشر فيديوهات بعد. يمكنك الآن تصفّح الدليل المكتوب.',
+    'videos.list': 'قائمة الفيديوهات',
+    'videos.open': 'فتح الفيديو في نافذة مستقلة',
     'nav.features':'ميزات التطبيق','page.features.title':'ميزات التطبيق — ARAM-TEK','page.features.desc':'اكتشف أدوات إدارة راوترات MikroTik والمشتركين والهوتسبوت والتحصيل والمراقبة من هاتفك.',
     'nav.guide':'دليل التطبيق','page.guide.title':'دليل استخدام ARAM-TEK','page.guide.desc':'من تثبيت تطبيق أندرويد وربط MikroTik إلى إدارة المشتركين والتراخيص وحل الأعطال.',
     'nav.label': 'التنقل الرئيسي',
@@ -47,6 +53,12 @@ export const STRINGS = {
   },
 
   en: {
+    'nav.videos': 'Video tutorials',
+    'page.videos.title': 'Video tutorials — ARAM-TEK',
+    'page.videos.desc': 'Learn how to use ARAM-TEK with step-by-step recordings of the app.',
+    'videos.empty': 'No videos have been published yet. In the meantime, explore the written guide.',
+    'videos.list': 'All tutorials',
+    'videos.open': 'Open video in a new tab',
     'nav.features':'App features','page.features.title':'App features — ARAM-TEK','page.features.desc':'Explore MikroTik management, subscriber billing, hotspot tools and monitoring on Android.',
     'nav.guide':'User guide','page.guide.title':'ARAM-TEK Android guide','page.guide.desc':'Connect MikroTik routers and manage subscribers, cards, backups and licences from Android.',
     'nav.label': 'Main navigation',

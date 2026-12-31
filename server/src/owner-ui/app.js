@@ -400,11 +400,12 @@
       if (x.dataset.tab === (tab === 'account' ? 'accounts' : tab)) x.setAttribute('aria-current', 'page');
       else x.removeAttribute('aria-current');
     });
-    for (const name of ['accounts', 'account', 'audit', 'routers', 'releases', 'prices','support','analytics','setup','failures']) $(`#tab-${name}`).classList.toggle('hidden', tab !== name);
+    for (const name of ['accounts', 'account', 'audit', 'routers', 'releases', 'videos', 'prices','support','analytics','setup','failures']) $(`#tab-${name}`).classList.toggle('hidden', tab !== name);
     $('#backupPanel').classList.add('hidden');
     if (tab === 'setup') {loadSetup(true);if(!editorDirty)loadVersions();}
     if (tab === 'analytics') loadAnalytics();
     if (tab === 'releases') loadReleases();
+    if (tab === 'videos') loadVideos();
     if(tab==='failures')loadFailures();
     if (tab === 'audit') loadAudit();
     if (tab === 'routers') loadRouters();
@@ -1012,7 +1013,7 @@
       const d=await api('GET','/analytics');
       const sum=(n,k)=>d.days.slice(0,n).reduce((a,b)=>a+b[k],0);
       const metric=(title,value,caption)=>card(title,el('strong',{text:fmt(value),dir:'ltr'}),note(caption));
-      const labels={direct:'مباشر أو غير معروف',other:'إحالة أخرى','/':'الرئيسية',guide:'الدليل',pricing:'الأسعار',terms:'الشروط',contact:'التواصل',about:'عن التطبيق',refund:'الاسترداد',privacy:'الخصوصية'};
+      const labels={direct:'مباشر أو غير معروف',other:'إحالة أخرى','/':'الرئيسية',guide:'الدليل',videos:'فيديوهات تعليمية',pricing:'الأسعار',terms:'الشروط',contact:'التواصل',about:'عن التطبيق',refund:'الاسترداد',privacy:'الخصوصية'};
       const top=(title,items,headers,keys)=>{
         const rows=Object.entries(items).sort((a,b)=>b[1][keys[0]]-a[1][keys[0]]);
         return card(title,rows.length?table(headers,rows.map(([k,v])=>[labels[k]||k,...keys.map(x=>fmt(v[x]))])):note('لم تُسجّل بيانات بعد'));
@@ -1070,6 +1071,98 @@
     });
     return btn;
   }
+
+  // ---- public tutorial videos ------------------------------------------------------
+  const videoForm = $('#videoForm');
+  const videoFile = $('#videoFile');
+  const videoTitle = $('#videoTitle');
+  const videoState = $('#videoState');
+  const videoProgress = $('#videoProgress');
+  const videoSubmit = $('#videoSubmit');
+  let videoLimit, videoRequest = 0;
+
+  function videoEntry(video) {
+    const path = '/videos/' + video.id;
+    const link = el('a', { href: path, target: '_blank', rel: 'noopener', dir: 'auto', text: video.title });
+    const title = el('input', { value: video.title, dir: 'auto', maxlength: '120', required: '', 'aria-label': 'تعديل عنوان الفيديو' });
+    const save = el('button', { type: 'submit', class: 'ghost', text: 'حفظ العنوان' });
+    const remove = armedButton('حذف', 'تأكيد حذف الفيديو', async () => {
+      await api('DELETE', path);
+      say('تم حذف الفيديو من الموقع');
+      await loadVideos();
+    });
+    remove.type = 'button';
+    const form = el('form', { class: 'row' }, title, save, remove);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!title.value.trim()) return say('اكتب عنوان الفيديو', true);
+      save.disabled = true;
+      try {
+        await api('PATCH', path, { title: title.value.trim() });
+        link.textContent = title.value = title.value.trim();
+        say('تم تحديث عنوان الفيديو');
+      } catch (err) { say(err.message, true); }
+      finally { save.disabled = false; }
+    });
+    return el('article', { class: 'video-entry' },
+      el('div', { class: 'row' }, link, el('span', { class: 'muted', text: new Date(video.created_at).toLocaleDateString('ar') + ' · ' + mb(video.size) })),
+      form);
+  }
+
+  async function loadVideos() {
+    const seq = ++videoRequest;
+    try {
+      const result = await api('GET', '/videos');
+      if (seq !== videoRequest) return;
+      videoLimit = result.max_bytes;
+      $('#videoHint').textContent = 'MP4 حتى ' + mb(videoLimit) + ' للفيديو الواحد';
+      const entries = result.videos.map(videoEntry);
+      if (!entries.length) entries.push(el('p', { class: 'muted', text: 'لم تنشر أي فيديو بعد.' }));
+      $('#videoRows').replaceChildren(...entries);
+    } catch (err) { say(err.message, true); }
+  }
+
+  function videoMessage(text, bad = false) {
+    videoState.textContent = text;
+    videoState.className = bad ? 'bad' : 'ok';
+  }
+  videoForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (videoSubmit.disabled) return;
+    const title = videoTitle.value.trim();
+    const file = videoFile.files[0];
+    if (!title) return videoMessage('اكتب عنوان الفيديو', true);
+    if (!file?.size || !/\.mp4$/i.test(file.name)) return videoMessage('اختر ملف MP4 صالحًا', true);
+    if (file.size > videoLimit) return videoMessage('حجم الفيديو يتجاوز ' + mb(videoLimit), true);
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/owner/api/videos');
+    xhr.setRequestHeader('Content-Type', 'video/mp4');
+    xhr.setRequestHeader('X-Video-Title', encodeURIComponent(title));
+    xhr.responseType = 'json';
+    videoProgress.value = 0;
+    videoProgress.hidden = false;
+    videoTitle.disabled = videoFile.disabled = videoSubmit.disabled = true;
+    videoMessage('جارٍ الرفع…');
+    xhr.upload.onprogress = ev => {
+      if (!ev.lengthComputable) return;
+      const pct = Math.floor(ev.loaded * 100 / ev.total);
+      videoProgress.value = pct;
+      videoMessage(pct < 100 ? 'جارٍ الرفع ' + pct + '%' : 'جارٍ التحقق من الملف…');
+    };
+    xhr.onload = () => {
+      if (xhr.status === 401) showLogin('انتهت الجلسة، سجّل الدخول من جديد.');
+      if (xhr.status !== 201) return videoMessage(xhr.response?.error || 'تعذّر نشر الفيديو', true);
+      videoForm.reset();
+      videoMessage('تم نشر الفيديو على الموقع');
+      loadVideos();
+    };
+    xhr.onerror = xhr.onabort = () => videoMessage('انقطع الرفع. تحقّق من الاتصال وأعد المحاولة.', true);
+    xhr.onloadend = () => {
+      videoProgress.hidden = true;
+      videoTitle.disabled = videoFile.disabled = videoSubmit.disabled = false;
+    };
+    xhr.send(file);
+  });
 
   async function loadReleases() {
     $('#stableLink').textContent = `${location.origin}/download/app.apk`;

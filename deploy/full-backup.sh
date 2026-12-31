@@ -23,6 +23,8 @@ snap=$work/snapshot
 mkdir -m700 "$snap"
 mkdir -p "$snap"/{etc/isp,etc/wireguard,opt/isp/data,opt/isp/backups}
 paths=(etc/isp/server.env etc/wireguard/wg-isp.conf opt/isp/data/{licence-signing.pem,apk,router-backups})
+# The tutorial directory is created on the first upload, including on upgraded hosts.
+if [[ -d /opt/isp/data/videos ]]; then paths+=(opt/isp/data/videos); fi
 inventory() {
   (cd / && find "${paths[@]}" -printf '%p:%D:%i:%s:%T@:%C@:%y\0' | LC_ALL=C sort -z)
 }
@@ -46,6 +48,8 @@ for(const [key,name] of Object.entries({dbPath:"server.db",licenceKeyPath:"licen
 "${run[@]}" verify-backup.mjs "$dbdir" --verify-files
 inventory > "$work/end"
 cmp "$work/start" "$work/end"
+# Fail if the first upload created the directory during the snapshot.
+if [[ -d /opt/isp/data/videos ]]; then test -d "$snap/opt/isp/data/videos"; fi
 cp -P "$dbdir"/server-*.db.enc "$snap/opt/isp/backups/"
 id=$(date -u +aram-%Y%m%d-%H%M%S)
 mkdir "$work/$id"

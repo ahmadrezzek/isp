@@ -11,6 +11,9 @@ with tempfile.TemporaryDirectory(dir='.') as d:
         p = base/name
         p.parent.mkdir(exist_ok=True,parents=True)
         p.write_text('sample')
+    tutorial = Path('opt/isp/data/videos/test.mp4')
+    (base/tutorial).parent.mkdir()
+    (base/tutorial).write_bytes(b'tutorial')
     db = sqlite3.connect(base/m.DB)
     db.execute('pragma journal_mode=wal')
     for i in range(53):
@@ -23,6 +26,7 @@ with tempfile.TemporaryDirectory(dir='.') as d:
     m.run('backup',arc,pw,base=base)
     m.run('verify',arc,pw)
     m.run('restore',arc,pw,target)
+    assert (target/tutorial).read_bytes()==b'tutorial'
     assert sqlite3.connect(target/m.DB).execute('select * from t0').fetchall()==[(123,)]
     for args,error in [(('restore',arc,pw,target),FileExistsError),(('backup',arc,pw),FileExistsError),(('verify',arc,'wrong'),subprocess.CalledProcessError)]:
         try: m.run(*args)

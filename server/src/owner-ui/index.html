@@ -56,6 +56,14 @@
   .login { max-width: 380px; margin: 40px auto; }
   form.stack { display: grid; gap: 8px; }
   code { direction: ltr; unicode-bidi: isolate; font-size: 13px; }
+  #tab-videos a { color: var(--ok); }
+  #tab-videos .row { justify-content: space-between; }
+  #videoForm label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  #videoForm { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  #videoForm input { width: 100%; }
+  .video-entry { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-block: 14px; }
+  .video-entry a { overflow-wrap: anywhere; font-weight: 600; }
+  .video-entry input { min-width: min(210px, 100%); }
   @media print {
     nav, #msg, #logout, .noprint, #tab-routers > .card.table-wrap { display: none !important; }
     body { background: #fff; color: #000; }
@@ -115,6 +123,7 @@ summary{cursor:pointer;font-weight:bold;padding:10px 0}#totals span{background:v
       <button class="ghost" data-tab="routers">الراوترات</button>
       <button class="ghost" data-tab="setup">الإعداد التلقائي</button>
       <button class="ghost" data-tab="analytics">إحصائيات الموقع</button>
+      <button class="ghost" data-tab="videos">فيديوهات تعليمية</button>
       <button class="ghost" data-tab="releases">إصدارات التطبيق</button>
       <button class="ghost" data-tab="support">الرسائل والإعلانات</button><button class="ghost" data-tab="prices">أسعار التراخيص</button>
       <button class="ghost" data-tab="failures">محاولات الدخول المرفوضة</button>
@@ -216,6 +225,34 @@ summary{cursor:pointer;font-weight:bold;padding:10px 0}#totals span{background:v
       <div class="row"><h1>زيارات الموقع وتنزيلات APK</h1><button id="statsRefresh" class="ghost">تحديث</button></div>
       <div id="statsBody" aria-live="polite"></div>
     </section>
+    <section id="tab-videos" class="hidden">
+      <div class="card">
+        <div class="row">
+          <h2>رفع فيديو تعليمي</h2>
+          <a href="/videos" target="_blank" rel="noopener">عرض القسم في الموقع ↗</a>
+        </div>
+        <p class="muted">سيظهر الفيديو لجميع الزوار فور اكتمال الرفع. تأكّد من إخفاء بيانات المشتركين وكلمات المرور.</p>
+        <form id="videoForm" class="stack">
+          <label>عنوان الفيديو
+            <input id="videoTitle" dir="auto" required maxlength="120" placeholder="كيفية إضافة مشترك جديد">
+          </label>
+          <label>ملف الفيديو
+            <input id="videoFile" type="file" accept="video/mp4,.mp4" required aria-describedby="videoHint">
+            <span class="muted" id="videoHint">اختر ملف MP4</span>
+          </label>
+          <div class="row">
+            <button id="videoSubmit" type="submit">رفع ونشر الفيديو</button>
+            <span id="videoState" role="status"></span>
+          </div>
+          <progress id="videoProgress" max="100" value="0" aria-label="تقدّم رفع الفيديو" hidden></progress>
+        </form>
+      </div>
+      <div class="card">
+        <h2>الفيديوهات المنشورة</h2>
+        <div id="videoRows"></div>
+      </div>
+    </section>
+
     <section id="tab-releases" class="hidden">
       <div class="card">
         <h2>رفع إصدار جديد</h2>

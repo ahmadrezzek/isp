@@ -1,3 +1,5 @@
+import { listVideos, streamVideo } from './videos.js';
+import { RequestError } from './request-auth.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -32,7 +34,7 @@ function siteLinks(cfg, releases, lang = DEFAULT_LANG) {
 }
 
 // Public pages made of one fragment per language (web-ui/pages/<name>.<lang>.html).
-const CONTENT_PAGES = { '': 'landing', features:'features', guide:'guide', pricing: 'pricing', about: 'about', contact: 'contact', privacy: 'privacy', terms: 'terms', refund: 'refund' };
+const CONTENT_PAGES = { '': 'landing', features:'features', guide:'guide', videos: 'videos', pricing: 'pricing', about: 'about', contact: 'contact', privacy: 'privacy', terms: 'terms', refund: 'refund' };
 
 export function createWebRoutes(db, cfg, releases, analytics) {
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
@@ -60,18 +62,38 @@ export function createWebRoutes(db, cfg, releases, analytics) {
     return {};
   }
 
-  function contentPage(req, res, route) {
+  function contentPage(req, res, route, videoId) {
     const { lang, remember } = langFor(req);
     const name = CONTENT_PAGES[route];
-    const body = render(readFileSync(join(UI, 'pages', `${name}.${lang}.html`), 'utf8'), lang, contentVars(name, lang));
+    const vars = contentVars(name, lang);
+    let title = t(lang, `page.${name}.title`);
+    if (name === 'videos') {
+      const videos = listVideos(db);
+      const active = videoId ? videos.find(v => v.id === videoId) : videos[0];
+      if (videoId && !active) throw new RequestError(404, 'Video not found');
+      if (active) title = active.title + ' — ARAM-TEK';
+      vars.PLAYER = videoLibrary(videos, active, lang);
+    }
+    const body = render(readFileSync(join(UI, 'pages', `${name}.${lang}.html`), 'utf8'), lang, vars);
     res.once("finish", () => { if (res.statusCode === 200) analytics?.page(req, route); });
     sendPage(res, lang, remember, buildPage({
-      lang, path: route ? `/${route}` : '/', body,
-      title: t(lang, `page.${name}.title`), description: t(lang, `page.${name}.desc`),
+      lang, path: videoId ? `/videos/${videoId}` : '/' + route, body,
+      title, description: t(lang, `page.${name}.desc`),
     }));
   }
 
   return async function handleWeb(req, res, parts, method) {
+    if (parts[0] === 'videos' && parts.length === 2) {
+      const media = /^([1-9]\d{0,14})\.mp4$/.exec(parts[1]);
+      if (media && (method === 'GET' || method === 'HEAD')) {
+        await streamVideo(req, res, db, cfg, Number(media[1]));
+        return true;
+      }
+      if (method === 'GET' && /^[1-9]\d{0,14}$/.test(parts[1])) {
+        contentPage(req, res, 'videos', Number(parts[1]));
+        return true;
+      }
+    }
     if (method === 'GET' && parts.length === 0) { contentPage(req, res, ''); return true; }
     if (method === 'GET' && parts.length === 1 && Object.hasOwn(CONTENT_PAGES, parts[0]) && parts[0] !== '') { contentPage(req, res, parts[0]); return true; }
     if (method === 'GET' && parts.length===2 && parts[0] === 'web' && parts[1] === 'site.css') {
@@ -85,4 +107,27 @@ export function createWebRoutes(db, cfg, releases, analytics) {
 export function publicPlans(db,cfg) {
   const row=db.prepare('SELECT plans FROM storefront WHERE id=1').get();
   return row ? JSON.parse(row.plans) : cfg.plans ?? [];
+}
+
+// One player per page so the browser only requests the selected recording.
+function videoLibrary(videos, active, lang) {
+  const label = key => esc(t(lang, key));
+  if (!active) return `<div class="card tutorial-empty">
+    <p>${label('videos.empty')}</p><a class="btn" href="/guide">${label('nav.guide')}</a>
+  </div>`;
+  const links = videos.map(v => `<li><a href="/videos/${v.id}"${v.id === active.id ? ' aria-current="page"' : ''}>
+    <span class="play-symbol" aria-hidden="true"></span>
+    <span class="tutorial-info"><bdi>${esc(v.title)}</bdi><small dir="ltr">${(v.size / 1048576).toFixed(1)} MB</small></span>
+  </a></li>`).join('');
+  return `<div class="tutorial-layout">
+    <article class="tutorial-player">
+      <video src="/videos/${active.id}.mp4" preload="metadata" controls playsinline aria-labelledby="playing"></video>
+      <div><h2 id="playing" dir="auto">${esc(active.title)}</h2>
+      <a href="/videos/${active.id}.mp4" target="_blank" rel="noopener">${label('videos.open')}</a></div>
+    </article>
+    <nav class="card tutorial-list" aria-labelledby="playlist">
+      <h2 id="playlist">${label('videos.list')} <span class="pill">${videos.length}</span></h2>
+      <ul>${links}</ul>
+    </nav>
+  </div>`;
 }

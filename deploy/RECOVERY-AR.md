@@ -16,6 +16,7 @@ sudo journalctl -u isp-backup.service -n 20 --no-pager
 
 - etc/isp/server.env بما فيه MASTER_KEY الأصلي وبيانات الإدارة، وetc/wireguard/wg-isp.conf.
 - opt/isp/data/licence-signing.pem وملفات opt/isp/data/apk وopt/isp/data/router-backups. تقبل الأداة مجلدين فارغين، لذا قارن العدد والحجم بالمصدر.
+- مجلد opt/isp/data/videos إذا رفعت فيديوهات تعليمية. تخزّن قاعدة البيانات العناوين فقط مع بيانات الملفات، وتحتاج المشاهدة إلى استعادة الملفات نفسها.
 - opt/isp/backups مع نسخة حديثة مشفرة ومتحقق منها باسم server-YYYYMMDD-HHMMSS.db.enc بالتوقيت العالمي. لا تضع قاعدة حية أو ملفات WAL في اللقطة.
 
 احفظ أيضاً معرّف إصدار Git ونسخة من الكود، وإعدادات Caddy والشهادات والجدار الناري وملفات تخصيص systemd وأي أسرار خارجية مثل FCM إن استُخدمت. لا يجمعها البرنامج تلقائياً. لا تستعد تخصيصات النظام آلياً. احتفظ بمفتاح GPG الخاص خارج الخادم والحزمة. انقل نسخة مشفرة إلى مخزن مستقل وسجّل بصمتها في سجل موثوق مستقل. البصمات الداخلية لا تثبت هوية المرسل.
@@ -48,6 +49,10 @@ sudo install -m600 "$root/etc/wireguard/wg-isp.conf" /etc/wireguard/wg-isp.conf
 sudo install -o isp -g isp -m600 "$root/opt/isp/data/licence-signing.pem" /opt/isp/data/
 sudo cp -a --no-clobber "$root/opt/isp/data/"{apk,router-backups} /opt/isp/data/
 sudo chown -R isp:isp /opt/isp/data/{apk,router-backups}
+if [ -d "$root/opt/isp/data/videos" ]; then
+  sudo cp -a --no-clobber "$root/opt/isp/data/videos" /opt/isp/data/
+  sudo chown -R isp:isp /opt/isp/data/videos
+fi
 sudo install -o isp -g isp -m600 "$root/opt/isp/backups/${BACKUP:?}" /opt/isp/backups/
 ```
 

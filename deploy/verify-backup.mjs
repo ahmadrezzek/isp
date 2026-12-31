@@ -1,6 +1,6 @@
 // Run from the server directory. No connection to the live database.
 import {linkSync,lstatSync,readdirSync, mkdtempSync,rmSync,openSync,closeSync,fsyncSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {dirname,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {strict as assert} from 'node:assert';
@@ -59,6 +59,13 @@ try {
     apkCount++;
    }
    console.log('Referenced APK contents verified:',apkCount);
+   if(tables.has('tutorial_videos')){
+    for(const row of db.prepare('SELECT id,file_key,size FROM tutorial_videos').iterate()){
+     assert(/^[0-9a-f]{32}$/.test(row.file_key),'Invalid video key');
+     const stat=lstatSync(join(dirname(cfg.dbPath),'videos',row.file_key+'.mp4'));
+     assert(stat.isFile() && stat.size===row.size && stat.size>0,'Invalid tutorial video #'+row.id);
+    }
+   }
   }
  } finally {db.close()}
  if (publish) {

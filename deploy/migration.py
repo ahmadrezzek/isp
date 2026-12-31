@@ -30,7 +30,7 @@ FILES = ['etc/isp/server.env', 'etc/isp/firebase.json', 'etc/wireguard/wg-isp.co
 DIRS = ['opt/isp/server', 'opt/isp/data/apk', 'opt/isp/data/router-backups',
         'opt/isp/backups', 'etc/isp', 'etc/wireguard', 'etc/caddy', 'var/lib/caddy',
         'usr/local/lib/aram-wg', 'etc/netplan', 'etc/ufw', UNITS+'isp-server.service.d']
-EXTRA = ['etc/sysctl.conf', 'etc/sysctl.d', 'etc/default/caddy'] + [
+EXTRA = ['opt/isp/data/videos', 'etc/sysctl.conf', 'etc/sysctl.d', 'etc/default/caddy'] + [
     UNITS + x + '.d' for x in ('isp-backup.service','isp-backup.timer','aram-wg.service','caddy.service')]
 
 
