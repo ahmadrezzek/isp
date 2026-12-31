@@ -14,7 +14,7 @@ import com.ispmanager.app.data.*
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
-private val portable=listOf("lang","theme","font","cutoff","reminder","net_name","net_phone","country","sales_reports","currency")
+private val portable=listOf("lang","theme","font","cutoff","reminder","net_name","net_phone","country","sales_reports","currency","exchange")
 private fun baseKey(k:String)="cloud-base:$k"
 private fun conflictKey(k:String)="cloud-conflict:$k"
 private fun marker(k:String)="dirty:$k"
@@ -169,6 +169,7 @@ internal fun AccountSync(vm:AppViewModel,settingsOpen:Boolean) {
                     "net_phone"->phrase("هاتف الشبكة","Network phone")
                     "country"->phrase("رمز الدولة","Country code")
                     "sales_reports"->phrase("تقارير المبيعات","Sales reports")
+                    "exchange"->phrase("العملة الثانوية وسعر الصرف","Secondary currency and rate")
                     "currency"->phrase("العملة","Currency")
                     else->c.key
                 })

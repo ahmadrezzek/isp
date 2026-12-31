@@ -1,5 +1,11 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.cashRows
+import com.ispmanager.app.data.cashTotals
+import com.ispmanager.app.data.partial
+import com.ispmanager.app.data.monthSale
+import com.ispmanager.app.data.display
+
 import com.ispmanager.app.data.TrafficText
 
 import androidx.compose.foundation.BorderStroke
@@ -129,13 +135,17 @@ fun DashboardScreen(
     val today = LocalDate.now()
     val unpaid = active.filter { payStatus(it.info).kind == PayKind.UNPAID }
     val dueSoon = active.count { payStatus(it.info).kind == PayKind.SOON }
+    val fx by vm.exchange.collectAsStateWithLifecycle()
+    val ledger = remember(salesList) { salesList.associateBy { it.id } }
     val amounts=active.groupBy{it.info.currency}.map{(unit,rows)->
-        fun total(items:List<com.ispmanager.app.data.Subscriber>):String {
-            val number=items.mapNotNull{it.info.net}.fold(java.math.BigDecimal.ZERO){sum,value->sum.add(java.math.BigDecimal.valueOf(value))}
-                .stripTrailingZeros().toPlainString()
-            return if(unit=="$")"$"+number else number+" "+unit
+        val collected = rows.sumOf { sub ->
+            val paid = sub.info.isPaid(today.year,today.monthValue)==true
+            val recorded = sub.monthSale(ledger,today.year,today.monthValue)?.takeIf { it.currency == unit }
+            if (paid) recorded?.amount ?: sub.info.net ?: 0.0
+            else sub.partial(today.year,today.monthValue)?.credited?.takeIf { unit == "$" } ?: 0.0
         }
-        total(rows.filter{it.info.isPaid(today.year,today.monthValue)==true})+" / "+total(rows)
+        val expected = rows.sumOf { it.info.net ?: 0.0 }
+        com.ispmanager.app.data.priced(collected,unit)+" / "+fx.display(expected,unit)
     }.joinToString(" · ").ifBlank{"0"}
 
 
@@ -241,11 +251,8 @@ fun DashboardScreen(
             }
 
             run {
-                val todays = salesList.filter { it.date == today.toString() }
+                val todays = salesList.cashRows().filter { it.date == today.toString() }
                 val (hs, bb) = todays.partition { it.kind == com.ispmanager.app.data.SaleEntry.HOTSPOT }
-                fun totals(entries:List<com.ispmanager.app.data.SaleEntry>)=entries.groupBy{it.currency}
-                    .map{(unit,rows)->com.ispmanager.app.data.salesTotal(rows,unit)}
-                    .joinToString(" · ").ifBlank{"0"}
                 @Composable fun line(label:String, value:String, tint:Color, open:()->Unit) {
                     Row(Modifier.fillMaxWidth().clickable(onClick=open).padding(vertical=3.dp),
                         verticalAlignment=Alignment.CenterVertically) {
@@ -263,12 +270,12 @@ fun DashboardScreen(
                     line("Unpaid", unpaid.size.toString() + " · " + tr("%s due soon", dueSoon), Ui.Warn, onOpenClients)
                     line("Current month paid / total", amounts, Ui.Primary, onOpenSales)
                     if(pendingBilling!=null || ledgerIssue)Text(phrase("تنبيه: دفتر التحصيل بحاجة إلى مراجعة.","Sales ledger needs review."),color=Ui.Bad,fontSize=12.sp,modifier=Modifier.clickable(onClick=onOpenSales))
-                    line("Today's sales", tr("%s payments", bb.size) + " · " + totals(bb), Ui.Primary, onOpenSales)
+                    line("Today's sales", tr("%s payments", bb.size) + " · " + bb.cashTotals(), Ui.Primary, onOpenSales)
                 }
                 SectionCard {
                     line("Hotspot", tr("%s cards total", counts?.first?.toString() ?: "—"), Ui.Primary, onOpenHotspot)
                     line("Connected cards", counts?.second?.toString() ?: "—", Ui.Good, onOpenHotspot)
-                    line("Today's sales", tr("%s cards", hs.size) + " · " + totals(hs), Ui.Primary, onOpenSales)
+                    line("Today's sales", tr("%s cards", hs.size) + " · " + hs.cashTotals(), Ui.Primary, onOpenSales)
                 }
             }
 

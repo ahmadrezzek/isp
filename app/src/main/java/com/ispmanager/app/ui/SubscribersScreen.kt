@@ -1,5 +1,7 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.display
+
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +58,7 @@ fun payColors(kind: PayKind): Pair<Color, Color> = when (kind) {
 
 @Composable
 fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> Unit, embedded: Boolean = false) {
+    val fx by vm.exchange.collectAsStateWithLifecycle()
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val conn = vm.activeConn()
@@ -162,7 +165,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(shown, key = { it.id }) { s ->
-                    SubscriberRow(s, selecting = selecting, checked = s.id in selected) {
+                    SubscriberRow(s, fx, selecting = selecting, checked = s.id in selected) {
                         if (selecting) {
                             selected = if (s.id in selected) selected - s.id else selected + s.id
                         } else {
@@ -232,7 +235,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
             )
             "pay" -> ChoiceDialog(
                 title = tr("Payment for %s subscribers", chosen.size),
-                options = listOf("Mark this month as paid" to true, "Mark this month as unpaid" to false),
+                options = listOf(phrase("سداد كامل المتبقي بعملة الاشتراك","Settle balances in the subscription currency") to true, tr("Mark this month as unpaid") to false),
                 optionLabel = { it.first },
                 onPick = { o -> pending = o.first to { vm.bulkPaid(chosen, today.year, today.monthValue, o.second, finish) } },
                 onDismiss = { dialog = null }
@@ -256,7 +259,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
 }
 
 @Composable
-private fun SubscriberRow(s: Subscriber, selecting: Boolean = false, checked: Boolean = false, onClick: () -> Unit) {
+private fun SubscriberRow(s: Subscriber, fx: com.ispmanager.app.data.Exchange?, selecting: Boolean = false, checked: Boolean = false, onClick: () -> Unit) {
     val pay = payStatus(s.info)
     val (payFg, payBg) = payColors(pay.kind)
     val (statusText, statusColor) = when {
@@ -285,8 +288,8 @@ private fun SubscriberRow(s: Subscriber, selecting: Boolean = false, checked: Bo
                     tr("Account") + ": " + s.username,
                     color = Ui.Muted, fontSize = 12.sp, maxLines = 1
                 )
-                val pr = s.info.net?.let { "  ·  $" + com.ispmanager.app.data.CommentCodec.fmtFee(it) }.orEmpty()
-                Text(s.profile + pr, color = Ui.Primary, fontSize = 12.sp, maxLines = 1)
+                val pr = s.info.net?.let { "  ·  " + fx.display(it,s.info.currency) }.orEmpty()
+                Text(s.profile + pr, color = Ui.Primary, fontSize = 12.sp, maxLines = 2)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 StatusDot(statusText, statusColor)

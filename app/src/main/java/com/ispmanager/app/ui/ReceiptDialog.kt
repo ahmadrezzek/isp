@@ -60,7 +60,8 @@ fun ReceiptDialog(vm: AppViewModel, s: Subscriber, initial: List<Pair<Int, Int>>
     var busy by remember { mutableStateOf(false) }
     var devices by remember { mutableStateOf<List<android.bluetooth.BluetoothDevice>?>(null) }
 
-    fun receipt() = buildReceipt(s, chosen.toList(), netName, netPhone)
+    val sales by vm.sales.collectAsStateWithLifecycle()
+    fun receipt() = buildReceipt(s, chosen.toList(), netName, netPhone, sales)
 
     fun send(dev: android.bluetooth.BluetoothDevice) {
         scope.launch {
@@ -126,6 +127,7 @@ fun ReceiptDialog(vm: AppViewModel, s: Subscriber, initial: List<Pair<Int, Int>>
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(s.label, fontSize = 15.sp)
+                if (chosen.isNotEmpty()) Text(receipt().amount,color=Ui.Primary)
                 Text(tr("Choose the months on the receipt"), fontSize = 13.sp)
                 options.forEach { (y, m) ->
                     Row(

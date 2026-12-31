@@ -6,7 +6,8 @@ import org.json.JSONObject
 import java.time.LocalDate
 
 /** One sale: a hotspot card used for the first time, or a broadband month paid. [date] is yyyy-MM-dd. */
-data class SaleEntry(val id: String, val date: String, val kind: String, val amount: Double, val ref: String,val currency:String=if(kind=="hotspot")"" else "$") {
+data class SaleEntry(val id: String, val date: String, val kind: String, val amount: Double, val ref: String,val currency:String=if(kind=="hotspot")"" else "$",
+    val parts:List<CollectionPart> = emptyList()) {
     companion object {
         const val HOTSPOT = "hotspot"
         const val BROADBAND = "broadband"
@@ -172,15 +173,39 @@ private fun validateSale(entry:SaleEntry){
     require(entry.id.isNotBlank() && entry.kind in setOf(SaleEntry.BROADBAND,SaleEntry.HOTSPOT))
     require(validBillingAmount(entry.amount) && (validUnit(entry.currency) || entry.kind==SaleEntry.HOTSPOT && entry.currency.isEmpty()))
     LocalDate.parse(entry.date)
+    if (entry.parts.isNotEmpty()) {
+        require(entry.currency == "$" && entry.kind == SaleEntry.BROADBAND)
+        for (part in entry.parts) {
+            LocalDate.parse(part.date)
+            val fx = Exchange.decode(part.quote)
+            require(part.quote.isEmpty() || fx != null)
+            require(validBillingAmount(part.received) && validBillingAmount(part.credit))
+            if (part.unit == "$") require(part.credit == part.received)
+            else require(fx != null && fx.unit == part.unit && part.received > 0 && part.credit > 0)
+        }
+        require(entry.parts.sumOf { java.math.BigDecimal.valueOf(it.credit) }.compareTo(java.math.BigDecimal.valueOf(entry.amount)) == 0)
+    }
 }
 internal fun encodeSale(entry:SaleEntry):JSONObject {
     validateSale(entry)
     return JSONObject().put("i",entry.id).put("d",entry.date).put("k",entry.kind).put("a",entry.amount)
-        .put("r",entry.ref).put("currency",entry.currency)
+        .put("r",entry.ref).put("currency",entry.currency).also { obj ->
+            if (entry.parts.isNotEmpty()) obj.put("parts",JSONArray().also { arr ->
+                entry.parts.forEach { part -> arr.put(JSONObject().put("date",part.date)
+                    .put("received",part.received).put("unit",part.unit).put("credit",part.credit).put("quote",part.quote)) }
+            })
+        }
 }
 internal fun decodeSale(o:JSONObject):SaleEntry =
     SaleEntry(o.getString("i"),o.getString("d"),o.getString("k"),o.getDouble("a"),o.optString("r"),
-        o.optString("currency",if(o.getString("k")==SaleEntry.HOTSPOT)"" else "$")).also{validateSale(it)}
+        o.optString("currency",if(o.getString("k")==SaleEntry.HOTSPOT)"" else "$"),
+        if(!o.has("parts")) emptyList() else o.getJSONArray("parts").let { arr ->
+            require(arr.length()>0)
+            List(arr.length()) { i -> arr.getJSONObject(i).let { part ->
+                CollectionPart(part.getString("date"),part.getDouble("received"),part.getString("unit"),
+                    part.getDouble("credit"),part.getString("quote"))
+            } }
+        }).also{validateSale(it)}
 
 internal fun encodePending(p:PendingPayment):JSONObject=JSONObject()
     .put("id",p.subscriberId).put("user",p.username).put("key",p.key).put("before",p.beforeComment).put("after",p.afterComment)

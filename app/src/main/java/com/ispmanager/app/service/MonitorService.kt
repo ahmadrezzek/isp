@@ -1,5 +1,9 @@
 package com.ispmanager.app.service
 
+import com.ispmanager.app.data.cashRows
+import com.ispmanager.app.data.cashTotals
+import com.ispmanager.app.data.CashRow
+
 import com.ispmanager.app.data.TrafficText
 
 import android.app.Notification
@@ -261,22 +265,22 @@ class MonitorService : Service() {
         // Do not issue a completed report while a financial write remains unresolved or the ledger is unreadable.
         if(store.hasLedgerIssue() || store.unassignedLegacy || store.pendingPayment()!=null)return
         if(!current() || scopeName!=accountFile("report_times_"+router.id))return
-        val unit = com.ispmanager.app.data.CardTemplate(this).unit()
+        val cash = store.all().cashRows()
         if (dayDue && current()) {
-            if(sendReport(router.name+" · "+tr("Sales of %s", dayTarget.toString()), salesLine(store.all().filter { it.date == dayTarget.toString() }, unit), 7001,scopeName) && current())
+            if(sendReport(router.name+" · "+tr("Sales of %s", dayTarget.toString()), salesLine(cash.filter { it.date == dayTarget.toString() }), 7001,scopeName) && current())
                 times.edit().putString("day",dayTarget.toString()).apply()
         }
         if (monthDue && current()) {
-            if(sendReport(router.name+" · "+tr("Sales of month %s", monthTarget.toString()), salesLine(store.all().filter { it.date.startsWith(monthTarget.toString()) }, unit), 7002,scopeName) && current())
+            if(sendReport(router.name+" · "+tr("Sales of month %s", monthTarget.toString()), salesLine(cash.filter { it.date.startsWith(monthTarget.toString()) }), 7002,scopeName) && current())
                 times.edit().putString("month",monthTarget.toString()).apply()
         }
     }
 
-    private fun salesLine(list: List<com.ispmanager.app.data.SaleEntry>, unit: String): String {
+    private fun salesLine(list: List<CashRow>): String {
         val hs = list.filter { it.kind == com.ispmanager.app.data.SaleEntry.HOTSPOT }
         val bb = list.filter { it.kind != com.ispmanager.app.data.SaleEntry.HOTSPOT }
-        return tr("Hotspot: %s cards, %s", hs.size, hs.groupBy{it.currency}.map{(u,rows)->com.ispmanager.app.data.salesTotal(rows,u)}.joinToString().ifBlank{"0"}) + "\n" +
-            tr("Broadband")+" ("+bb.size+") "+bb.groupBy{it.currency}.map{(u,rows)->com.ispmanager.app.data.salesTotal(rows,u)}.joinToString().ifBlank{"0"}
+        return tr("Hotspot: %s cards, %s", hs.size, hs.cashTotals()) + "\n" +
+            tr("Broadband")+" ("+bb.size+") "+bb.cashTotals()
     }
 
     private fun sendReport(title:String,text:String,id:Int,tag:String):Boolean {

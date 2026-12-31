@@ -1,5 +1,9 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.cashRows
+import com.ispmanager.app.data.cashTotals
+import com.ispmanager.app.data.decimalMoney
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,10 +29,6 @@ import com.ispmanager.app.data.SaleEntry
 import com.ispmanager.app.data.tr
 import java.math.BigDecimal
 
-private class Bucket(val label: String,val currency:String, var hsSum: BigDecimal = BigDecimal.ZERO, var hsN: Int = 0, var bbSum: BigDecimal = BigDecimal.ZERO, var bbN: Int = 0)
-
-private fun money(v: Double) = "$" + CommentCodec.fmtFee(v)
-
 /** Daily and monthly sales, hotspot cards and broadband payments apart. */
 @Composable
 fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolean = false, only: String? = null) {
@@ -43,14 +43,11 @@ fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolea
     // Reading the cards records the ones used since the last visit.
     LaunchedEffect(Unit) { vm.loadCards() }
 
-    val buckets = sales.filter { only == null || (it.kind == SaleEntry.HOTSPOT) == (only == SaleEntry.HOTSPOT) }.groupBy { (if (tab == 0) it.date else it.date.take(7)) to it.currency }
-        .map { (key, list) ->
-            Bucket(key.first+" · "+key.second,currency=key.second).also { b ->
-                list.forEach { e ->
-                    if (e.kind == SaleEntry.HOTSPOT) { b.hsSum += BigDecimal.valueOf(e.amount); b.hsN++ } else { b.bbSum += BigDecimal.valueOf(e.amount); b.bbN++ }
-                }
-            }
-        }.sortedByDescending { it.label }
+    val buckets = remember(sales,tab,only) {
+        sales.filter { only == null || it.kind == only }.cashRows()
+            .groupBy { if (tab == 0) it.date else it.date.take(7) }
+            .toList().sortedByDescending { it.first }
+    }
 
     Column(Modifier.fillMaxSize()) {
         if (!embedded) Bar("Sales", onBack = onBack)
@@ -58,7 +55,7 @@ fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolea
         LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("A hotspot card counts on the day it is first used. A broadband month counts on the day it is marked paid.", color = Ui.Muted, fontSize = 12.sp)
+                    Text(phrase("تُعرض الدفعات يوم قبضها بعملتها الفعلية، والبطاقات يوم أول استخدام.","Payments appear in the currency and on the date received. Cards count on first use."), color = Ui.Muted, fontSize = 12.sp)
                     if(ledgerIssue)Text(if(ar)"تعذر قراءة دفتر التحصيل. الأرقام المعروضة قد تكون ناقصة؛ لم يتم حذف البيانات." else "Sales ledger could not be read. Displayed totals may be incomplete; data has not been deleted.",color=Ui.Bad)
                     pending?.let { name ->
                         Text(if(ar)"دفعة معلقة: $name. راجع حالة الراوتر قبل متابعة الدفعات." else "Pending payment: $name. Review the router state before continuing.",color=Ui.Bad)
@@ -71,17 +68,20 @@ fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolea
                 }
             }
             if (buckets.isEmpty()) item { Text("No sales recorded yet.", color = Ui.Muted, modifier = Modifier.padding(8.dp)) }
-            items(buckets, key = { "sales-" + it.label }) { b ->
+            items(buckets, key = { it.first }) { (period,rows) ->
                 SectionCard {
-                    Text(b.label, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    if (only == null || only == SaleEntry.HOTSPOT) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(tr("Hotspot") + " (" + b.hsN + ")")
-                        Text(b.hsSum.stripTrailingZeros().toPlainString() + if (b.currency.isBlank()) "" else " "+b.currency, fontWeight = FontWeight.SemiBold)
+                    Text(period,fontWeight=FontWeight.Bold,fontSize=16.sp)
+                    rows.groupBy { it.kind }.forEach { (kind,group) ->
+                        Text(tr(if(kind==SaleEntry.HOTSPOT) "Hotspot" else "Broadband")+" ("+group.size+")",color=Ui.Muted)
+                        Text(group.cashTotals(),fontWeight=FontWeight.SemiBold)
                     }
-                    if (only == null || only == SaleEntry.BROADBAND) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(tr("Broadband") + " (" + b.bbN + ")")
-                        Text((if(b.currency=="$")"$"+b.bbSum.stripTrailingZeros().toPlainString() else b.bbSum.stripTrailingZeros().toPlainString()+" "+b.currency), fontWeight = FontWeight.SemiBold)
+                    val dollars = rows.mapNotNull { it.usd }
+                    if (dollars.isNotEmpty() && rows.any { it.currency!="$" }) {
+                        val total = decimalMoney(dollars.sumOf { BigDecimal.valueOf(it) },"$")
+                        Text(phrase("الإجمالي بالدولار","USD total")+"  "+total,color=Ui.Primary,fontWeight=FontWeight.Bold)
                     }
+                    if (dollars.size < rows.size) Text(phrase("المبالغ القديمة بلا سعر صرف تظهر بعملتها ولا تدخل في إجمالي الدولار.",
+                        "Older amounts without an exchange rate are shown separately and excluded from USD totals."),color=Ui.Muted,fontSize=12.sp)
                 }
             }
         }

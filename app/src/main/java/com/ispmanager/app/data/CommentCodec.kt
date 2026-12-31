@@ -36,7 +36,7 @@ object CommentCodec {
 
         for (raw in comment.split("|")) {
             val part = raw.trim()
-            if (part.isEmpty() || part.startsWith("bid:",true)) continue
+            if (part.isEmpty() || part.startsWith("bid:",true) || part.startsWith("aram-part:",true)) continue
 
             val y = yearRe.matchEntire(part)
             if (y != null) {

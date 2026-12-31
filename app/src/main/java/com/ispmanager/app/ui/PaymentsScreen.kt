@@ -1,5 +1,11 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.display
+import com.ispmanager.app.data.partial
+import com.ispmanager.app.data.monthSale
+import com.ispmanager.app.data.cashRows
+import com.ispmanager.app.data.cashTotals
+
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -56,11 +62,13 @@ internal fun whatsappNumber(phone: String): String {
     }
 }
 
-private fun money(v: Double): String = com.ispmanager.app.data.billingMoney(v)
 
 @Composable
 fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Boolean = false) {
     val allSubs by vm.subscribers.collectAsStateWithLifecycle()
+    val fx by vm.exchange.collectAsStateWithLifecycle()
+    val sales by vm.sales.collectAsStateWithLifecycle()
+    val ledger = remember(sales) { sales.associateBy { it.id } }
     val units=allSubs.map{it.info.currency}.distinct().sorted().ifEmpty{listOf("$")}
     var currency by remember(units){mutableStateOf(units.first())}
     val subs=allSubs.filter{it.info.currency==currency}
@@ -69,11 +77,20 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
     val today = LocalDate.now()
 
     val active = subs.filter { !it.disabled }
-    fun fee(s: Subscriber) = s.info.net ?: 0.0
+    fun outstanding(s: Subscriber, y:Int, m:Int) =
+        s.partial(y,m)?.remaining?.takeIf { currency == "$" } ?: s.info.net ?: 0.0
+    fun credit(s: Subscriber,d:LocalDate): Double {
+        if (s.info.isPaid(d.year,d.monthValue) != true)
+            return s.partial(d.year,d.monthValue)?.credited?.takeIf { currency == "$" } ?: 0.0
+        val recorded=s.monthSale(ledger,d.year,d.monthValue)
+        return if (recorded==null) s.info.net ?: 0.0 else recorded.amount.takeIf { recorded.currency == currency } ?: 0.0
+    }
     fun paidIn(s: Subscriber, d: LocalDate) = s.info.isPaid(d.year, d.monthValue) == true
 
-    val expected = active.sumOf { fee(it) }
-    val collected = active.filter { paidIn(it, today) }.sumOf { fee(it) }
+    val collected = active.sumOf { credit(it,today) }
+    val remaining = active.filterNot { paidIn(it,today) }.sumOf { outstanding(it,today.year,today.monthValue) }
+    val expected = collected + remaining
+    val cash = active.mapNotNull { it.monthSale(ledger,today.year,today.monthValue) }.cashRows()
     val paidCount = active.count { paidIn(it, today) }
     val unpaid = active.filter { payStatus(it.info).kind == PayKind.UNPAID }
     val soon = active.count { payStatus(it.info).kind == PayKind.SOON }
@@ -81,7 +98,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
     val progress = if (expected > 0) (collected / expected).toFloat().coerceIn(0f, 1f) else 0f
 
     val months = (5 downTo 0).map { today.minusMonths(it.toLong()) }
-    val totals = months.map { d -> active.filter { paidIn(it, d) }.sumOf { fee(it) } }
+    val totals = months.map { d -> active.sumOf { credit(it,d) } }
     val top = totals.maxOrNull()?.takeIf { it > 0 } ?: 1.0
 
     val router by vm.activeId.collectAsStateWithLifecycle()
@@ -113,14 +130,14 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
         val monthNames = owed.joinToString("، ".takeIf { loc.language == "ar" } ?: ", ") { (y, m) ->
             java.time.Month.of(m).getDisplayName(TextStyle.FULL, loc) + if (y != now.year) " $y" else ""
         }
-        val total = s.info.net?.let { it * owed.size }
+        val total = s.info.net?.let { owed.sumOf { (y,m) -> outstanding(s,y,m) } }
         val template = vm.reminder.value
         val text = if (template.isBlank()) {
-            val sum = total?.let { " (" + tr("total %s", money(it)) + ")" }.orEmpty()
+            val sum = total?.let { " (" + tr("total %s", fx.display(it,currency)) + ")" }.orEmpty()
             tr("Hello %s, this is a friendly reminder that your internet subscription is unpaid for: %s%s. Thank you.", s.label, monthNames, sum)
         } else {
-            template.replace("{name}", s.label).replace("{amount}", total?.let { money(it) }.orEmpty())
-                .replace("{total}", total?.let { money(it) }.orEmpty())
+            template.replace("{name}", s.label).replace("{amount}", total?.let { fx.display(it,currency) }.orEmpty())
+                .replace("{total}", total?.let { fx.display(it,currency) }.orEmpty())
                 .replace("{months}", monthNames).replace("{count}", owed.size.toString())
                 .replace("{day}", s.info.day?.toString().orEmpty())
         }
@@ -193,6 +210,9 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                     Text(money(collected), fontSize = 32.sp, fontWeight = FontWeight.Bold)
                     Text(tr("of %s expected", money(expected)), color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
                 }
+                if(cash.isNotEmpty()) Text(phrase("المقبوض المسجّل","Recorded receipts")+"  "+cash.cashTotals(),color=Ui.Muted,fontSize=13.sp)
+                if (remaining > 0 && fx != null && currency == "$")
+                    Text(phrase("المتبقي بسعر اليوم","Balance at today’s rate")+"  "+fx.display(remaining),color=Ui.Primary)
                 Box(Modifier.fillMaxWidth().height(8.dp).background(Ui.Track, RoundedCornerShape(4.dp))) {
                     Box(Modifier.fillMaxWidth(progress).height(8.dp).background(Ui.Primary, RoundedCornerShape(4.dp)))
                 }
@@ -200,7 +220,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                     Stat("Paid", paidCount.toString(), Ui.Good)
                     Stat("Unpaid", unpaid.size.toString(), Ui.Bad)
                     Stat("Due soon", soon.toString(), Ui.Warn)
-                    Stat("Remaining", money(expected - collected), Ui.Off)
+                    Stat("Remaining", money(remaining), Ui.Off)
                 }
                 if (noFee > 0) {
                     Text(
@@ -244,7 +264,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                     }
                 }
                 Text(
-                    "Past months use each subscriber's current monthly fee.",
+                    phrase("تُستخدم الدفعة المحفوظة، وعند غيابها يُقدّر الشهر المسدّد بالسعر الحالي.","Recorded payments are used where available. Paid months without a record use the current fee."),
                     color = Ui.Muted,
                     fontSize = 11.sp
                 )
@@ -263,7 +283,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                             paid = paidCount,
                             unpaid = unpaid.size,
                             collected = collected,
-                            expected = expected,currency=currency,
+                            expected = expected,currency=currency, received=if(cash.isNotEmpty())cash.cashTotals() else "",
                             sectors = sectorsList.map { sc -> sectorTitle(sc.num, sc.name) to subs.count { it.info.sector == sc.num } },
                             months = months.mapIndexed { i, d -> tr(d.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH)) to totals[i] }
                         )
@@ -308,7 +328,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                             Text(
                                 listOf(
                                     s.info.day?.let { tr("pays on day %s", it) }.orEmpty(),
-                                    s.info.net?.let { money(it) }.orEmpty()
+                                    s.info.net?.let { fx.display(outstanding(s,today.year,today.monthValue),currency) }.orEmpty()
                                 ).filter { it.isNotBlank() }.joinToString(" · "),
                                 color = Ui.Warn,
                                 fontSize = 12.sp

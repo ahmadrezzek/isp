@@ -1,6 +1,13 @@
 package com.ispmanager.app.ui
 
 import com.ispmanager.app.data.TrafficText
+import com.ispmanager.app.data.Exchange
+import com.ispmanager.app.data.CollectionInput
+import com.ispmanager.app.data.PartialMonth
+import com.ispmanager.app.data.dollarCollection
+import com.ispmanager.app.data.partialMonth
+import com.ispmanager.app.data.collectionComment
+import com.ispmanager.app.data.usdPrice
 import com.ispmanager.app.data.routerBatch
 import com.ispmanager.app.data.routerRead
 import com.ispmanager.app.data.PendingPayment
@@ -154,11 +161,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ConnectionStore(app)
     private val appPrefs = AppPrefs(app)
     private val networkPrefs=app.getSharedPreferences(app.accountFile("app_prefs"),0)
-    val defaultCurrency=MutableStateFlow(networkPrefs.getString("currency","$") ?: "$")
-    fun setCurrency(value:String){
-        if(!com.ispmanager.app.data.validUnit(value))return
-        networkPrefs.edit().putString("currency",value).putBoolean("dirty:currency",true).apply()
-        defaultCurrency.value=value
+    internal val exchange = MutableStateFlow(Exchange.decode(networkPrefs.getString("exchange",null)))
+    internal fun saveExchange(value: Exchange?): Boolean {
+        val ok = networkPrefs.edit().putString("exchange",value?.encoded.orEmpty())
+            .putBoolean("dirty:exchange",true).commit()
+        if (ok) exchange.value = value
+        else message.value = phrase("تعذّر حفظ سعر الصرف.","Could not save the exchange rate.")
+        return ok
     }
     private var eventLog = EventLog(app,store.loadActiveId())
 
@@ -384,7 +393,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun reloadCloudSettings(){
-        defaultCurrency.value=networkPrefs.getString("currency","$") ?: "$"
+        exchange.value=Exchange.decode(networkPrefs.getString("exchange",null))
         languageOverride.value=appPrefs.languageOverride
         refreshLanguage()
         theme.value=appPrefs.theme
@@ -1208,7 +1217,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- subscribers -------------------------------------------------------
 
     fun addSubscriber(f: SubForm, onDone: () -> Unit) = exec(tr("Subscriber added"), onDone) { a ->
-        require(f.fee.isBlank() || com.ispmanager.app.data.parsePrice(f.fee)!=null){"Invalid fee"}
+        require(f.fee.isBlank() || usdPrice(f.fee)!=null){"Invalid fee"}
         require(com.ispmanager.app.data.validBillingInput(f.discount)){"Invalid discount"}
         require(f.day.isBlank() || f.day.toIntOrNull()?.let{it in 1..31}==true){"Invalid payment day"}
         check(a.listSecrets().none{it.optString("name")==f.username.trim()}){phrase("اسم المشترك موجود مسبقاً.","Subscriber username already exists.")}
@@ -1223,7 +1232,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateSubscriber(s: Subscriber, f: SubForm, onDone: () -> Unit) = exec(tr("Saved"), onDone) { a ->
         requireSubscriberSnapshot(a,s)
-        require(f.fee.isBlank() || com.ispmanager.app.data.parsePrice(f.fee)!=null){"Invalid fee"}
+        val oldInfo = CommentCodec.parse(s.rawComment)
+        require(f.fee.isBlank() || usdPrice(f.fee)!=null || (oldInfo.fee != null &&
+            f.fee == com.ispmanager.app.data.priced(oldInfo.fee,oldInfo.currency))){"Invalid fee"}
         require(com.ispmanager.app.data.validBillingInput(f.discount)){"Invalid discount"}
         require(f.day.isBlank() || f.day.toIntOrNull()?.let{it in 1..31}==true){"Invalid payment day"}
         if(f.username.trim()!=s.username && billingIdentity(s.rawComment)==null)check(!salesStore.hasLegacyPayments(s.username)){
@@ -1502,7 +1513,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun applyPayment(a:RouterApi,ledger:SalesStore,s:Subscriber,
-        year:Int,month:Int,paid:Boolean, prices:Map<String,Profile>):Pair<Subscriber,PaymentBefore>? {
+        year:Int,month:Int,paid:Boolean, prices:Map<String,Profile>, input:CollectionInput?=null):Pair<Subscriber,PaymentBefore>? {
         check(ledger.pendingPayment()==null){phrase("راجع الدفعة المعلقة في المبيعات أولاً.","Review the pending payment in Sales first.")}
         val row=a.billingSecret(s.id,s.username)
         val raw=row.optString("comment")
@@ -1515,19 +1526,47 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             phrase("تغير سجل المشترك؛ حدّث البيانات قبل الدفع.","Subscriber record changed; refresh before payment.")
         }
         val current=s.copy(rawComment=raw,info=info,profile=profile,disabled=row.optBoolean("disabled"))
-        val changed=com.ispmanager.app.data.paymentComment(raw,year,month,paid)
-        val updated=if(billingIdentity(raw)==null && !ledger.hasLegacyPayments(s.username))
-            runCatching{withBillingIdentity(changed)}.getOrDefault(changed) else changed
-        val key=broadbandKey(updated,s.username,year,month)
+        val partial = partialMonth(raw,year,month)
+        val base = if(billingIdentity(raw)==null && !ledger.hasLegacyPayments(s.username))
+            runCatching { withBillingIdentity(raw) }.getOrDefault(raw) else raw
+        val key=broadbandKey(base,s.username,year,month)
         val previous=ledger.paymentEntry(key)
-        check(!paid || previous==null) {
-            phrase("توجد دفعة سابقة لهذا الشهر في الدفتر رغم أن الراوتر يعرضه غير مدفوع؛ راجع السجل.","A sale already exists for this month but the router shows unpaid; review the ledger.")
+        check(if (partial == null) !paid || previous == null else
+            paid && previous != null && previous.amount == partial.credited && previous.parts.isNotEmpty()) {
+            phrase("تختلف الدفعات عن سجل الراوتر. راجع دفتر التحصيل على الهاتف الذي سجّل الدفعة.",
+                "Payments differ from the router. Review the ledger on the phone that recorded the payment.")
         }
-        val amount=info.net
+        val amount = partial?.due ?: info.net
         check(!paid || amount!=null) { phrase("لا يوجد سعر اشتراك صالح.","No valid subscription price.") }
-        val next=if(paid)SaleEntry(key,LocalDate.now().toString(),SaleEntry.BROADBAND,checkNotNull(amount),s.username,info.currency) else null
-        executePayment(a,ledger,PendingPayment(s.id,s.username,key,raw,updated,previous,next))
-        return current to PaymentBefore(key,previous,updated,next)
+        check(!paid || (info.net == s.info.net && info.currency == s.info.currency &&
+            (input == null || input.exchange == exchange.value))) {
+            phrase("تغيّر السعر أو سعر الصرف. أعد فتح الدفع.","Price or exchange rate changed. Reopen payment.")
+        }
+        val next = when {
+            !paid -> null
+            partial != null || info.currency == "$" -> {
+                val due = checkNotNull(amount)
+                val remaining = partial?.remaining ?: due
+                val tender = input ?: CollectionInput(remaining,remaining,"$",exchange.value)
+                dollarCollection(previous,key,s.username,due,tender)
+            }
+            else -> {
+                check(input == null)
+                SaleEntry(key,LocalDate.now().toString(),SaleEntry.BROADBAND,checkNotNull(amount),s.username,info.currency)
+            }
+        }
+        val open = if(next!=null && amount!=null && next.amount < amount) PartialMonth(amount,next.amount) else null
+        fun change(source:String) = if(paid) collectionComment(source,year,month,open)
+            else com.ispmanager.app.data.paymentComment(source,year,month,false)
+        val updated = try { change(base) } catch(e: IllegalArgumentException) {
+            // A full comment may not have room for a new optional ID.
+            if (base == raw) throw e
+            change(raw)
+        }
+        val actualKey = broadbandKey(updated,s.username,year,month)
+        val saved = next?.copy(id=actualKey)
+        executePayment(a,ledger,PendingPayment(s.id,s.username,actualKey,raw,updated,previous,saved))
+        return current to PaymentBefore(actualKey,previous,updated,saved)
     }
 
     private suspend fun billingPrices(a:RouterApi)=a.listProfiles().mapNotNull { p -> p.price?.let { p.name to p } }.toMap()
@@ -1583,6 +1622,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Work out the names and passwords locally; save intent before any router write. */
     fun draftCards(spec: CardSpec): String? {
+        if (spec.price.isNotBlank() && usdPrice(spec.price)==null) return phrase("أدخل السعر بالدولار.","Enter the price in USD.")
         if(cardDraft.value!=null || cardDraftIssue.value)return phrase("استأنف المسودة السابقة أو تجاهلها أولاً.","Resume or discard the previous draft first.")
         val router=activeConn() ?: return tr("Add a router in the router settings first.")
         try { validateCardSpec(spec) } catch(e:Exception){return e.message ?: tr("Request failed")}
@@ -1820,15 +1860,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reloadSectorReports() { sectorReports.value = sectorStore.all() }
 
-    fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean) = exec(tr("Payment updated")) { a ->
+    internal fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean,
+        input: CollectionInput? = null, onSettled: () -> Unit = {}) = exec(tr("Payment updated")) { a ->
         val ledger=salesStore
-        val result=applyPayment(a,ledger,s,year,month,paid,billingPrices(a))
+        val result=applyPayment(a,ledger,s,year,month,paid,billingPrices(a),input)
         if(apiCache?.second!==a)return@exec
         if(result==null){load(a);return@exec}
         val (current,before)=result
         undo.value=UndoAction(tr("Payment of %s",s.label),snap(listOf(current)),mapOf(current.id to before))
-        logAct(if (paid) tr("%s: month %s marked paid", s.label, month) else tr("%s: month %s marked unpaid", s.label, month), "sub.paid")
+        val settled = paid && partialMonth(before.expectedComment,year,month) == null
+        val note = when {
+            settled -> tr("%s: month %s marked paid", s.label, month)
+            paid -> phrase("دفعة جزئية · ","Partial payment · ") + s.label
+            else -> tr("%s: month %s marked unpaid", s.label, month)
+        }
+        logAct(note,"sub.paid")
         load(a)
+        if (settled && apiCache?.second === a) onSettled()
     }
 
     fun setDisabled(s: Subscriber, disabled: Boolean) =
@@ -2127,6 +2175,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- profiles ----------------------------------------------------------
 
     fun saveProfile(p: Profile) = exec(tr("Profile saved")) { a ->
+        val old = profiles.value.firstOrNull { it.id == p.id }
+        require(p.currency == "$" || (old != null && old.currency == p.currency && old.price == p.price))
+        if (old != null && old.currency != p.currency) {
+            check(subscribers.value.none { it.profile == old.name && (it.info.discount ?: 0.0) > 0.0 }) {
+                phrase("راجع خصومات المشتركين وأزلها قبل تغيير عملة الباقة.","Review and clear subscriber discounts before changing the plan currency.")
+            }
+        }
         if (p.id.isBlank()) a.addProfile(p) else a.updateProfile(p)
         logAct(tr("Speed profile saved: %s", p.name), "speed.profile_save", true,a)
         load(a)

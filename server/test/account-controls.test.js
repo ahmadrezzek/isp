@@ -120,4 +120,13 @@ test('currency sync is account-scoped and rejects malformed units',async()=>{
   assert.equal((await call('POST',url,{value:{currency:'ل. س'}},headers)).status,200);
   assert.equal((await call('GET',url,undefined,headers)).body.value.currency,'ل. س');
   assert.equal((await call('POST',url,{value:{currency:'USD | price:1'}},headers)).status,400);
+  const save = (exchange,baseRevision) => call('POST',url,{value:{exchange},base_revision:baseRevision},headers);
+  for (const bad of ['USD|3','$|1','SYP|0','SYP|-5','TRY|1e5','SYP|1|3','|2','SYP|1.1234567',123,null]) {
+    assert.equal((await save(bad,1)).status,400);
+  }
+  assert.equal((await save('ل.س|10000',1)).status,200);
+  assert.equal((await save('TRY|38.5',1)).status,409);
+  assert.equal((await call('GET',url,undefined,headers)).body.value.exchange,'ل.س|10000');
+  assert.equal((await save('TRY|38.5',2)).status,200);
+  assert.equal((await save('',3)).status,200);
 });

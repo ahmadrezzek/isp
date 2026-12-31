@@ -262,6 +262,7 @@ fun SettingsScreen(vm: AppViewModel, onRouter: () -> Unit, onSetupWizard: () -> 
 
                 }
                 "billing" -> {
+                    PricingSettings(vm)
             SectionCard("Late subscribers") {
                 OutlinedButton(onClick = { pickCutoff = true }, modifier = Modifier.fillMaxWidth()) {
                     Text(tr("Show in the cut-off list after %s days late", cutoff))

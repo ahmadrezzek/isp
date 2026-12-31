@@ -1,5 +1,7 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.display
+
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,7 +42,7 @@ import com.ispmanager.app.data.Profile
 fun SpeedsScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolean = false) {
     val profiles by vm.profiles.collectAsStateWithLifecycle()
     val subs by vm.subscribers.collectAsStateWithLifecycle()
-    val currency by vm.defaultCurrency.collectAsStateWithLifecycle()
+    val fx by vm.exchange.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<Profile?>(null) }
 
     Box(Modifier.fillMaxSize()) {
@@ -51,14 +53,7 @@ fun SpeedsScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boole
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                item {
-                    var draft by remember(currency){mutableStateOf(currency)}
-                    OutlinedTextField(draft,{draft=it.take(16)},singleLine=true,
-                        label={Text("العملة الافتراضية للأسعار الجديدة")},
-                        isError=!com.ispmanager.app.data.validUnit(draft.trim()),
-                        trailingIcon={TextButton(enabled=draft.trim()!=currency && com.ispmanager.app.data.validUnit(draft.trim()),
-                            onClick={vm.setCurrency(draft.trim())}){Text("حفظ")}})
-                }
+                item { PricingSettings(vm) }
                 items(profiles, key = { it.id }) { p ->
                     val users = subs.count { it.profile == p.name }
                     Surface(
@@ -79,7 +74,7 @@ fun SpeedsScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boole
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(p.price?.let { com.ispmanager.app.data.priced(it,p.currency) } ?: tr("No price"), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = if (p.price == null) Ui.Muted else Ui.Primary)
+                                Text(p.price?.let { fx.display(it,p.currency) } ?: tr("No price"), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = if (p.price == null) Ui.Muted else Ui.Primary)
                                 Text(tr("%s users", users), color = Ui.Muted, fontSize = 13.sp)
                             }
                         }
@@ -100,7 +95,7 @@ fun SpeedsScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boole
 
     editing?.let { p ->
         ProfileDialog(
-            initial = p,defaultCurrency=currency,
+            initial = p,fx=fx,
             usersOnProfile = subs.count { it.profile == p.name },
             onDismiss = { editing = null },
             onSave = { vm.saveProfile(it); editing = null },
@@ -111,7 +106,7 @@ fun SpeedsScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boole
 
 @Composable
 private fun ProfileDialog(
-    initial: Profile,defaultCurrency:String,
+    initial: Profile,fx:com.ispmanager.app.data.Exchange?,
     usersOnProfile: Int,
     onDismiss: () -> Unit,
     onSave: (Profile) -> Unit,
@@ -122,9 +117,10 @@ private fun ProfileDialog(
     var rate by remember { mutableStateOf(initial.rateLimit) }
     var local by remember { mutableStateOf(initial.localAddress) }
     var remote by remember { mutableStateOf(initial.remoteAddress) }
-    var price by remember { mutableStateOf(initial.price?.let { com.ispmanager.app.data.priced(it,initial.currency) }.orEmpty()) }
-
-    val parsed=com.ispmanager.app.data.parsePrice(price,defaultCurrency)
+    val legacy = initial.price != null && initial.currency != "$"
+    var replace by remember { mutableStateOf(!legacy) }
+    var price by remember { mutableStateOf(initial.price?.takeIf { !legacy }?.let { com.ispmanager.app.data.CommentCodec.fmtFee(it) }.orEmpty()) }
+    val parsed = com.ispmanager.app.data.usdPrice(price)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (isNew) tr("New speed profile") else tr("Edit %s", initial.name)) },
@@ -137,14 +133,18 @@ private fun ProfileDialog(
                     supportingText = { Text("Example: 8M/8M. The first value is what the subscriber uploads.") },
                     singleLine = true
                 )
-                OutlinedTextField(
-                    price, { price = normalizeDigits(it) },
-                    textStyle = numberStyle(),
-                    label = { Text("السعر الشهري · مثال 13000 ل.س") },
-                    supportingText = { Text("Applies to every subscriber on this package.") },
-                    singleLine = true,
-                    isError=price.isNotBlank() && parsed==null
-                )
+                if (legacy) {
+                    Text(phrase("السعر السابق","Previous price")+"  "+com.ispmanager.app.data.priced(checkNotNull(initial.price),initial.currency),color=Ui.Warn)
+                    TextButton(onClick={replace=!replace}) {
+                        Text(if(replace) phrase("الاحتفاظ بالسعر السابق","Keep previous price") else phrase("استبدال السعر بسعر بالدولار","Set a new price in USD"))
+                    }
+                }
+                if (replace) {
+                    Field(price,{price=it},phrase("السعر الشهري بالدولار ($)","Monthly price (USD)"),
+                        androidx.compose.ui.text.input.KeyboardType.Decimal, tr("Applies to every subscriber on this package."))
+                    if (parsed != null && fx!=null) Text(fx.display(parsed.amount),color=Ui.Primary)
+                    else if(price.isNotBlank() && parsed==null) Text("Invalid monthly fee.",color=Ui.Bad)
+                }
                 OutlinedTextField(local, { local = it }, label = { Text("Local address (optional)") }, singleLine = true)
                 OutlinedTextField(remote, { remote = it }, label = { Text("Remote address or pool (optional)") }, singleLine = true)
                 if (!isNew && usersOnProfile > 0) {
@@ -154,8 +154,8 @@ private fun ProfileDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = name.isNotBlank() && (price.isBlank() || parsed!=null),
-                onClick = { onSave(initial.copy(name = name.trim(), rateLimit = rate.trim(), localAddress = local.trim(), remoteAddress = remote.trim(), price = parsed?.amount,currency=parsed?.unit ?: defaultCurrency)) }
+                enabled = name.isNotBlank() && (!replace || price.isBlank() || parsed!=null),
+                onClick = { onSave(initial.copy(name = name.trim(), rateLimit = rate.trim(), localAddress = local.trim(), remoteAddress = remote.trim(), price = if(replace) parsed?.amount else initial.price,currency=if(replace) "$" else initial.currency)) }
             ) { Text("Save") }
         },
         dismissButton = {

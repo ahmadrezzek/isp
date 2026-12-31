@@ -1,5 +1,7 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.display
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -81,8 +83,18 @@ fun FormScreen(
     var dish by remember { mutableStateOf(existing?.info?.dishIp.orEmpty()) }
     var dishMac by remember { mutableStateOf(existing?.info?.dishMac.orEmpty()) }
     var day by remember { mutableStateOf(existing?.info?.day?.toString().orEmpty()) }
-    val defaultCurrency by vm.defaultCurrency.collectAsStateWithLifecycle()
-    var fee by remember { mutableStateOf(existing?.info?.fee?.let { com.ispmanager.app.data.priced(it,existing.info.currency) }.orEmpty()) }
+    val fx by vm.exchange.collectAsStateWithLifecycle()
+    val original = remember(existing) { existing?.rawComment?.let(CommentCodec::parse) }
+    val legacy = original?.fee != null && original.currency != "$"
+    var replace by remember { mutableStateOf(!legacy) }
+    var fee by remember { mutableStateOf(original?.fee?.takeIf{!legacy}?.let(CommentCodec::fmtFee).orEmpty()) }
+    val packagePrice = profiles.firstOrNull { it.name == profile && it.price != null }
+    val storedFee = when {
+        packagePrice != null -> ""
+        !replace -> com.ispmanager.app.data.priced(checkNotNull(original?.fee),checkNotNull(original).currency)
+        else -> com.ispmanager.app.data.usdPrice(fee)?.let{com.ispmanager.app.data.priced(it.amount,"$")}.orEmpty()
+    }
+    val feeUnit = packagePrice?.currency ?: if(replace) "$" else original?.currency ?: "$"
     var discount by remember { mutableStateOf(existing?.info?.discount?.let { CommentCodec.fmtFee(it) }.orEmpty()) }
     var paid by remember { mutableStateOf(true) }
     var enabled by remember { mutableStateOf(existing?.disabled?.not() ?: true) }
@@ -138,13 +150,21 @@ fun FormScreen(
             }
             SectionCard("Billing") {
                 Field(day, { day = it }, "Payment day of the month (1 to 31)", KeyboardType.Number)
-                val pPrice = profiles.firstOrNull { it.name == profile }?.price
-                if (pPrice != null) {
-                    Text("سعر الباقة "+com.ispmanager.app.data.priced(pPrice,profiles.first{it.name==profile}.currency), color = Ui.Muted, fontSize = 13.sp)
+                if (packagePrice != null) {
+                    Text(phrase("سعر الباقة","Package price")+"  "+fx.display(checkNotNull(packagePrice.price),feeUnit), color=Ui.Primary)
                 } else {
-                    Field(fee, { fee = it }, "الاشتراك الشهري ($defaultCurrency)", KeyboardType.Text, "Set a price on the package in Speeds to apply it to everyone.")
+                    if(legacy) {
+                        Text(phrase("السعر السابق","Previous price")+"  "+com.ispmanager.app.data.priced(checkNotNull(original?.fee),checkNotNull(original).currency),color=Ui.Warn)
+                        androidx.compose.material3.TextButton(onClick={replace=!replace}) {
+                            Text(if(replace) phrase("الاحتفاظ بالسعر السابق","Keep previous price") else phrase("تحديد السعر بالدولار","Set price in USD"))
+                        }
+                    }
+                    if(replace) {
+                        Field(fee, { fee = it }, phrase("الاشتراك الشهري بالدولار ($)","Monthly fee (USD)"), KeyboardType.Decimal)
+                        com.ispmanager.app.data.usdPrice(fee)?.let { if(fx!=null) Text(fx.display(it.amount),color=Ui.Primary) }
+                    }
                 }
-                Field(discount, { discount = it }, "الخصم الشهري بعملة الاشتراك", KeyboardType.Decimal, "Taken off the monthly fee for this subscriber. Leave empty for none.")
+                Field(discount, { discount = it }, phrase("الخصم الشهري","Monthly discount")+" ("+feeUnit+")", KeyboardType.Decimal, "Taken off the monthly fee for this subscriber. Leave empty for none.")
                 if (isNew) {
                     Text("Current month")
                     Text(if(vm.language.value==com.ispmanager.app.data.Lang.AR)"الحالة الأولية لا تُسجل إيصالاً في دفتر التحصيل." else "Initial status does not create a sales receipt.",fontSize=12.sp,color=Ui.Muted)
@@ -162,7 +182,7 @@ fun FormScreen(
             }
             CommentPreview(
                 runCatching {
-                    val info=SubForm(name, phone, username, password, profile, sector, dish, day, fee, paid, enabled, dishMac, discount)
+                    val info=SubForm(name, phone, username, password, profile, sector, dish, day, storedFee, paid, enabled, dishMac, discount)
                         .toInfo(existing?.rawComment?.let(CommentCodec::parse))
                     if(existing==null)com.ispmanager.app.data.checkedSubscriberComment(info)
                     else com.ispmanager.app.data.subscriberEditComment(existing.rawComment,info)
@@ -178,16 +198,18 @@ fun FormScreen(
                         username.isBlank() -> tr("Enter a username.")
                         isNew && password.isBlank() -> tr("Enter a password.")
                         profile.isBlank() -> tr("Choose a speed profile.")
-                        profiles.firstOrNull{it.name==profile}?.price==null && fee.isNotBlank() && com.ispmanager.app.data.parsePrice(fee,defaultCurrency)==null ->
+                        packagePrice==null && replace && fee.isNotBlank() && storedFee.isBlank() ->
                             tr("Invalid monthly fee.")
                         day.isNotBlank() && day.toIntOrNull()?.let{it in 1..31}!=true -> if(vm.language.value==com.ispmanager.app.data.Lang.AR)"يجب أن يكون يوم الدفع بين 1 و31." else "Payment day must be between 1 and 31."
+                        existing!=null && existing.info.currency!=feeUnit && existing.info.discount!=null && discount.isNotBlank() ->
+                            phrase("أزل الخصم القديم قبل تغيير العملة ثم أدخله بالعملة الجديدة.","Clear the old discount before changing currency, then enter the new discount.")
                         !com.ispmanager.app.data.validBillingInput(discount) -> tr("Invalid discount.")
                         else -> null
                     }
                     if (error == null) {
                         val form = SubForm(
                             name, phone, username, password, profile,
-                            sector, dish, day, if (profiles.firstOrNull { it.name == profile }?.price != null) "" else com.ispmanager.app.data.parsePrice(fee,defaultCurrency)?.let{com.ispmanager.app.data.priced(it.amount,it.unit)}.orEmpty(), paid, enabled, dishMac, discount
+                            sector, dish, day, storedFee, paid, enabled, dishMac, discount
                         )
                         if (existing == null) vm.addSubscriber(form, onSaved)
                         else vm.updateSubscriber(existing, form, onSaved)

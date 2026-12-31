@@ -25,6 +25,17 @@ export function observeLogin(db,res,source,ip){
   return attempt;
 }
 
+// One revisioned setting prevents pairing another phone's unit with a stale rate.
+function validExchange(text) {
+  if (text === '') return true;
+  if (typeof text !== 'string' || text.length > 33) return false;
+  const [unit,rate,...extra] = text.split('|');
+  return !extra.length && unit === unit.trim() && /^[\p{L}\p{Sc}][\p{L}\p{Sc}. ]{0,15}$/u.test(unit)
+    && !['$','USD','US$','¤','NAN','INFINITY'].includes(unit.toUpperCase())
+    && typeof rate === 'string' && /^(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{0,5}[1-9])?$/.test(rate)
+    && Number(rate)>0;
+}
+
 export function cloud(db,id,key,value,baseRevision){
   const note=/^note-[a-f0-9]{64}$/.test(key);
   if(!note && key!=='settings')return null;
@@ -38,7 +49,7 @@ export function cloud(db,id,key,value,baseRevision){
   if(note){
     if(typeof value!=='string'||value.length>2000)return null;
   } else {
-    const valid={currency:x=>typeof x==='string'&&/^[\p{L}\p{Sc}][\p{L}\p{Sc}. ]{0,15}$/u.test(x),lang:x=>['ar','en',''].includes(x),theme:x=>[0,1,2].includes(x),font:x=>[0,1,2].includes(x),
+    const valid={exchange:validExchange,currency:x=>typeof x==='string'&&/^[\p{L}\p{Sc}][\p{L}\p{Sc}. ]{0,15}$/u.test(x),lang:x=>['ar','en',''].includes(x),theme:x=>[0,1,2].includes(x),font:x=>[0,1,2].includes(x),
       cutoff:x=>Number.isInteger(x)&&x>=0&&x<=365, sales_reports:x=>typeof x==='boolean',
       country:x=>typeof x==='string'&&/^[0-9]{0,4}$/.test(x)};
     for(const k of ['net_name','net_phone','reminder'])valid[k]=x=>typeof x==='string'&&x.length<=2000;

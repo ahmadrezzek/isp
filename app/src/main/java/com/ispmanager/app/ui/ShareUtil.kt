@@ -53,6 +53,7 @@ data class ReportData(
     val expected: Double,
     val sectors: List<Pair<String, Int>>,
     val months: List<Pair<String, Double>>,
+    val received: String = "",
     val currency:String="$"
 )
 
@@ -98,6 +99,12 @@ fun shareMonthlyReport(context: Context, d: ReportData) {
         val tx = if (rtl) bx + 420f else bx + 20f
         c.drawText(k, tx, by + 40f, paint(26f, 0xFF5B6B7F.toInt()))
         c.drawText(v, tx, by + 90f, paint(44f, 0xFF0F1B2D.toInt(), true))
+    }
+    if(d.received.isNotBlank()){
+        val note=phrase("المقبوض المسجّل","Recorded receipts")+"  "+d.received
+        val ink=paint(26f,0xFF0F1B2D.toInt(),true)
+        ink.textSize *= minOf(1f,890f/ink.measureText(note).coerceAtLeast(1f))
+        c.drawText(note,if(rtl)950f else 50f,588f,ink)
     }
     y = 600f
 

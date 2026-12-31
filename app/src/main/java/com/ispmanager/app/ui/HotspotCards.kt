@@ -1,5 +1,8 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.display
+import com.ispmanager.app.data.cardDisplay
+
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.border
@@ -48,6 +51,7 @@ private val shownTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 /** Hotspot cards: make a batch, see which are new, used or expired, clear the expired ones. */
 @Composable
 fun CardsTab(vm: AppViewModel) {
+    val fx by vm.exchange.collectAsStateWithLifecycle()
     val cards by vm.cards.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val pendingDraft by vm.cardDraft.collectAsStateWithLifecycle()
@@ -123,7 +127,7 @@ fun CardsTab(vm: AppViewModel) {
             }
         }
         if (shown.isEmpty()) item { Text("No cards here yet.", color = Ui.Muted, modifier = Modifier.padding(8.dp)) }
-        items(shown, key = { "card-" + it.id }) { c -> CardRow(c) }
+        items(shown, key = { "card-" + it.id }) { c -> CardRow(c,fx.cardDisplay(c.price)) }
     }
 
     if (confirmExpired) {
@@ -138,7 +142,7 @@ fun CardsTab(vm: AppViewModel) {
 }
 
 @Composable
-private fun CardRow(c: HotspotCard) {
+private fun CardRow(c: HotspotCard, priceText: String) {
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(c.name, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
@@ -149,7 +153,7 @@ private fun CardRow(c: HotspotCard) {
             }
         }
         if (c.password.isNotBlank() && c.password != c.name) Text(tr("Password") + ": " + c.password, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-        if (c.price.isNotBlank()) Text(tr("Price") + ": " + c.price, fontSize = 13.sp)
+        if (c.price.isNotBlank()) Text(tr("Price") + ": " + priceText, fontSize = 13.sp)
         Text(c.profile + if (c.validity.isNotBlank()) "  ·  " + tr("Valid for") + " " + c.validity else "", color = Ui.Muted, fontSize = 12.sp)
         if (c.firstAt.isNotBlank()) {
             val first = c.firstTime
@@ -176,9 +180,9 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
     var passChars by remember { mutableStateOf(0) }
     var valid by remember { mutableStateOf("1") }
     var unit by remember { mutableStateOf("d") }
-    val defaultCurrency by vm.defaultCurrency.collectAsStateWithLifecycle()
+    val fx by vm.exchange.collectAsStateWithLifecycle()
     var price by remember { mutableStateOf("") }
-    val parsedPrice=com.ispmanager.app.data.parsePrice(price,defaultCurrency)
+    val parsedPrice=com.ispmanager.app.data.usdPrice(price)
     val cardPrice=parsedPrice?.let{com.ispmanager.app.data.priced(it.amount,it.unit)} ?: price.trim()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val router = vm.activeId.value.toString()
@@ -227,10 +231,8 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
             NumField(count, { count = it }, "Number of cards", "From 1 to 500.")
         }
         SectionCard("Price") {
-            OutlinedTextField(
-                price, { price = normalizeDigits(it).take(16) }, label = { Text("Price of each card") }, singleLine = true,
-                supportingText = { Text("Write it as it should be printed, with your own currency. For example 5000 SYP.") }, modifier = Modifier.fillMaxWidth()
-            )
+            Field(price,{price=it},phrase("سعر البطاقة بالدولار ($)","Card price (USD)"),androidx.compose.ui.text.input.KeyboardType.Decimal)
+            if (parsedPrice != null && fx!=null) Text(fx.display(parsedPrice.amount),color=Ui.Primary)
         }
         SectionCard("User name") {
             OutlinedTextField(prefix, { prefix = it.filter { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "_.-" }.take(6) }, label = { Text("Prefix (optional)") }, singleLine = true, textStyle = numberStyle(), modifier = Modifier.fillMaxWidth())
@@ -279,7 +281,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
                     return@Button
                 }
                 if(price.isNotBlank() && parsedPrice==null) {
-                    vm.message.value="تحقق من السعر والعملة، مثال 13000 ل.س"
+                    vm.message.value=phrase("أدخل سعر البطاقة بالدولار.","Enter the card price in USD.")
                     return@Button
                 }
                 if (fiber && (net.isBlank() || tel.isBlank() || (base.showPrice && price.isBlank()))) {

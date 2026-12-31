@@ -1,5 +1,11 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.cashRows
+import com.ispmanager.app.data.cashTotals
+import com.ispmanager.app.data.monthSale
+import com.ispmanager.app.data.SaleEntry
+import com.ispmanager.app.data.decimalMoney
+
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -22,11 +28,22 @@ data class Receipt(
     val months: String
 )
 
-/** Builds the receipt for [months] (year, month), oldest first. The amount is the monthly price times the months. */
-fun buildReceipt(s: Subscriber, months: List<Pair<Int, Int>>, networkName: String, networkPhone: String): Receipt {
+/** Builds the receipt for [months] (year, month), oldest first. Use each confirmed original payment, including split tenders. */
+fun buildReceipt(s: Subscriber, months: List<Pair<Int, Int>>, networkName: String, networkPhone: String, sales: List<SaleEntry> = emptyList()): Receipt {
     val sorted = months.sortedWith(compareBy({ it.first }, { it.second }))
     val last = sorted.last()
-    val total = s.info.net?.let { it * sorted.size }
+    val ledger = sales.associateBy { it.id }
+    val records = sorted.mapNotNull { (year,month) -> s.monthSale(ledger,year,month) }
+    val cash = records.cashRows()
+    val missing = sorted.size - records.size
+    val amountText = buildList {
+        if(cash.isNotEmpty()) {
+            add(cash.cashTotals())
+            if (cash.all { it.usd != null } && cash.any { it.currency != "$" })
+                add("= "+decimalMoney(cash.sumOf { java.math.BigDecimal.valueOf(checkNotNull(it.usd)) },"$"))
+        }
+        if (missing > 0) add(phrase("أشهر بلا مبلغ مسجّل","Months without a recorded amount")+" · "+missing)
+    }.joinToString("\n")
     return Receipt(
         networkName = networkName,
         networkPhone = networkPhone,
@@ -34,7 +51,7 @@ fun buildReceipt(s: Subscriber, months: List<Pair<Int, Int>>, networkName: Strin
         subscriber = s.label,
         account = s.username,
         plan = s.profile,
-        amount = total?.let { com.ispmanager.app.data.priced(it,s.info.currency) } ?: "-",
+        amount = amountText,
         months = sorted.joinToString(", ") { "${it.second}/${it.first}" }
     )
 }
@@ -117,7 +134,10 @@ fun drawReceipt(r: Receipt): Bitmap {
     row(tr("Plan"), r.plan)
     rule()
     centered(tr("Amount"), 22f)
-    centered(r.amount, 58f, true)
+    r.amount.lines().flatMap { it.split(" + ") }.forEach { amount ->
+        val width = p(58f,true).measureText(amount).coerceAtLeast(1f)
+        centered(amount, 58f * minOf(1f,(w-2*pad)/width), true)
+    }
     row(tr("For month"), r.months)
     y += 12f
     // stamp
