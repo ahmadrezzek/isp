@@ -210,7 +210,7 @@ private fun CardForm(vm: AppViewModel, onDone: () -> Unit, onBack: () -> Unit, o
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionCard("Card design") {
-            val sample = com.ispmanager.app.data.CardFace(vm.networkName.value.ifBlank { "Wi-Fi" }, "482915", "482915", validityCode(valid, unit), cardPrice, "", vm.networkPhone.value)
+            val sample = com.ispmanager.app.data.CardFace(vm.networkName.value.ifBlank { "Wi-Fi" }, "482915", "482915", validityCode(valid, unit), fx.cardDisplay(cardPrice), "", vm.networkPhone.value)
             val spec = base.copy(fiberName=net.trim(),fiberPhone=tel.trim())
             val thumb = remember(sample, spec) { com.ispmanager.app.data.CardSheet.previewCard(sample, spec, 600) }
             androidx.compose.foundation.Image(bitmap = thumb.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxWidth(0.7f).aspectRatio(thumb.width.toFloat() / thumb.height))
@@ -339,6 +339,7 @@ private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, initialNames: 
     val context = androidx.compose.ui.platform.LocalContext.current
     val network by vm.networkName.collectAsStateWithLifecycle()
     val phone by vm.networkPhone.collectAsStateWithLifecycle()
+    val fx by vm.exchange.collectAsStateWithLifecycle()
     val store = remember { com.ispmanager.app.data.CardTemplate(context) }
     val saved = remember { store.spec(vm.activeId.value.toString()) }
     val batches = cards.map { it.batch }.distinct().sortedDescending()
@@ -359,7 +360,7 @@ private fun CardPrint(vm: AppViewModel, cards: List<HotspotCard>, initialNames: 
         val lookup = cards.associateBy { it.name }
         initialNames.mapNotNull { lookup[it] }.filter { !onlyNew || it.state == CardState.NEW }
     } else cards.filter { (batch == null || it.batch == batch) && (!onlyNew || it.state == CardState.NEW) }.sortedBy { it.name }
-    val faces = chosen.map { com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, it.name, it.password, it.validity, it.price, it.profile, phone) }
+    val faces = chosen.map { com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, it.name, it.password, it.validity, fx.cardDisplay(it.price), it.profile, phone) }
     val per = if (valid) com.ispmanager.app.data.CardSheet.perPage(spec) else 0
     LaunchedEffect(spec, per) { if (per > 0) store.saveSpec(spec) }
     val pages = com.ispmanager.app.data.CardSheet.pages(faces.size, spec)
@@ -436,6 +437,7 @@ private fun CardDraftPreview(vm: AppViewModel, onBack: () -> Unit, onSent: (List
     val progress by vm.cardProgress.collectAsStateWithLifecycle()
     val network by vm.networkName.collectAsStateWithLifecycle()
     val phone by vm.networkPhone.collectAsStateWithLifecycle()
+    val fx by vm.exchange.collectAsStateWithLifecycle()
     val store = remember { com.ispmanager.app.data.CardTemplate(context) }
     val saved = remember { store.spec(vm.activeId.value.toString()) }
     fun mm(v: Float) = v.toString().removeSuffix(".0")
@@ -456,7 +458,8 @@ private fun CardDraftPreview(vm: AppViewModel, onBack: () -> Unit, onSent: (List
     val valid = (width.toFloatOrNull() ?: -1f) in 30f..200f && (height.toFloatOrNull() ?: -1f) in 20f..280f &&
         (margin.toFloatOrNull() ?: -1f) in 0f..30f && (gap.toFloatOrNull() ?: -1f) in 0f..20f
     val spec = if (!valid) saved else saved.copy(widthMm = width.toFloat(), heightMm = height.toFloat(), marginMm = (margin.toFloatOrNull() ?: 5f).coerceIn(0f, 30f), gapMm = (gap.toFloatOrNull() ?: 2f).coerceIn(0f, 20f), centered = centered)
-    val faces = d.codes.map { com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, it.first, it.second, d.spec.validity(), d.spec.price, d.spec.profile, phone) }
+    val printedPrice = fx.cardDisplay(d.spec.price)
+    val faces = d.codes.map { com.ispmanager.app.data.CardFace(network.ifBlank { "Wi-Fi" }, it.first, it.second, d.spec.validity(), printedPrice, d.spec.profile, phone) }
     val per = if (valid) com.ispmanager.app.data.CardSheet.perPage(spec) else 0
     LaunchedEffect(spec, per) { if (per > 0) store.saveSpec(spec) }
     val pages = com.ispmanager.app.data.CardSheet.pages(faces.size, spec)

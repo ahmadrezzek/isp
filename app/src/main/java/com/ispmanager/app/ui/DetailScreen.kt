@@ -2,6 +2,7 @@ package com.ispmanager.app.ui
 
 import com.ispmanager.app.data.display
 import com.ispmanager.app.data.partial
+import com.ispmanager.app.data.openMonths
 
 import com.ispmanager.app.data.TrafficText
 
@@ -86,7 +87,8 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
     }
     var extendDialog by remember { mutableStateOf(false) }
     val fx by vm.exchange.collectAsStateWithLifecycle()
-    var collect by remember(id) { mutableStateOf<Pair<Subscriber,Int>?>(null) }
+    var collect by remember(id) { mutableStateOf<Triple<Subscriber,Int,Int>?>(null) }
+    var reverse by remember(id) { mutableStateOf<Triple<Subscriber,Int,Int>?>(null) }
     var receiptFor by remember(id) { mutableStateOf<List<Pair<Int, Int>>?>(null) }
     val traffic by vm.subTraffic.collectAsStateWithLifecycle()
     val currentTraffic by vm.subTrafficCurrent.collectAsStateWithLifecycle()
@@ -334,7 +336,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                                 modifier = Modifier
                                     .weight(1f)
                                     .background(bg, RoundedCornerShape(10.dp))
-                                    .clickable { if(paid == true) vm.setPaid(s,today.year,m,false) else collect=s to m }
+                                    .clickable { if(paid == true) reverse=Triple(s,today.year,m) else collect=Triple(s,today.year,m) }
                                     .padding(vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
@@ -350,8 +352,11 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                     }
                 }
                 Text(phrase("اضغط الشهر لتحصيل دفعة أو إلغاء السداد.","Tap a month to collect a payment or reverse settlement."), color=Ui.Muted,fontSize=12.sp)
-                for (m in 1..12) s.partial(today.year,m)?.let { partial ->
-                    Text(tr(MONTHS[m-1])+" · "+phrase("المتبقي","Balance")+"  "+fx.display(partial.remaining),color=Ui.Warn)
+                s.openMonths().forEach { (year,month) ->
+                    val partial = checkNotNull(s.partial(year,month))
+                    TextButton(onClick={ collect=Triple(s,year,month) }) {
+                        Text("$month/$year · "+phrase("تحصيل المتبقي","Collect balance")+"  "+fx.display(partial.remaining),color=Ui.Warn)
+                    }
                 }
                 s.info.until?.let { KeyValue("Extended until", it.toString()) }
                 OutlinedButton(onClick = { extendDialog = true }, modifier = Modifier.fillMaxWidth()) { Text("Extend payment deadline") }
@@ -368,7 +373,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     enabled=s.info.isPaid(today.year,today.monthValue)!=true,
-                    onClick = { collect=s to today.monthValue },
+                    onClick = { collect=Triple(s,today.year,today.monthValue) },
                     modifier = Modifier.weight(1.4f)
                 ) { Text(tr("Mark %s as paid", tr(MONTHS[today.monthValue - 1]))) }
                 OutlinedButton(
@@ -392,8 +397,14 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
             ) { Text("Delete subscriber") }
         }
 
-        collect?.let { (target,month) ->
-            CollectDialog(vm,target,today.year,month,{collect=null}) { receiptFor=listOf(today.year to month) }
+        collect?.let { (target,year,month) ->
+            CollectDialog(vm,target,year,month,{collect=null}) { receiptFor=listOf(year to month) }
+        }
+        reverse?.let { (target,year,month) ->
+            ConfirmDialog(phrase("إلغاء سداد الشهر","Reverse month payment"),
+                phrase("سيعود الشهر غير مدفوع وتُحذف كل دفعاته من دفتر التحصيل.","The month will become unpaid and all of its payments will be removed from the ledger.")+"  $month/$year",
+                phrase("إلغاء السداد","Reverse payment"),true,
+                { reverse=null; vm.setPaid(target,year,month,false) },{ reverse=null })
         }
         receiptFor?.let { ReceiptDialog(vm, s, it) { receiptFor = null } }
 

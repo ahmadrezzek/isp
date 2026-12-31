@@ -75,4 +75,18 @@ class PricingTest {
         assertEquals(0.2,balance(0.3,0.1),0.0)
         assertEquals(0.333333,CollectionInput(1.0,1.0,"EUR",Exchange.parse("EUR","3")).part(date)!!.credit,0.0)
     }
+
+    @Test fun priorYearBalanceAndReceiptUseHistoricCashNotTodaysPlanPrice() {
+        val open = collectionComment(raw,2026,12,PartialMonth(8.0,3.0))
+        val subscriber = Subscriber("*A","a","p",false,open,CommentCodec.parse(open).copy(fee=16.0),false,"","")
+        assertEquals(listOf(2026 to 12),subscriber.openMonths())
+        assertEquals(MonthBalance(3.0,5.0),subscriber.monthBalance(emptyMap(),2026,12))
+        val settled = collectionComment(open,2026,12,null)
+        val paid = subscriber.copy(rawComment=settled,info=CommentCodec.parse(settled).copy(fee=16.0))
+        val sale = dollarCollection(null,key,"a",8.0,CollectionInput(8.0,80000.0,"ل.س",fx),date)
+        assertTrue(paid.openMonths().isEmpty())
+        assertEquals(MonthBalance(8.0,0.0),paid.monthBalance(mapOf(key to sale),2026,12))
+        val receipt = com.ispmanager.app.ui.buildReceipt(paid,listOf(2026 to 12),"network","",listOf(sale))
+        assertEquals("80000 ل.س\n= $8",receipt.amount)
+    }
 }

@@ -1,7 +1,7 @@
 package com.ispmanager.app.ui
 
 import com.ispmanager.app.data.display
-import com.ispmanager.app.data.partial
+import com.ispmanager.app.data.monthBalance
 import com.ispmanager.app.data.monthSale
 import com.ispmanager.app.data.cashRows
 import com.ispmanager.app.data.cashTotals
@@ -77,20 +77,14 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
     val today = LocalDate.now()
 
     val active = subs.filter { !it.disabled }
-    fun outstanding(s: Subscriber, y:Int, m:Int) =
-        s.partial(y,m)?.remaining?.takeIf { currency == "$" } ?: s.info.net ?: 0.0
-    fun credit(s: Subscriber,d:LocalDate): Double {
-        if (s.info.isPaid(d.year,d.monthValue) != true)
-            return s.partial(d.year,d.monthValue)?.credited?.takeIf { currency == "$" } ?: 0.0
-        val recorded=s.monthSale(ledger,d.year,d.monthValue)
-        return if (recorded==null) s.info.net ?: 0.0 else recorded.amount.takeIf { recorded.currency == currency } ?: 0.0
-    }
+    fun outstanding(s: Subscriber,y:Int,m:Int) = s.monthBalance(ledger,y,m).outstanding
+    fun credit(s: Subscriber,d:LocalDate) = s.monthBalance(ledger,d.year,d.monthValue).collected
     fun paidIn(s: Subscriber, d: LocalDate) = s.info.isPaid(d.year, d.monthValue) == true
 
     val collected = active.sumOf { credit(it,today) }
     val remaining = active.filterNot { paidIn(it,today) }.sumOf { outstanding(it,today.year,today.monthValue) }
     val expected = collected + remaining
-    val cash = active.mapNotNull { it.monthSale(ledger,today.year,today.monthValue) }.cashRows()
+    val cash = active.mapNotNull { it.monthSale(ledger,today.year,today.monthValue) }.filter { it.currency==currency }.cashRows()
     val paidCount = active.count { paidIn(it, today) }
     val unpaid = active.filter { payStatus(it.info).kind == PayKind.UNPAID }
     val soon = active.count { payStatus(it.info).kind == PayKind.SOON }

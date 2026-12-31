@@ -125,3 +125,24 @@ internal fun List<CashRow>.cashTotals() = groupBy { it.currency }.map { (unit,ro
 
 internal fun Subscriber.monthSale(entries: Map<String,SaleEntry>, year: Int, month: Int): SaleEntry? =
     runCatching { entries[broadbandKey(rawComment,username,year,month)] }.getOrNull()
+
+/** Subscription balances use the original charge for open partials and settled months. */
+internal data class MonthBalance(val collected: Double, val outstanding: Double)
+internal fun Subscriber.monthBalance(ledger: Map<String,SaleEntry>, year: Int, month: Int): MonthBalance {
+    val fee = info.net ?: 0.0
+    if (info.isPaid(year,month) == true) {
+        val record = monthSale(ledger,year,month)
+        val paid = if (record == null) fee else record.amount.takeIf { record.currency == info.currency } ?: 0.0
+        return MonthBalance(paid,0.0)
+    }
+    val open = partial(year,month)
+    return when {
+        open == null -> MonthBalance(0.0,fee)
+        info.currency == "$" -> MonthBalance(open.credited,open.remaining)
+        else -> MonthBalance(0.0,0.0) // Never relabel a USD installment after a plan change.
+    }
+}
+
+internal fun Subscriber.openMonths(): List<Pair<Int,Int>> = info.months.flatMap { (year,months) ->
+    months.filter { (month,paid) -> !paid && partial(year,month) != null }.keys.map { year to it }
+}.sortedWith(compareBy({it.first},{it.second}))

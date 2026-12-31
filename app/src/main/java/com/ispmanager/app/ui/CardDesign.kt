@@ -1,5 +1,7 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.display
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -69,7 +71,8 @@ fun CardDesignScreen(vm: AppViewModel, onDone: () -> Unit, doneLabel: String = "
     var w by remember { mutableStateOf(CommentCodec.fmtFee(spec.widthMm.toDouble())) }
     var h by remember { mutableStateOf(CommentCodec.fmtFee(spec.heightMm.toDouble())) }
     var selected by remember { mutableStateOf("user") }
-    val sample = CardFace(network.ifBlank { "Wi-Fi" }, "482915", "482915", "1d", "5000", "", phone)
+    val fx by vm.exchange.collectAsStateWithLifecycle()
+    val sample = CardFace(network.ifBlank { "Wi-Fi" }, "482915", "482915", "1d", fx.display(1.0), "", phone)
 
     fun change(s: SheetSpec) { spec = s; store.saveSpec(s) }
     fun setSize(nw: String, nh: String) {
@@ -79,7 +82,7 @@ fun CardDesignScreen(vm: AppViewModel, onDone: () -> Unit, doneLabel: String = "
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionCard("Card design") {
-            val bmp = remember(spec, network, phone) { CardSheet.previewCard(sample, spec, 900) }
+            val bmp = remember(spec, sample) { CardSheet.previewCard(sample, spec, 900) }
             var boxW by remember { mutableStateOf(1) }
             var boxH by remember { mutableStateOf(1) }
             val own = spec.design == 3 && spec.template != null
@@ -109,7 +112,7 @@ fun CardDesignScreen(vm: AppViewModel, onDone: () -> Unit, doneLabel: String = "
                 val designs = com.ispmanager.app.data.CardDesigns.NAMES
                 (listOf(designs.lastIndex) + (0 until designs.lastIndex)).forEach { i ->
                     val name = designs[i]
-                    val thumb = remember(network, phone, i, spec.widthMm, spec.heightMm) { CardSheet.previewCard(sample, spec.copy(design = 10 + i), 360) }
+                    val thumb = remember(sample, i, spec.widthMm, spec.heightMm) { CardSheet.previewCard(sample, spec.copy(design = 10 + i), 360) }
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(150.dp).clickable {
                         if (i == 10) {
                             w = "84"; h = "56"

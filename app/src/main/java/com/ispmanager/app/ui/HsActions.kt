@@ -72,13 +72,14 @@ internal fun HsActions(vm:AppViewModel,api:RouterApi,selected:List<HsEntry>,sess
             if(action.isNotBlank()) TextButton(enabled=!working && error.isEmpty(),onClick={
                 working=true
                 scope.launch {
+                    val fx=vm.exchange.value
                     val faces=mutableListOf<CardFace>()
                     var count=0
                     try {
                         for(r in selected){
                             if(outside && !PhoneVpn.isUp(context)) throw IllegalStateException(tr("Waiting for the secure tunnel"))
                             val c=vm.manageHotspotRow(api,r,sessions,action,input)
-                            if(c!=null) faces+=CardFace(vm.networkName.value,c.name,c.password,c.validity,c.price,c.profile,vm.networkPhone.value)
+                            if(c!=null) faces+=CardFace(vm.networkName.value,c.name,c.password,c.validity,fx.cardDisplay(c.price),c.profile,vm.networkPhone.value)
                             count++
                         }
                         if(faces.isNotEmpty()) shareCardsPdf(context,faces,CardTemplate(context).spec(vm.activeId.value.toString()))

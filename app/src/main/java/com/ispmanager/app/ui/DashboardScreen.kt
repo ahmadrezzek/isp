@@ -2,8 +2,7 @@ package com.ispmanager.app.ui
 
 import com.ispmanager.app.data.cashRows
 import com.ispmanager.app.data.cashTotals
-import com.ispmanager.app.data.partial
-import com.ispmanager.app.data.monthSale
+import com.ispmanager.app.data.monthBalance
 import com.ispmanager.app.data.display
 
 import com.ispmanager.app.data.TrafficText
@@ -138,13 +137,9 @@ fun DashboardScreen(
     val fx by vm.exchange.collectAsStateWithLifecycle()
     val ledger = remember(salesList) { salesList.associateBy { it.id } }
     val amounts=active.groupBy{it.info.currency}.map{(unit,rows)->
-        val collected = rows.sumOf { sub ->
-            val paid = sub.info.isPaid(today.year,today.monthValue)==true
-            val recorded = sub.monthSale(ledger,today.year,today.monthValue)?.takeIf { it.currency == unit }
-            if (paid) recorded?.amount ?: sub.info.net ?: 0.0
-            else sub.partial(today.year,today.monthValue)?.credited?.takeIf { unit == "$" } ?: 0.0
-        }
-        val expected = rows.sumOf { it.info.net ?: 0.0 }
+        val balances = rows.map { it.monthBalance(ledger,today.year,today.monthValue) }
+        val collected = balances.sumOf { it.collected }
+        val expected = collected + balances.sumOf { it.outstanding }
         com.ispmanager.app.data.priced(collected,unit)+" / "+fx.display(expected,unit)
     }.joinToString(" · ").ifBlank{"0"}
 
