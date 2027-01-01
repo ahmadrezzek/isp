@@ -140,7 +140,9 @@ internal fun subscriberEditComment(raw:String,info:PayInfo):String {
     validateInfo(info)
     val old=CommentCodec.parse(raw)
     require(info.months==old.months && info.billingFrom==old.billingFrom){"Payment history must be changed through billing"}
-    val expected=normalized(info)
+    // A year can still carry unrelated tokens after the last paid/unpaid marker
+    // has been archived. Preserve that exact year key when checking the readback.
+    val expected=normalized(info).copy(months=old.months)
     val header=CommentCodec.encode(expected.copy(months=emptyMap()))
     val remaining=mutableListOf<String>()
     var plain=0

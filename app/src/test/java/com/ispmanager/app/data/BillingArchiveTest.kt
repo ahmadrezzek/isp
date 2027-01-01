@@ -36,6 +36,8 @@ class BillingArchiveTest {
         assertFalse(hydrated.historyMissing)
         val edited=subscriberEditComment(updated,CommentCodec.parse(updated).copy(phone="099"))
         assertEquals(plan.record.ref,archiveRef(edited))
+        assertTrue(edited.contains("2026: skip"))
+        assertEquals("099",CommentCodec.parse(edited).phone)
         assertEquals(s.info.months,customer(edited,plan.record).info.months)
         val missing=customer(updated)
         assertTrue(missing.historyMissing)
