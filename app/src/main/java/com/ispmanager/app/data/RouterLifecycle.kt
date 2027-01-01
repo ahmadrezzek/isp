@@ -121,8 +121,8 @@ internal object RouterLifecycle {
             } else if(overlapsManagementAddress(address))
                 throw SetupFailure(tr("A local address overlaps 10.99.0.0/16. Review IP > Addresses."))
         }
-        val services=api.rows("/ip/service","name,port,disabled,proto,certificate,dynamic")
-        val ssl=services.firstOrNull { it.v("name")=="www-ssl" && !it.optBoolean("dynamic") }
+        val services=api.rows("/ip/service","name,port,disabled,proto,certificate,dynamic,remote")
+        val ssl=services.staticWwwSsl()
             ?: throw SetupFailure(tr("The router has no secure web service (www-ssl)."))
         val current=ssl.v("port").toIntOrNull()
         val port=when {
@@ -176,7 +176,8 @@ internal object RouterLifecycle {
         }
         if(repairing && !allowRepair) throw SetupFailure(tr("Review manually"))
         if(!repairing) {
-            val service=api.rows("/ip/service","name,disabled,port,certificate").first { it.v("name")=="www-ssl" }
+            val service=api.rows("/ip/service","name,disabled,port,certificate,dynamic,remote,max-sessions").staticWwwSsl()
+                ?: throw SetupFailure(tr("The router has no secure web service (www-ssl)."))
             val dns=JSONObject(api.call("GET","/ip/dns"))
             val saved=JSONObject()
             for(k in Addons.dnsSettings.map { it.first }+listOf("cache-size","max-concurrent-queries","servers"))
@@ -301,7 +302,7 @@ internal object RouterLifecycle {
                     tasks.add(planned("/user/group",it,"isp-app"))
                 }
         } else if(people.any { it.v("name")=="ispapp" }) review.add("ispapp")
-        val tls=api.rows("/ip/service","name,disabled,certificate,port").firstOrNull { it.v("name")=="www-ssl" }
+        val tls=api.rows("/ip/service","name,disabled,certificate,port,dynamic,remote").staticWwwSsl()
         val cert=api.rows("/certificate","name,common-name").singleOrNull { it.hasFields("name" to "aramtek-rest","common-name" to "ARAM-TEK router") }
         val previous=baseline?.optJSONObject("tls")
         if(cert!=null) {

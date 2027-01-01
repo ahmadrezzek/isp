@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ispmanager.app.data.RouterConn
+import com.ispmanager.app.data.REST_SESSION_LIMIT
 import java.util.UUID
 
 @Composable
@@ -63,6 +64,23 @@ fun RouterScreen(vm: AppViewModel, onConnected: () -> Unit, onBack: (() -> Unit)
                 RouterSelector(vm)
                 val selected=conns.singleOrNull {it.id==activeId}
                 if(selected!=null && selected.username=="ispapp" && selected.useHttps && !selected.certFingerprint.isNullOrBlank()){
+                    val busy by vm.loading.collectAsStateWithLifecycle()
+                    var confirmLimit by remember(selected) { mutableStateOf(false) }
+                    val limit = REST_SESSION_LIMIT
+                    val title = phrase("رفع حد جلسات www-ssl إلى $limit", "Raise www-ssl session limit to $limit")
+                    OutlinedButton(onClick = { confirmLimit = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                        Text(title)
+                    }
+                    if (confirmLimit) ConfirmDialog(
+                        title,
+                        selected.name + " · " + selected.host + "\n" + phrase(
+                            "يشمل الحد كل مستخدمي الخدمة. إذا كان الحد الحالي $limit أو أكثر فسيبقى كما هو.",
+                            "This applies to all users of this service. Limits of $limit or more will be kept."
+                        ),
+                        phrase("تطبيق", "Apply"),
+                        onConfirm = { confirmLimit = false; vm.raiseSessionLimit(selected) },
+                        onDismiss = { confirmLimit = false }
+                    )
                     OutlinedButton(onClick={removal=selected},modifier=Modifier.fillMaxWidth()){
                         Text(phrase("إزالة ARAM-TEK من ","Remove ARAM-TEK from ")+selected.name+" · "+selected.host,color=Ui.Bad)
                     }

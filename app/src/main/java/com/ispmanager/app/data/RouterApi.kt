@@ -5,6 +5,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -96,7 +98,14 @@ class RouterApi(
 
     private val json = "application/json".toMediaType()
 
+    // Synchronous OkHttp execute() calls do not use Dispatcher.maxRequestsPerHost.
+    // Bound in-flight work on this router client without opening idle sessions.
+    private val requestSlots = Semaphore(REST_SESSION_LIMIT)
+
     internal suspend fun call(method: String, path: String, body: JSONObject? = null): String =
+        requestSlots.withPermit { executeRequest(method, path, body) }
+
+    private suspend fun executeRequest(method: String, path: String, body: JSONObject?): String =
         withContext(Dispatchers.IO) {
             // A route change invalidates this API instance; no subsequent writes may use it.
             ensureCurrentRoute()
@@ -290,7 +299,7 @@ class RouterApi(
     suspend fun watchLists(): Pair<List<Sector>, List<DishWatch>> {
         val sectors = mutableListOf<Sector>()
         val dishes = mutableListOf<DishWatch>()
-        for (o in objects(call("GET", "/tool/netwatch"))) {
+        for (o in objects(call("GET", "/tool/netwatch?.proplist=.id,host,comment,interval,disabled,status,since"))) {
             val comment = o.optString("comment")
             if (SectorCodec.isSector(comment)) {
                 SectorCodec.parse(
@@ -1084,11 +1093,11 @@ class RouterApi(
 
     /** Turns on the secure web service (the REST API) with the given certificate and port. */
     suspend fun enableRestOverTls(certificate: String, port: Int) {
-        val id = findId("/ip/service", "www-ssl") ?: throw RouterException(tr("The router has no secure web service (www-ssl)."))
-        call(
-            "PATCH", "/ip/service/$id",
-            JSONObject().put("certificate", certificate).put("port", port.toString()).put("disabled", "false")
-        )
+        val service = webService()
+        val id = service.getString(".id")
+        val change = JSONObject().put("certificate", certificate).put("port", port.toString()).put("disabled", "false")
+        change.includeSessionIncrease(service)
+        call("PATCH", "/ip/service/$id", change)
     }
 
     /**
@@ -1859,7 +1868,8 @@ class RouterApi(
         return found.distinct().map { (iface, mac) -> RogueDhcp(iface, mac, ports[mac].orEmpty()) }
     }
 
-    suspend fun listProfiles(): List<Profile> = objects(call("GET", "/ppp/profile")).map {
+    suspend fun listProfiles(): List<Profile> = objects(call("GET",
+        "/ppp/profile?.proplist=.id,name,rate-limit,local-address,remote-address,comment")).map {
         val comment=it.optString("comment")
         val price=profilePrice(comment)
         Profile(
