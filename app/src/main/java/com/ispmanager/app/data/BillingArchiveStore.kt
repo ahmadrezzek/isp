@@ -61,9 +61,13 @@ internal class BillingArchiveStore(context:Context, private val token:String, ac
         check(ServerApi.billingArchive(token,target.id,body).getString("ref")==record.ref)
     }
 
+    suspend fun verifyBatch(target:Target,records:List<BillingArchive>):Map<String,BillingArchive> {
+        val fresh=fetch(target,records.map { it.ref }.distinct())
+        return fresh.filter { (ref, value) -> cached(ref)==value }
+    }
+
     suspend fun verify(target:Target,record:BillingArchive):BillingArchive {
-        val fresh=fetch(target,listOf(record.ref))[record.ref]
-        check(fresh==record && cached(record.ref)==record)
+        check(verifyBatch(target,listOf(record))[record.ref]==record)
         return record
     }
 

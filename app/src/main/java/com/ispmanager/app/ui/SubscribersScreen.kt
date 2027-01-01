@@ -74,8 +74,8 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
 
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(Filter.All) }
-    var selecting by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf(setOf<String>()) }
+    var selecting by remember(conn?.id) { mutableStateOf(false) }
+    var selected by remember(conn?.id) { mutableStateOf(setOf<String>()) }
     var dialog by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
 
@@ -108,6 +108,9 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
     }
 
     val shown = subs.filter { matches(it) }
+    val chosen = subs.filter { it.id in selected }
+    val batch by vm.archiveBatch.collectAsStateWithLifecycle()
+    batch?.let { ArchiveBatchDialog(vm, it) }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -116,6 +119,15 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
                 if (selecting) {
                     TextButton(onClick = { selected = subs.filter { matches(it) }.map { it.id }.toSet() }) { Text("All") }
                 } else {
+                    if (conn != null) {
+                        val filtered = query.isNotBlank() || filter != Filter.All
+                        TextButton(enabled = !loading && shown.isNotEmpty(), onClick = {
+                            vm.prepareArchiveBatch(if (filtered) shown else null)
+                        }) {
+                            Text(if (filtered) phrase("ترحيل الظاهرين", "Archive results")
+                                else phrase("ترحيل الجميع", "Archive all"))
+                        }
+                    }
                     IconButton(onClick = { vm.refresh() }) {
                         Icon(Icons.Filled.Refresh, contentDescription = com.ispmanager.app.data.translate(LocalLang.current, "Refresh"))
                     }
@@ -136,6 +148,12 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
                 }
             } else {
                 Bar(title = barTitle, actions = barActions)
+            }
+            if (selecting && chosen.isNotEmpty()) {
+                TextButton(enabled = !loading, modifier = Modifier.fillMaxWidth(),
+                    onClick = { vm.prepareArchiveBatch(chosen) }) {
+                    Text(phrase("ترحيل دفعات المحددين (${chosen.size})", "Archive selected histories (${chosen.size})"))
+                }
             }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
 
@@ -218,7 +236,6 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
             }
         }
 
-        val chosen = subs.filter { it.id in selected }
         val finish = {
             selected = emptySet()
             selecting = false

@@ -1,5 +1,11 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.ArchiveBatch
+import com.ispmanager.app.data.ArchiveBatchIO
+import com.ispmanager.app.data.ArchiveStatus
+import com.ispmanager.app.data.BillingArchive
+import com.ispmanager.app.data.previewArchive
+import com.ispmanager.app.data.runArchivePass
 import com.ispmanager.app.data.ArchivePlan
 import com.ispmanager.app.data.BillingArchiveStore
 import com.ispmanager.app.data.archivePlan
@@ -1177,6 +1183,129 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             offerUndo(phrase("أرشفة الدفعات","Payment archive"),listOf(s),mapOf("comment" to updated))
             load(a)
         }
+
+    internal val archiveBatch = MutableStateFlow<ArchiveBatch?>(null)
+    internal val archiveStopRequested = MutableStateFlow(false)
+    private var archiveRoute: RouterApi? = null
+    private var verifiedTarget: BillingArchiveStore.Target? = null
+
+    internal fun prepareArchiveBatch(selected: List<Subscriber>?) {
+        if (loading.value || archiveBatch.value != null || selected?.isEmpty() == true) return
+        exec { a ->
+            load(a)
+            a.ensureCurrentRoute()
+            val all = subscribers.value
+            val names = all.associate { it.id to it.username }
+            check(all.isNotEmpty() && selected.orEmpty().all { names[it.id] == it.username }) {
+                tr("Settings changed. Scan again.")
+            }
+            val year = LocalDate.now().year
+            val pending = salesStore.pendingPayment()?.subscriberId
+            val preview = withContext(Dispatchers.Default) {
+                previewArchive(all, selected?.map { it.id }?.toSet(), year, pending)
+            }
+            a.ensureCurrentRoute()
+            archiveRoute = a
+            verifiedTarget = null
+            archiveStopRequested.value = false
+            archiveBatch.value = preview
+        }
+    }
+
+    internal fun stopArchiveBatch() {
+        if (archiveBatch.value?.running == true) archiveStopRequested.value = true
+    }
+
+    internal fun closeArchiveBatch() {
+        val batch = archiveBatch.value ?: return
+        if (batch.running) return
+        archiveBatch.value = null
+        val cleaned = batch.rows.filter { it.status == ArchiveStatus.Cleaned }
+        if (cleaned.isNotEmpty() && archiveRoute === apiCache?.second && archiveRoute != null) {
+            val label = phrase("تنظيف تعليقات الدفعات", "Payment comment cleanup")
+            undo.value = UndoAction(label, snap(cleaned.map { it.subscriber }),
+                changes = cleaned.associate { it.subscriber.id to mapOf("comment" to requireNotNull(it.plan).cleaned) })
+            message.value = label + " · " + cleaned.size
+        }
+        archiveRoute = null
+        verifiedTarget = null
+    }
+
+    internal fun startArchivePass(preview: ArchiveBatch, clean: Boolean) {
+        if (loading.value || archiveBatch.value !== preview || preview.running || preview.stopped ||
+            preview.cleaning || clean != (preview.total > 0)) return
+        val count = preview.count(if (clean) ArchiveStatus.Verified else ArchiveStatus.Ready)
+        if (count == 0) return
+        if (api() !== archiveRoute || LocalDate.now().year != preview.year) {
+            archiveBatch.value = preview.copy(stopped = true)
+            return
+        }
+        exec { a ->
+            if (archiveBatch.value !== preview || archiveRoute !== a) return@exec
+            val ledger = salesStore
+            val archive = archiveStore()
+            val rows = preview.rows.toMutableList()
+            var processed = 0
+            var complete = false
+            archiveStopRequested.value = false
+            fun publish(running: Boolean) {
+                if (archiveRoute === a) archiveBatch.value = ArchiveBatch(
+                    preview.year, rows.toList(), running, clean, processed, count, !running && !complete)
+            }
+            fun current() {
+                a.ensureCurrentRoute()
+                check(archiveRoute === a && salesStore === ledger && LocalDate.now().year == preview.year)
+            }
+            publish(true)
+            try {
+                current()
+                val target = archive.target(a)
+                current()
+                if (clean) check(verifiedTarget == target) else verifiedTarget = target
+                val io = object : ArchiveBatchIO {
+                    override suspend fun checkLive(s: Subscriber) {
+                        current()
+                        guardPendingSubscriber(ledger, s.id)
+                        val live = a.billingSecret(s.id, s.username)
+                        check(live.optString("comment") == s.rawComment && live.optString("profile") == s.profile &&
+                            com.ispmanager.app.data.routerBoolean(live.optString("disabled")) == s.disabled)
+                    }
+                    override suspend fun save(record: BillingArchive) {
+                        current()
+                        archive.save(target, record)
+                    }
+                    override suspend fun readBack(records: List<BillingArchive>): Map<String, BillingArchive> {
+                        current()
+                        if (clean) check(archive.target(a) == target)
+                        current()
+                        return archive.verifyBatch(target, records)
+                    }
+                    override suspend fun backup(plan: ArchivePlan) {
+                        current()
+                        archive.backup(plan)
+                    }
+                    override suspend fun writeAndConfirm(s: Subscriber, comment: String) {
+                        current()
+                        guardPendingSubscriber(ledger, s.id)
+                        a.patchSecret(s.id, mapOf("comment" to comment))
+                        check(a.billingSecret(s.id, s.username).optString("comment") == comment)
+                    }
+                }
+                complete = runArchivePass(preview, clean, io,
+                    stop = { current(); archiveStopRequested.value }) { index, status ->
+                    rows[index] = rows[index].copy(status = status)
+                    processed++
+                    publish(true)
+                }
+                if (clean && rows.any { it.status == ArchiveStatus.Cleaned || it.status == ArchiveStatus.Unconfirmed }) {
+                    current()
+                    load(a)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+              catch (_: Exception) { complete = false }
+              finally { publish(false) }
+        }
+    }
 
     private suspend fun load(a: RouterApi) {
         loadLock.lock()
@@ -2533,6 +2662,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun clearRouterData() {
+        archiveRoute = null
+        verifiedTarget = null
+        archiveBatch.value = null
         routerLatencyMs.value=null
         lastRefresh.value=null
         netwatchKnown.value=false
