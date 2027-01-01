@@ -85,6 +85,15 @@ internal fun CollectDialog(vm: AppViewModel, subscriber: Subscriber, year: Int, 
     AlertDialog(onDismissRequest=dismiss, title={Text(phrase("تحصيل الاشتراك","Collect payment"))},text={
         DialogBody(verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Text(subscriber.label + " · " + month + "/" + year,fontWeight=FontWeight.Bold)
+            val selected = java.time.YearMonth.of(year,month)
+            val current = java.time.YearMonth.now()
+            if (selected < current && partial == null) {
+                Text(phrase("راجع قيمة الاشتراك. هذا الشهر محسوب بالسعر الحالي بعد الخصم.",
+                    "Check the amount. This past month uses the current discounted price."),color=Ui.Warn)
+                if (selected < subscriber.info.firstBillingMonth(current))
+                    Text(phrase("هذا الشهر قبل بداية السجل. سيُسجّل وحده دون إضافة ديون للأشهر الفاصلة.",
+                        "Before the recorded start. This payment will not create debts for intervening months."), color=Ui.Warn)
+            }
             partial?.let { Text(phrase("المدفوع سابقًا","Already paid") + "  " + priced(it.credited,"$")) }
             if (remaining == null) Text(phrase("أضف سعر الاشتراك أولًا.","Set a subscription price first."),color=Ui.Warn)
             else {

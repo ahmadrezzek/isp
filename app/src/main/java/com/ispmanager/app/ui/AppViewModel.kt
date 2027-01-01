@@ -107,6 +107,7 @@ data class SubForm(
             sector = sector.trim().toIntOrNull(),
             dishIp = dishIp.trim(),
             months = existing?.months ?: emptyMap(),
+            billingFrom = existing?.billingFrom,
             until = existing?.until,
             dishMac = CommentCodec.normalizeMac(dishMac),
             discount = com.ispmanager.app.data.billingAmountOrNull(discount)?.takeIf { it > 0 }
@@ -1556,8 +1557,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val open = if(next!=null && amount!=null && next.amount < amount) PartialMonth(amount,next.amount) else null
-        fun change(source:String) = if(paid) collectionComment(source,year,month,open)
-            else com.ispmanager.app.data.paymentComment(source,year,month,false)
+        val today = LocalDate.now()
+        fun change(source:String):String {
+            val anchored = com.ispmanager.app.data.anchorBackPayment(source,year,month,today)
+            val result = if (paid) collectionComment(anchored,year,month,open)
+                else com.ispmanager.app.data.paymentComment(anchored,year,month,false)
+            require(com.ispmanager.app.data.commentFits(result,raw)) {
+                tr("Payment history exceeds comment capacity; review subscriber comment")
+            }
+            return result
+        }
         val updated = try { change(base) } catch(e: IllegalArgumentException) {
             // A full comment may not have room for a new optional ID.
             if (base == raw) throw e
@@ -1874,7 +1883,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             paid -> phrase("دفعة جزئية · ","Partial payment · ") + s.label
             else -> tr("%s: month %s marked unpaid", s.label, month)
         }
-        logAct(note,"sub.paid")
+        logAct("$note · $month/$year","sub.paid")
         load(a)
         if (settled && apiCache?.second === a) onSettled()
     }

@@ -7,15 +7,13 @@ import java.util.TreeMap
  *
  *   Ahmed Ali | 0933123456 | day:15 | fee:15 | sec:2 | ap:10.10.1.5 | 2025: paid1 paid2 | 2026: paid1 unpaid2
  *
- * The first two parts are name and phone ("-" when empty). Only the last two
- * years are kept so the comment stays short.
+ * The first two parts are name and phone ("-" when empty). The caller checks the UTF-8 byte limit before writing.
  */
 object CommentCodec {
     private val yearRe = Regex("^(\\d{4})\\s*:\\s*(.*)$")
     private val kvRe = Regex("^(day|fee|currency|disc|sec|ap|mac|until)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
     private val monthRe = Regex("^(paid|unpaid)(\\d{1,2})$", RegexOption.IGNORE_CASE)
 
-    private const val MAX_LENGTH = 250
 
     fun fmtFee(d: Double): String =
         if(d.isFinite())java.math.BigDecimal.valueOf(d).stripTrailingZeros().toPlainString() else d.toString()
@@ -30,6 +28,7 @@ object CommentCodec {
         var sector: Int? = null
         var ap = ""
         var mac = ""
+        var from: java.time.YearMonth? = null
         var until: java.time.LocalDate? = null
         val months = TreeMap<Int, Map<Int, Boolean>>()
         var plainIndex = 0
@@ -38,6 +37,10 @@ object CommentCodec {
             val part = raw.trim()
             if (part.isEmpty() || part.startsWith("bid:",true) || part.startsWith("aram-part:",true)) continue
 
+            if (part.startsWith("aram-from:",true)) {
+                from = runCatching { java.time.YearMonth.parse(part.substringAfter(':')) }.getOrNull()
+                continue
+            }
             val y = yearRe.matchEntire(part)
             if (y != null) {
                 val year=y.groupValues[1].toInt()
@@ -65,7 +68,7 @@ object CommentCodec {
             }
             plainIndex++
         }
-        return PayInfo(name, phone, day, fee, sector, ap, months.toMap(), until, mac, discount,currency)
+        return PayInfo(name, phone, day, fee, sector, ap, months.toMap(), until, mac, discount,currency,from)
     }
 
     private fun parseMonths(s: String): Map<Int, Boolean> {
@@ -104,6 +107,7 @@ object CommentCodec {
             if (i.dishIp.isNotBlank()) parts += "ap:${i.dishIp.replace("|", "").trim()}"
             if (i.dishMac.isNotBlank()) parts += "mac:${normalizeMac(i.dishMac)}"
             i.until?.let { parts += "until:$it" }
+            i.billingFrom?.let { parts += "aram-from:$it" }
             for (y in ys) {
                 val monthsText = i.months[y].orEmpty().toSortedMap().entries
                     .joinToString(" ") { (month, paid) -> (if (paid) "paid" else "unpaid") + month }
@@ -112,13 +116,7 @@ object CommentCodec {
             return parts.joinToString(" | ")
         }
 
-        var chosen = years.takeLast(2)
-        var text = build(chosen)
-        if (text.length > MAX_LENGTH && chosen.size > 1) {
-            chosen = chosen.takeLast(1)
-            text = build(chosen)
-        }
-        return text
+        return build(years)
     }
 }
 

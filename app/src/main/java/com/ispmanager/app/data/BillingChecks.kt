@@ -75,7 +75,7 @@ internal fun billingAmountOrNull(value:String):Double? {
 internal fun validBillingInput(value:String):Boolean = value.isBlank() || billingAmountOrNull(value)!=null
 
 private val yearField=Regex("^([0-9]{4})\\s*:\\s*(.*)$")
-private val knownField=Regex("^(day|fee|currency|disc|sec|ap|mac|until)\\s*:",RegexOption.IGNORE_CASE)
+private val knownField=Regex("^(day|fee|currency|disc|sec|ap|mac|until|aram-from)\\s*:",RegexOption.IGNORE_CASE)
 private val monthField=Regex("^(paid|unpaid)([0-9]{1,2})$",RegexOption.IGNORE_CASE)
 
 /** Reject ambiguous billing records instead of trusting the last duplicate token. */
@@ -91,6 +91,8 @@ internal fun validateBillingHistory(raw:String) {
                 "fee","disc"->require(billingAmountOrNull(value)!=null){"Invalid subscriber amount; review comment"}
                 "currency"->require(validUnit(value)){"Invalid subscriber currency; review comment"}
                 "day"->require(value.toIntOrNull()?.let{it in 1..31}==true){"Invalid due day; review comment"}
+                "aram-from"->require(part.startsWith("aram-from:",true) &&
+                    runCatching{YearMonth.parse(value).year in 1..9999}.getOrDefault(false)){"Invalid billing start"}
                 "until"->require(runCatching{LocalDate.parse(value)}.isSuccess){"Invalid grace date; review comment"}
                 else->Unit
             }
@@ -132,7 +134,7 @@ internal fun subscriberEditComment(raw:String,info:PayInfo):String {
     validateBillingHistory(raw)
     validateInfo(info)
     val old=CommentCodec.parse(raw)
-    require(info.months==old.months){"Payment history must be changed through billing"}
+    require(info.months==old.months && info.billingFrom==old.billingFrom){"Payment history must be changed through billing"}
     val expected=normalized(info)
     val header=CommentCodec.encode(expected.copy(months=emptyMap()))
     val remaining=mutableListOf<String>()

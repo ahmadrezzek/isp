@@ -3,6 +3,7 @@ package com.ispmanager.app.ui
 import com.ispmanager.app.data.cashRows
 import com.ispmanager.app.data.cashTotals
 import com.ispmanager.app.data.monthBalance
+import com.ispmanager.app.data.dues
 import com.ispmanager.app.data.display
 
 import com.ispmanager.app.data.TrafficText
@@ -131,11 +132,12 @@ fun DashboardScreen(
     val online = subs.count { it.online }
     val offline = subs.count { !it.online && !it.disabled }
     val active = subs.filter { !it.disabled }
-    val today = LocalDate.now()
+    val today = billingToday()
     val unpaid = active.filter { payStatus(it.info).kind == PayKind.UNPAID }
     val dueSoon = active.count { payStatus(it.info).kind == PayKind.SOON }
     val fx by vm.exchange.collectAsStateWithLifecycle()
     val ledger = remember(salesList) { salesList.associateBy { it.id } }
+    val dues = remember(active,today) { active.map { it.dues(today) } }
     val amounts=active.groupBy{it.info.currency}.map{(unit,rows)->
         val balances = rows.map { it.monthBalance(ledger,today.year,today.monthValue) }
         val collected = balances.sumOf { it.collected }
@@ -264,6 +266,7 @@ fun DashboardScreen(
                     line("Offline", offline.toString() + " · " + tr("%s disabled", disabled), Ui.Bad, onOpenClients)
                     line("Unpaid", unpaid.size.toString() + " · " + tr("%s due soon", dueSoon), Ui.Warn, onOpenClients)
                     line("Current month paid / total", amounts, Ui.Primary, onOpenSales)
+                    DebtSummary(dues,fx)
                     if(pendingBilling!=null || ledgerIssue)Text(phrase("تنبيه: دفتر التحصيل بحاجة إلى مراجعة.","Sales ledger needs review."),color=Ui.Bad,fontSize=12.sp,modifier=Modifier.clickable(onClick=onOpenSales))
                     line("Today's sales", tr("%s payments", bb.size) + " · " + bb.cashTotals(), Ui.Primary, onOpenSales)
                 }
