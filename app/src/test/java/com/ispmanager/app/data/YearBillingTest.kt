@@ -99,7 +99,11 @@ class YearBillingTest {
     @Test fun preserveMultipleYearsAndFailSafelyAtCapacity() {
         val old = "Sam | - | 2024: paid1 | 2025: unpaid3 | 2026: paid11"
         val info = CommentCodec.parse(old)
-        assertEquals(info.months,CommentCodec.parse(checkedSubscriberComment(info)).months)
+        // The creation guard must still fail rather than silently trim imports.
+        assertTrue(runCatching { checkedSubscriberComment(info) }.isFailure)
+        assertEquals(info.months,CommentCodec.parse(CommentCodec.encode(info)).months)
+        val edited = subscriberEditComment(old,info.copy(phone="123"))
+        assertEquals(info.months,CommentCodec.parse(edited).months)
         val updated = paymentComment(old,2027,1,true)
         assertEquals(info.withMonth(2027,1,true).months,CommentCodec.parse(updated).months)
         val full = old+" | "+"س".repeat(96)

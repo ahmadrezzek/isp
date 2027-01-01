@@ -122,6 +122,11 @@ private fun normalized(info:PayInfo)=info.copy(name=info.name.trim(),phone=info.
 
 internal fun checkedSubscriberComment(info:PayInfo):String {
     validateInfo(info)
+    // New subscribers use the existing two-year import contract. Changes to existing
+    // accounts go through subscriberEditComment / paymentComment and keep every year.
+    require(info.months.count { it.value.isNotEmpty() } <= 2) {
+        "Subscriber change would lose data or payment history; review comment capacity"
+    }
     val encoded=CommentCodec.encode(info)
     require(commentFits(encoded) && CommentCodec.parse(encoded)==normalized(info)) {
         "Subscriber change would lose data or payment history; review comment capacity"

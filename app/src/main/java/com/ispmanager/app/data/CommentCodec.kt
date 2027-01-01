@@ -14,7 +14,6 @@ object CommentCodec {
     private val kvRe = Regex("^(day|fee|currency|disc|sec|ap|mac|until)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
     private val monthRe = Regex("^(paid|unpaid)(\\d{1,2})$", RegexOption.IGNORE_CASE)
 
-
     fun fmtFee(d: Double): String =
         if(d.isFinite())java.math.BigDecimal.valueOf(d).stripTrailingZeros().toPlainString() else d.toString()
 
@@ -38,7 +37,7 @@ object CommentCodec {
             if (part.isEmpty() || part.startsWith("bid:",true) || part.startsWith("aram-part:",true)) continue
 
             if (part.startsWith("aram-from:",true)) {
-                from = runCatching { java.time.YearMonth.parse(part.substringAfter(':')) }.getOrNull()
+                from = runCatching { java.time.YearMonth.parse(part.substringAfter(':').trim()) }.getOrNull()
                 continue
             }
             val y = yearRe.matchEntire(part)
