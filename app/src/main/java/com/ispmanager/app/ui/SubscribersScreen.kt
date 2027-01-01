@@ -44,10 +44,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ispmanager.app.data.PayKind
 import com.ispmanager.app.data.Subscriber
 import com.ispmanager.app.data.payStatus
+import com.ispmanager.app.data.dues
+import com.ispmanager.app.data.balanceText
 import java.time.LocalDate
 
 private enum class Filter(val label: String) {
-    All("All"), Online("Online"), Offline("Offline"), Unpaid("Unpaid"), Disabled("Disabled")
+    All("All"), Online("Online"), Offline("Offline"), Unpaid("Unpaid"), Past("Past balances"), Disabled("Disabled")
 }
 
 fun payColors(kind: PayKind): Pair<Color, Color> = when (kind) {
@@ -62,6 +64,10 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val conn = vm.activeConn()
+    val today = billingToday()
+    val arrears = remember(subs,today) {
+        subs.associate { it.id to it.dues(today).past }.filterValues { it.isNotEmpty() }
+    }
 
     val profiles by vm.profiles.collectAsStateWithLifecycle()
     val sectors by vm.sectors.collectAsStateWithLifecycle()
@@ -87,6 +93,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
             Filter.Online -> s.online
             Filter.Offline -> !s.online && !s.disabled
             Filter.Unpaid -> payStatus(s.info).kind == PayKind.UNPAID
+            Filter.Past -> s.id in arrears
             Filter.Disabled -> s.disabled
         }
     }
@@ -96,6 +103,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
         Filter.Online -> subs.count { it.online }
         Filter.Offline -> subs.count { !it.online && !it.disabled }
         Filter.Unpaid -> subs.count { payStatus(it.info).kind == PayKind.UNPAID }
+        Filter.Past -> arrears.size
         Filter.Disabled -> subs.count { it.disabled }
     }
 
@@ -155,7 +163,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
                     FilterChip(
                         selected = filter == f,
                         onClick = { filter = f },
-                        label = { Text(tr(f.label) + " " + count(f)) }
+                        label = { Text((if(f==Filter.Past) phrase("متأخرات سابقة","Past balances") else tr(f.label)) + " " + count(f)) }
                     )
                 }
             }
@@ -165,7 +173,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(shown, key = { it.id }) { s ->
-                    SubscriberRow(s, fx, selecting = selecting, checked = s.id in selected) {
+                    SubscriberRow(s, fx, arrears[s.id]?.balanceText(fx,phrase("سعر غير محدد","No price")), selecting = selecting, checked = s.id in selected) {
                         if (selecting) {
                             selected = if (s.id in selected) selected - s.id else selected + s.id
                         } else {
@@ -215,7 +223,6 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
             selected = emptySet()
             selecting = false
         }
-        val today = LocalDate.now()
         pending?.let { (what, act) ->
             ConfirmDialog(
                 title = tr("Apply to %s subscribers?", chosen.size),
@@ -235,7 +242,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
             )
             "pay" -> ChoiceDialog(
                 title = tr("Payment for %s subscribers", chosen.size),
-                options = listOf(phrase("سداد كامل المتبقي بعملة الاشتراك","Settle balances in the subscription currency") to true, tr("Mark this month as unpaid") to false),
+                options = listOf(phrase("سداد متبقي الشهر الحالي بعملة الاشتراك","Settle current month in the subscription currency") to true, tr("Mark this month as unpaid") to false),
                 optionLabel = { it.first },
                 onPick = { o -> pending = o.first to { vm.bulkPaid(chosen, today.year, today.monthValue, o.second, finish) } },
                 onDismiss = { dialog = null }
@@ -259,7 +266,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
 }
 
 @Composable
-private fun SubscriberRow(s: Subscriber, fx: com.ispmanager.app.data.Exchange?, selecting: Boolean = false, checked: Boolean = false, onClick: () -> Unit) {
+private fun SubscriberRow(s: Subscriber, fx: com.ispmanager.app.data.Exchange?, past: String?, selecting: Boolean = false, checked: Boolean = false, onClick: () -> Unit) {
     val pay = payStatus(s.info)
     val (payFg, payBg) = payColors(pay.kind)
     val (statusText, statusColor) = when {
@@ -290,10 +297,11 @@ private fun SubscriberRow(s: Subscriber, fx: com.ispmanager.app.data.Exchange?, 
                 )
                 val pr = s.info.net?.let { "  ·  " + fx.display(it,s.info.currency) }.orEmpty()
                 Text(s.profile + pr, color = Ui.Primary, fontSize = 12.sp, maxLines = 2)
+                if(past!=null) Text(phrase("متأخرات","Past due")+" · "+past,color=Ui.Warn,fontSize=12.sp)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 StatusDot(statusText, statusColor)
-                Pill(pay.label, payFg, payBg)
+                Pill(if(past!=null && pay.kind==PayKind.PAID) phrase("الشهر مدفوع","Month paid") else pay.label, payFg, payBg)
             }
         }
     }

@@ -2,7 +2,8 @@ package com.ispmanager.app.ui
 
 import com.ispmanager.app.data.display
 import com.ispmanager.app.data.partial
-import com.ispmanager.app.data.openMonths
+import com.ispmanager.app.data.dues
+import com.ispmanager.app.data.balanceText
 
 import com.ispmanager.app.data.TrafficText
 
@@ -119,8 +120,11 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
             Text("This subscriber is no longer in the list.", color = Ui.Muted, modifier = Modifier.padding(20.dp))
             return@Column
         }
-        val today = LocalDate.now()
-        val pay = payStatus(s.info)
+        val today = billingToday()
+        var yearShown by remember(trafficRouter, id, today.year) { mutableStateOf(today.year) }
+        val dues = remember(s,today) { s.dues(today) }
+        val yearOpen = dues.outstanding.filter { it.period.year == yearShown }
+        val pay = payStatus(s.info,today)
         val (payFg, payBg) = payColors(pay.kind)
         val (statusText, statusColor) = when {
             s.disabled -> "Disabled" to Ui.Off
@@ -301,7 +305,22 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
             FreeSubCard(vm, s)
 
             GroupLabel("Billing")
-            SectionCard(tr("Payments %s", today.year)) {
+            SectionCard(phrase("رصيد الاشتراكات","Subscription balance")) {
+                DebtSummary(listOf(dues),fx)
+                dues.past.firstOrNull()?.let { first ->
+                    val p = first.period
+                    TextButton(onClick={yearShown=p.year;collect=Triple(s,p.year,p.monthValue)}) {
+                        Text(phrase("تحصيل أقدم دين","Collect oldest balance")+" · $p")
+                    }
+                }
+                if (dues.past.any { s.partial(it.period.year,it.period.monthValue)==null }) {
+                    Text(phrase("تُقدّر الأشهر السابقة بلا دفعات بسعر الاشتراك الحالي بعد الخصم.",
+                        "Past months without payments use the current discounted price."),
+                        fontSize=12.sp,color=Ui.Muted)
+                }
+            }
+            SectionCard(tr("Payments %s", yearShown)) {
+                BillingYearPicker(yearShown,today.year) { yearShown=it }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         s.info.net?.let { n ->
@@ -322,11 +341,12 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                         )
                     }
                 }
+                KeyValue(phrase("متبقي السنة","Year balance"),yearOpen.balanceText(fx,phrase("سعر غير محدد","No price")))
                 for (rowStart in 0 until 12 step 6) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         for (m in rowStart + 1..rowStart + 6) {
-                            val paid = s.info.isPaid(today.year, m)
-                            val partial = s.partial(today.year,m)
+                            val paid = s.info.isPaid(yearShown, m) ?: false.takeIf { yearOpen.any { it.period.monthValue == m } }
+                            val partial = s.partial(yearShown,m)
                             val (fg, bg) = when (paid) {
                                 true -> Ui.Good to Ui.GoodBg
                                 false -> Ui.Warn to Ui.WarnBg
@@ -336,7 +356,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                                 modifier = Modifier
                                     .weight(1f)
                                     .background(bg, RoundedCornerShape(10.dp))
-                                    .clickable { if(paid == true) reverse=Triple(s,today.year,m) else collect=Triple(s,today.year,m) }
+                                    .clickable { if(paid == true) reverse=Triple(s,yearShown,m) else collect=Triple(s,yearShown,m) }
                                     .padding(vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
@@ -352,10 +372,13 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                     }
                 }
                 Text(phrase("اضغط الشهر لتحصيل دفعة أو إلغاء السداد.","Tap a month to collect a payment or reverse settlement."), color=Ui.Muted,fontSize=12.sp)
-                s.openMonths().forEach { (year,month) ->
-                    val partial = checkNotNull(s.partial(year,month))
-                    TextButton(onClick={ collect=Triple(s,year,month) }) {
-                        Text("$month/$year · "+phrase("تحصيل المتبقي","Collect balance")+"  "+fx.display(partial.remaining),color=Ui.Warn)
+                yearOpen.forEach { charge ->
+                    val m = charge.period.monthValue
+                    if (charge.period < java.time.YearMonth.from(today) || s.partial(yearShown,m)!=null) {
+                        TextButton(onClick={collect=Triple(s,yearShown,m)}) {
+                            Text("$m/$yearShown · "+phrase("تحصيل المتبقي","Collect balance")+"  "+
+                                listOf(charge).balanceText(fx,phrase("سعر غير محدد","No price")),color=Ui.Warn)
+                        }
                     }
                 }
                 s.info.until?.let { KeyValue("Extended until", it.toString()) }
@@ -372,7 +395,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
-                    enabled=s.info.isPaid(today.year,today.monthValue)!=true,
+                    enabled=yearShown==today.year && s.info.isPaid(today.year,today.monthValue)!=true,
                     onClick = { collect=Triple(s,today.year,today.monthValue) },
                     modifier = Modifier.weight(1.4f)
                 ) { Text(tr("Mark %s as paid", tr(MONTHS[today.monthValue - 1]))) }
@@ -383,11 +406,11 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
             }
             OutlinedButton(
                 onClick = {
-                    val paid = s.info.months.flatMap { (y, m) -> m.filter { it.value }.keys.map { y to it } }
+                    val paid = s.info.months.filterKeys { it==yearShown }.flatMap { (y, m) -> m.filter { it.value }.keys.map { y to it } }
                     val cur = today.year to today.monthValue
                     receiptFor = listOf(if (cur in paid) cur else paid.maxWithOrNull(compareBy({ it.first }, { it.second })) ?: cur)
                 },
-                enabled = s.info.months.any { (_, m) -> m.values.any { it } },
+                enabled = s.info.months[yearShown]?.values?.any { it } == true,
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Payment receipt") }
             OutlinedButton(

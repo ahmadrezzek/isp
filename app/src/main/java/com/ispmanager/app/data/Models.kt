@@ -50,7 +50,8 @@ data class PayInfo(
     val dishMac: String = "",
     /** A fixed amount taken off the monthly fee for this subscriber (not a percentage). */
     val discount: Double? = null,
-    val currency:String = "$"
+    val currency:String = "$",
+    val billingFrom: java.time.YearMonth? = null
 ) {
     /** The fee after the discount. This is what the subscriber pays. */
     val net: Double? get() = netBillingAmount(fee,discount)
@@ -106,19 +107,22 @@ fun payStatus(info: PayInfo, today: LocalDate = LocalDate.now()): PayStatus {
  * mark counts as owed. The current month counts only when his status is Unpaid.
  */
 fun unpaidMonths(info: PayInfo, today: LocalDate = LocalDate.now()): List<Pair<Int, Int>> {
-    val recorded = info.months.flatMap { (y, m) -> m.keys.map { y to it } }
-    val currentOwed = payStatus(info, today).kind == PayKind.UNPAID
-    val start = recorded.filter { (year,month) -> year in 1..today.year && month in 1..12 && (year < today.year || year==today.year && month<=today.monthValue) }.minWithOrNull(compareBy({ it.first }, { it.second }))
-        ?: return if (currentOwed) listOf(today.year to today.monthValue) else emptyList()
-    val out = mutableListOf<Pair<Int, Int>>()
-    var d = LocalDate.of(start.first, start.second, 1)
-    val end = LocalDate.of(today.year, today.monthValue, 1)
-    while (!d.isAfter(end)) {
-        val isCurrent = d == end
-        val paid = info.isPaid(d.year, d.monthValue) == true
-        if (!paid && (!isCurrent || currentOwed)) out += d.year to d.monthValue
-        d = d.plusMonths(1)
+    val current = java.time.YearMonth.from(today)
+    val start = info.firstBillingMonth(current)
+    val out = mutableListOf<Pair<Int,Int>>()
+    // An older manually entered bill can still be open outside the recurring period.
+    for ((year,months) in info.months.toSortedMap()) {
+        for ((month,paid) in months.toSortedMap()) {
+            if (!paid && year in 1..9999 && month in 1..12 &&
+                java.time.YearMonth.of(year,month) < minOf(start,current)) out += year to month
+        }
     }
+    var period = start
+    while (period < current) {
+        if (info.isPaid(period.year,period.monthValue) != true) out += period.year to period.monthValue
+        period = period.plusMonths(1)
+    }
+    if (payStatus(info,today).kind == PayKind.UNPAID) out += today.year to today.monthValue
     return out
 }
 

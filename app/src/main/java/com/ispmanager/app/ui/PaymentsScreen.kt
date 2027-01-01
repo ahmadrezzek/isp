@@ -1,6 +1,7 @@
 package com.ispmanager.app.ui
 
-import com.ispmanager.app.data.display
+import com.ispmanager.app.data.dues
+import com.ispmanager.app.data.balanceText
 import com.ispmanager.app.data.monthBalance
 import com.ispmanager.app.data.monthSale
 import com.ispmanager.app.data.cashRows
@@ -74,9 +75,11 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
     val subs=allSubs.filter{it.info.currency==currency}
     fun money(v:Double)=com.ispmanager.app.data.priced(v,currency)
     val context = LocalContext.current
-    val today = LocalDate.now()
+    val today = billingToday()
 
     val active = subs.filter { !it.disabled }
+    val balances = remember(active,today) { active.associate { it.id to it.dues(today) } }
+    val reminders = active.filter { balances.getValue(it.id).reminder.isNotEmpty() }
     fun outstanding(s: Subscriber,y:Int,m:Int) = s.monthBalance(ledger,y,m).outstanding
     fun credit(s: Subscriber,d:LocalDate) = s.monthBalance(ledger,d.year,d.monthValue).collected
     fun paidIn(s: Subscriber, d: LocalDate) = s.info.isPaid(d.year, d.monthValue) == true
@@ -100,7 +103,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
     var query by remember(router){mutableStateOf("")}
     var selected by remember(router){mutableStateOf(emptySet<Triple<String,String,String>>())}
     fun target(s:Subscriber)=Triple(s.id,s.username,whatsappNumber(s.info.phone))
-    val eligible=unpaid.filter { whatsappNumber(it.info.phone).isNotEmpty() }.map { target(it) }.toSet()
+    val eligible=reminders.filter { whatsappNumber(it.info.phone).isNotEmpty() }.map { target(it) }.toSet()
     LaunchedEffect(eligible){selected=selected.intersect(eligible)}
     fun changed(){
         vm.message.value=phrase("تغيّرت بيانات الفوترة. راجع القائمة وأعد المحاولة.","Billing data changed. Review the list and retry.")
@@ -109,7 +112,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
         val now=LocalDate.now()
         val live=vm.subscribers.value.singleOrNull{it.id==s.id}
         if(router==null || router!=vm.activeId.value || live==null || live.disabled ||
-            live.billingTarget()!=s.billingTarget() || payStatus(live.info,now).kind!=PayKind.UNPAID){
+            live.billingTarget()!=s.billingTarget() || now!=today){
             changed()
             return
         }
@@ -118,20 +121,22 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
             vm.message.value = tr("%s has no phone number.", s.label)
             return
         }
-        val owed = com.ispmanager.app.data.unpaidMonths(s.info, now)
+        val owed = live.dues(now).reminder
         if(owed.isEmpty()){changed();return}
         val loc = if (com.ispmanager.app.data.I18n.current == com.ispmanager.app.data.Lang.AR) Locale("ar") else Locale.ENGLISH
-        val monthNames = owed.joinToString("، ".takeIf { loc.language == "ar" } ?: ", ") { (y, m) ->
+        val monthNames = owed.joinToString("، ".takeIf { loc.language == "ar" } ?: ", ") { row ->
+            val y=row.period.year
+            val m=row.period.monthValue
             java.time.Month.of(m).getDisplayName(TextStyle.FULL, loc) + if (y != now.year) " $y" else ""
         }
-        val total = s.info.net?.let { owed.sumOf { (y,m) -> outstanding(s,y,m) } }
+        val total = owed.takeIf { bills -> bills.all { it.amount != null } }?.balanceText(fx)
         val template = vm.reminder.value
         val text = if (template.isBlank()) {
-            val sum = total?.let { " (" + tr("total %s", fx.display(it,currency)) + ")" }.orEmpty()
+            val sum = total?.let { " (" + tr("total %s", it) + ")" }.orEmpty()
             tr("Hello %s, this is a friendly reminder that your internet subscription is unpaid for: %s%s. Thank you.", s.label, monthNames, sum)
         } else {
-            template.replace("{name}", s.label).replace("{amount}", total?.let { fx.display(it,currency) }.orEmpty())
-                .replace("{total}", total?.let { fx.display(it,currency) }.orEmpty())
+            template.replace("{name}", s.label).replace("{amount}", total.orEmpty())
+                .replace("{total}", total.orEmpty())
                 .replace("{months}", monthNames).replace("{count}", owed.size.toString())
                 .replace("{day}", s.info.day?.toString().orEmpty())
         }
@@ -205,8 +210,6 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                     Text(tr("of %s expected", money(expected)), color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
                 }
                 if(cash.isNotEmpty()) Text(phrase("المقبوض المسجّل","Recorded receipts")+"  "+cash.cashTotals(),color=Ui.Muted,fontSize=13.sp)
-                if (remaining > 0 && fx != null && currency == "$")
-                    Text(phrase("المتبقي بسعر اليوم","Balance at today’s rate")+"  "+fx.display(remaining),color=Ui.Primary)
                 Box(Modifier.fillMaxWidth().height(8.dp).background(Ui.Track, RoundedCornerShape(4.dp))) {
                     Box(Modifier.fillMaxWidth(progress).height(8.dp).background(Ui.Primary, RoundedCornerShape(4.dp)))
                 }
@@ -222,6 +225,17 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                         color = Ui.Warn,
                         fontSize = 12.sp
                     )
+                }
+            }
+
+            SectionCard(phrase("أرصدة المشتركين النشطين","Active subscriber balances")) {
+                DebtSummary(balances.values,fx)
+                val pastCount = balances.values.count { it.past.isNotEmpty() }
+                if (pastCount>0) {
+                    Text(phrase("مشتركون عليهم متأخرات","Subscribers with past balances")+" · "+pastCount,color=Ui.Warn)
+                    Text(phrase("الأشهر بلا دفعات تُحسب بالسعر الحالي بعد الخصم. راجع المبلغ قبل التذكير.",
+                        "Months without payments use the current discounted price. Review the sum before reminding."),
+                        fontSize=12.sp,color=Ui.Muted)
                 }
             }
 
@@ -286,8 +300,8 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
             ) { Text("Share monthly report (image)") }
 
             Text("Unpaid · send a reminder", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            if (unpaid.isEmpty()) {
-                Text("Nobody is late this month.", color = Ui.Muted)
+            if (reminders.isEmpty()) {
+                Text(phrase("لا توجد متأخرات للتذكير.","No overdue balances to remind."), color = Ui.Muted)
             }
             OutlinedButton(onClick={searching=!searching;query=""}){
                 Text(if(searching) phrase("إغلاق البحث","Close search") else phrase("بحث","Search"))
@@ -296,7 +310,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                 modifier=Modifier.fillMaxWidth(),singleLine=true,
                 label={Text(phrase("بحث بالاسم أو المستخدم أو الهاتف","Name, username or phone"))},
                 trailingIcon={if(query.isNotEmpty()) androidx.compose.material3.TextButton(onClick={query=""}){Text("×")}})
-            val visible=unpaid.filter { s ->
+            val visible=reminders.filter { s ->
                 com.ispmanager.app.data.matchesReminder(query,s.label,s.username,s.info.phone,whatsappNumber(s.info.phone))
             }.sortedBy { it.info.day ?: 99 }
             val recipients=visible.filter{target(it) in selected && target(it) in eligible}
@@ -306,7 +320,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                 }
                 androidx.compose.material3.TextButton(onClick={selected=emptySet()}){Text(phrase("إلغاء","Clear"))}
             }
-            if(visible.isEmpty() && unpaid.isNotEmpty()) Text(phrase("لا توجد نتائج","No matches"))
+            if(visible.isEmpty() && reminders.isNotEmpty()) Text(phrase("لا توجد نتائج","No matches"))
             visible.forEach { s ->
                 Surface(
                     color = Ui.Card,
@@ -322,7 +336,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
                             Text(
                                 listOf(
                                     s.info.day?.let { tr("pays on day %s", it) }.orEmpty(),
-                                    s.info.net?.let { fx.display(outstanding(s,today.year,today.monthValue),currency) }.orEmpty()
+                                    balances.getValue(s.id).reminder.balanceText(fx,phrase("سعر غير محدد","No price"))
                                 ).filter { it.isNotBlank() }.joinToString(" · "),
                                 color = Ui.Warn,
                                 fontSize = 12.sp

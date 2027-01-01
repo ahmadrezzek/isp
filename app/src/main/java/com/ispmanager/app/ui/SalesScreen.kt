@@ -1,5 +1,8 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.annualCash
+import com.ispmanager.app.data.dues
+import com.ispmanager.app.data.balanceText
 import com.ispmanager.app.data.cashRows
 import com.ispmanager.app.data.cashTotals
 import com.ispmanager.app.data.decimalMoney
@@ -43,7 +46,12 @@ fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolea
     // Reading the cards records the ones used since the last visit.
     LaunchedEffect(Unit) { vm.loadCards() }
 
+    val today = billingToday()
+    val router by vm.activeId.collectAsStateWithLifecycle()
+    var year by remember(router,today.year) { mutableStateOf(today.year) }
+    var combined by remember(router,only) { mutableStateOf(only == null) }
     val buckets = remember(sales,tab,only) {
+        if (tab==2) return@remember emptyList()
         sales.filter { only == null || it.kind == only }.cashRows()
             .groupBy { if (tab == 0) it.date else it.date.take(7) }
             .toList().sortedByDescending { it.first }
@@ -51,7 +59,7 @@ fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolea
 
     Column(Modifier.fillMaxSize()) {
         if (!embedded) Bar("Sales", onBack = onBack)
-        SegmentTabs(listOf(tr("Daily"), tr("Monthly")), tab, emptyMap()) { tab = it }
+        SegmentTabs(listOf(tr("Daily"), tr("Monthly"),phrase("سنوي","Annual")), tab, emptyMap()) { tab = it }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -67,7 +75,53 @@ fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolea
                     OutlinedButton(onClick = { vm.loadCards() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Refresh") }
                 }
             }
-            if (buckets.isEmpty()) item { Text("No sales recorded yet.", color = Ui.Muted, modifier = Modifier.padding(8.dp)) }
+            if (tab==2) {
+                item {
+                    val customers by vm.subscribers.collectAsStateWithLifecycle()
+                    val scope = if (combined) null else only
+                    val annual = remember(sales,scope,year) {
+                        sales.filter { scope == null || it.kind == scope }.cashRows().annualCash(year)
+                    }
+                    SectionCard(phrase("التقرير المالي السنوي","Annual financial report")) {
+                        BillingYearPicker(year,today.year) { year=it }
+                        if (only!=null) SegmentTabs(listOf(
+                            tr(if (only==SaleEntry.HOTSPOT) "Hotspot" else "Broadband"),
+                            phrase("الكل","All")
+                        ),if(combined)1 else 0) { combined=it==1 }
+                        Text(phrase("إجمالي المقبوضات حسب تاريخ القبض","Cash by date received"),
+                            color=Ui.Muted,fontSize=13.sp)
+                        Text(annual.rows.cashTotals(),fontWeight=FontWeight.Bold,fontSize=20.sp,color=Ui.Primary)
+                        if (annual.rows.any { it.usd != null } && annual.rows.any { it.currency != "$" }) {
+                            Text(phrase("ما يعادل بالدولار حسب الدفعات المسجلة","Recorded USD equivalent")+
+                                " · "+decimalMoney(annual.usd,"$"),fontWeight=FontWeight.Bold)
+                        }
+                        if (annual.withoutRate>0)
+                            Text(phrase("دفعات بلا سعر صرف، مستثناة من المعادل بالدولار","Payments without a rate, excluded from USD")+
+                                " · "+annual.withoutRate,color=Ui.Warn,fontSize=12.sp)
+                        annual.rows.groupBy { it.kind }.forEach { (kind,rows) ->
+                            val title = tr(if (kind==SaleEntry.HOTSPOT) "Hotspot" else "Broadband")
+                            Text(title+" ("+rows.size+") · "+rows.cashTotals(),fontSize=14.sp)
+                        }
+                        if (annual.rows.isEmpty()) Text(phrase("لا توجد مقبوضات مسجّلة لهذه السنة.","No recorded receipts this year."),color=Ui.Muted)
+                        if (scope!=SaleEntry.HOTSPOT) {
+                            val open = remember(customers,today,year) {
+                                customers.filterNot { it.disabled }.flatMap { it.dues(today).outstanding }
+                                    .filter { it.period.year == year }
+                            }
+                            Text(phrase("متبقي اشتراكات السنة للنشطين حتى اليوم","Still open for active subscribers for this year")+
+                                " · "+open.balanceText(unknown=phrase("سعر غير محدد","No price")),color=Ui.Warn,fontWeight=FontWeight.Bold)
+                            Text(phrase("المتبقي حسب شهر الاشتراك. الأشهر بلا دفعات تُقدّر بالسعر الحالي بعد الخصم.",
+                                "Open balances follow the subscription month. Months without payments use current discounted rates."),color=Ui.Muted,fontSize=12.sp)
+                        }
+                    }
+                    SectionCard(phrase("المقبوضات الشهرية","Monthly receipts")) {
+                        for (month in 1..(if(year==today.year) today.monthValue else 12)) {
+                            val title=java.time.Month.of(month).getDisplayName(java.time.format.TextStyle.FULL,java.util.Locale.ENGLISH)
+                            KeyValue(tr(title),annual.byMonth[month].orEmpty().cashTotals())
+                        }
+                    }
+                }
+            } else if (buckets.isEmpty()) item { Text("No sales recorded yet.", color = Ui.Muted, modifier = Modifier.padding(8.dp)) }
             items(buckets, key = { it.first }) { (period,rows) ->
                 SectionCard {
                     Text(period,fontWeight=FontWeight.Bold,fontSize=16.sp)
