@@ -3,7 +3,8 @@ package com.ispmanager.app.ui
 import com.ispmanager.app.data.ArchivePlan
 import com.ispmanager.app.data.BillingArchiveStore
 import com.ispmanager.app.data.archivePlan
-import com.ispmanager.app.data.archiveRef
+import com.ispmanager.app.data.readRouterSnapshot
+import com.ispmanager.app.data.raiseRestSessionLimit
 import com.ispmanager.app.data.withArchived
 import com.ispmanager.app.data.TrafficText
 import com.ispmanager.app.data.Exchange
@@ -1136,6 +1137,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    internal fun raiseSessionLimit(selected: RouterConn) = exec { a ->
+        check(activeConn() == selected && selected.useHttps && selected.username == "ispapp" &&
+            a.connection() == selected.forMode(outside.value)) { tr("Settings changed. Scan again.") }
+        val limit = a.raiseRestSessionLimit()
+        a.ensureCurrentRoute()
+        message.value = phrase("حد جلسات www-ssl المؤكد على الراوتر هو $limit",
+            "Verified www-ssl session limit on the router is $limit")
+    }
+
     private fun archiveStore() = BillingArchiveStore(application,requireNotNull(session.token),
         session.accountId.also { check(it>0) },requireNotNull(activeId.value))
 
@@ -1175,69 +1185,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun loadSnapshot(a: RouterApi) {
         val widgetScope=application.accountFile("widget_v2")
-        val secrets = a.listSecrets()
-        require(secrets.all{it.optString(".id").isNotBlank() && it.optString("name").isNotBlank() &&
-            com.ispmanager.app.data.routerBoolean(it.optString("disabled"))!=null} &&
-            secrets.map{it.optString("name")}.distinct().size==secrets.size){"Subscriber list unreadable"}
-        val sessionRows=a.listActive()
-        require(sessionRows.all{it.optString("name").isNotBlank()}){"PPP session list unreadable"}
-        val active = sessionRows.associateBy { it.optString("name") }
-        val profs = a.listProfiles()
+        val extras = a.readRouterSnapshot(
+            loadArchives = { refs ->
+                val store = archiveStore()
+                withContext(Dispatchers.IO) { store.load(a, refs) }
+            },
+            publish = { packages, rows ->
+                profiles.value = packages
+                subscribers.value = rows
+                lastRefresh.value = System.currentTimeMillis()
+            }
+        )
         if (apiCache?.second !== a) return
-        profiles.value = profs
-        val prices = profs.mapNotNull { pr -> pr.price?.let { pr.name to pr } }.toMap()
-        var downNow:Int?=null
-        // Netwatch is optional: a missing permission must not break the client list.
-        try {
-            val (sec, dish) = a.watchLists()
-            if (apiCache?.second !== a) return
-            downNow=sec.count{it.isDown}.takeIf{sec.all{it.isUp || it.isDown || it.status.equals("disabled",true)}}
-            netwatchKnown.value=true
+        val watches = extras.watches
+        val downNow = if (watches != null) {
+            val (sec, dish) = watches
             sectors.value = sec.sortedBy { it.num }
             dishes.value = dish
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
-            // Keep the inventory, but do not present stale reachability as a current measurement.
-            if(apiCache?.second===a){
-                netwatchKnown.value=false
-                sectors.value=sectors.value.map{it.copy(status="unknown")}
-                dishes.value=dishes.value.map{it.copy(status="unknown")}
-            }
+            netwatchKnown.value = true
+            sec.count { it.isDown }.takeIf { sec.all { it.isUp || it.isDown || it.status.equals("disabled", true) } }
+        } else {
+            // Keep inventory without reporting stale reachability as a current measurement.
+            netwatchKnown.value = false
+            sectors.value = sectors.value.map { it.copy(status = "unknown") }
+            dishes.value = dishes.value.map { it.copy(status = "unknown") }
+            null
         }
-        try {
-            val queues = a.listFreeQueues()
-            if (apiCache?.second !== a) return
-            freeQueues.value = queues
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { /* queue access is optional */ }
-        if (apiCache?.second !== a) return
-        val refs = secrets.mapNotNull { row ->
-            runCatching { archiveRef(row.optString("comment")) }.getOrNull()
-        }.toSet()
-        val archives = if (refs.isEmpty()) emptyMap() else archiveStore().load(a,refs)
-        if(apiCache?.second!==a)return
+        extras.queues?.let { freeQueues.value = it }
         events.value = eventLog.all()
-        subscribers.value = secrets.map { o ->
-            val name = o.optString("name")
-            val act = active[name]
-            val raw = o.optString("comment")
-            val shadow = runCatching { archiveRef(raw)?.let { archives[it]?.shadow(raw) } }.getOrNull()
-            Subscriber(
-                id = o.optString(".id"),
-                username = name,
-                profile = o.optString("profile"),
-                disabled = com.ispmanager.app.data.routerBoolean(o.optString("disabled"))==true,
-                rawComment = raw, archivedComment = shadow,
-                info = CommentCodec.parse(raw).withArchived(shadow.orEmpty()).let { i ->
-                    // The price belongs to the package: it wins over any fee typed in the comment.
-                    prices[o.optString("profile")]?.let { pr -> i.copy(fee = pr.price,currency=pr.currency) } ?: i
-                },
-                online = act != null,
-                address = act?.optString("address").orEmpty(),
-                uptime = act?.optString("uptime").orEmpty(),
-                lastLoggedOut = o.optString("last-logged-out"),
-                lastReason = o.optString("last-disconnect-reason")
-            )
-        }.sortedBy { it.label.lowercase() }
-        lastRefresh.value=System.currentTimeMillis()
         activeConn()?.let { c ->
             runCatching{StatusWidget.publish(application,c.id,subscribers.value.count{it.online},subscribers.value.size,
                 subscribers.value.count{!it.disabled && !it.online},downNow,wanCurrent.value?.takeIf{android.os.SystemClock.elapsedRealtime()-wanSampleAt in 0L..10000L},
