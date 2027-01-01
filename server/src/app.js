@@ -140,9 +140,11 @@ function wgClientConfig(router, cfg) {
 
 // ---- application factory -----------------------------------------------------------
 
+import {billingArchive} from "./billing-archive.js";
 import {initCloud, cloud, observeLogin} from './account-cloud.js';
 export function createApp(db, cfg, wgAdapter) {
   initCloud(db);
+  const billing = billingArchive(db);
   const controls=accountControls(db);
   const changingRouters = new Set();
   const traffic = trafficStore(db);
@@ -662,6 +664,14 @@ export function createApp(db, cfg, wgAdapter) {
         const routerId = Number(parts[1]);
         if (!Number.isInteger(routerId) || routerId < 1) return err(res, 400, 'invalid router id');
 
+        if(method==='POST' && parts.length===3 && parts[2]==='billing-archive'){
+          res.setHeader('Cache-Control','private, no-store');
+          const body=await readBody(req,8192);
+          if(!authenticate(req,db))return err(res,401,'unauthorised');
+          if(changingRouters.has(routerId))return err(res,409,'router change in progress');
+          const result=billing(req.account.id,routerId,body);
+          return result ? ok(res,result) : err(res,400,'invalid billing archive or router');
+        }
         if(method==='POST' && parts.length===3 && parts[2]==='tls-binding'){
           if(!authenticate(req,db))return err(res,401,'unauthorised');
           const body=await readBody(req,1024);

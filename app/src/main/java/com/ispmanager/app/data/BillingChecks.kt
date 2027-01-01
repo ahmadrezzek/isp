@@ -146,7 +146,7 @@ internal fun subscriberEditComment(raw:String,info:PayInfo):String {
     var plain=0
     for(part in raw.split('|').map{it.trim()}.filter{it.isNotEmpty()}) {
         when {
-            yearField.matches(part) || part.startsWith("bid:",true) || part.startsWith("aram-part:",true)->remaining.add(part)
+            yearField.matches(part) || part.startsWith("bid:",true) || part.startsWith("aram-part:",true) || part.startsWith("aram-arc:",true)->remaining.add(part)
             knownField.containsMatchIn(part)->Unit
             plain++>=2->remaining.add(part)
         }

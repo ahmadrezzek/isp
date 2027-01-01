@@ -131,7 +131,7 @@ fun DashboardScreen(
     val disabled = subs.count { it.disabled }
     val online = subs.count { it.online }
     val offline = subs.count { !it.online && !it.disabled }
-    val active = subs.filter { !it.disabled }
+    val active = subs.filter { !it.disabled && !it.historyMissing }
     val today = billingToday()
     val unpaid = active.filter { payStatus(it.info).kind == PayKind.UNPAID }
     val dueSoon = active.count { payStatus(it.info).kind == PayKind.SOON }
@@ -267,6 +267,8 @@ fun DashboardScreen(
                     line("Unpaid", unpaid.size.toString() + " · " + tr("%s due soon", dueSoon), Ui.Warn, onOpenClients)
                     line("Current month paid / total", amounts, Ui.Primary, onOpenSales)
                     DebtSummary(dues,fx)
+                    if(subs.any { it.historyMissing }) Text(phrase("الأرصدة غير مكتملة. حدّث أرشيف الدفعات.",
+                        "Balances incomplete. Refresh the payment archive."),color=Ui.Warn,fontSize=12.sp)
                     if(pendingBilling!=null || ledgerIssue)Text(phrase("تنبيه: دفتر التحصيل بحاجة إلى مراجعة.","Sales ledger needs review."),color=Ui.Bad,fontSize=12.sp,modifier=Modifier.clickable(onClick=onOpenSales))
                     line("Today's sales", tr("%s payments", bb.size) + " · " + bb.cashTotals(), Ui.Primary, onOpenSales)
                 }

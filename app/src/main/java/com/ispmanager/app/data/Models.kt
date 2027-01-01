@@ -75,8 +75,10 @@ data class Subscriber(
     val address: String,
     val uptime: String,
     val lastLoggedOut: String = "",
-    val lastReason: String = ""
+    val lastReason: String = "",
+    val archivedComment: String? = null
 ) {
+    val historyMissing get() = archivedComment==null && rawComment.split('|').any { it.trim().startsWith("aram-arc:",true) }
     val label: String get() = info.name.ifBlank { username }
 }
 

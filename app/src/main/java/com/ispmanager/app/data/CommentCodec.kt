@@ -34,7 +34,7 @@ object CommentCodec {
 
         for (raw in comment.split("|")) {
             val part = raw.trim()
-            if (part.isEmpty() || part.startsWith("bid:",true) || part.startsWith("aram-part:",true)) continue
+            if (part.isEmpty() || part.startsWith("bid:",true) || part.startsWith("aram-part:",true) || part.startsWith("aram-arc:",true)) continue
 
             if (part.startsWith("aram-from:",true)) {
                 from = runCatching { java.time.YearMonth.parse(part.substringAfter(':').trim()) }.getOrNull()

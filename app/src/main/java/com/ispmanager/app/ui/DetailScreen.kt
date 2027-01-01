@@ -305,7 +305,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
             FreeSubCard(vm, s)
 
             GroupLabel("Billing")
-            SectionCard(phrase("رصيد الاشتراكات","Subscription balance")) {
+            if (!s.historyMissing) SectionCard(phrase("رصيد الاشتراكات","Subscription balance")) {
                 DebtSummary(listOf(dues),fx)
                 dues.past.firstOrNull()?.let { first ->
                     val p = first.period
@@ -319,7 +319,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                         fontSize=12.sp,color=Ui.Muted)
                 }
             }
-            SectionCard(tr("Payments %s", yearShown)) {
+            if (!s.historyMissing) SectionCard(tr("Payments %s", yearShown)) {
                 BillingYearPicker(yearShown,today.year) { yearShown=it }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -385,6 +385,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 OutlinedButton(onClick = { extendDialog = true }, modifier = Modifier.fillMaxWidth()) { Text("Extend payment deadline") }
             }
 
+            PaymentArchiveCard(vm,s,today.year)
             SectionCard("Stored in the router comment") {
                 Text(
                     s.rawComment.ifBlank { "(empty)" },
@@ -395,7 +396,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
-                    enabled=yearShown==today.year && s.info.isPaid(today.year,today.monthValue)!=true,
+                    enabled=!s.historyMissing && yearShown==today.year && s.info.isPaid(today.year,today.monthValue)!=true,
                     onClick = { collect=Triple(s,today.year,today.monthValue) },
                     modifier = Modifier.weight(1.4f)
                 ) { Text(tr("Mark %s as paid", tr(MONTHS[today.monthValue - 1]))) }
@@ -410,7 +411,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                     val cur = today.year to today.monthValue
                     receiptFor = listOf(if (cur in paid) cur else paid.maxWithOrNull(compareBy({ it.first }, { it.second })) ?: cur)
                 },
-                enabled = s.info.months[yearShown]?.values?.any { it } == true,
+                enabled = !s.historyMissing && s.info.months[yearShown]?.values?.any { it } == true,
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Payment receipt") }
             OutlinedButton(

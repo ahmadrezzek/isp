@@ -77,7 +77,7 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
     val context = LocalContext.current
     val today = billingToday()
 
-    val active = subs.filter { !it.disabled }
+    val active = subs.filter { !it.disabled && !it.historyMissing }
     val balances = remember(active,today) { active.associate { it.id to it.dues(today) } }
     val reminders = active.filter { balances.getValue(it.id).reminder.isNotEmpty() }
     fun outstanding(s: Subscriber,y:Int,m:Int) = s.monthBalance(ledger,y,m).outstanding
@@ -230,6 +230,8 @@ fun PaymentsScreen(vm: AppViewModel, onOpenSub: (String) -> Unit, embedded: Bool
 
             SectionCard(phrase("أرصدة المشتركين النشطين","Active subscriber balances")) {
                 DebtSummary(balances.values,fx)
+                    if(subs.any { it.historyMissing }) Text(phrase("الأرصدة غير مكتملة. حدّث أرشيف الدفعات.",
+                        "Balances incomplete. Refresh the payment archive."),color=Ui.Warn,fontSize=12.sp)
                 val pastCount = balances.values.count { it.past.isNotEmpty() }
                 if (pastCount>0) {
                     Text(phrase("مشتركون عليهم متأخرات","Subscribers with past balances")+" · "+pastCount,color=Ui.Warn)
