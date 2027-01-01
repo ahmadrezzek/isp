@@ -104,6 +104,8 @@ fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolea
                         }
                         if (annual.rows.isEmpty()) Text(phrase("لا توجد مقبوضات مسجّلة لهذه السنة.","No recorded receipts this year."),color=Ui.Muted)
                         if (scope!=SaleEntry.HOTSPOT) {
+                            if(customers.any { it.historyMissing }) Text(phrase("الأرصدة غير مكتملة. حدّث الأرشيف.",
+                                "Open balances incomplete. Refresh archive."),color=Ui.Warn,fontSize=12.sp)
                             val open = remember(customers,today,year) {
                                 customers.filterNot { it.disabled }.flatMap { it.dues(today).outstanding }
                                     .filter { it.period.year == year }

@@ -140,13 +140,15 @@ internal fun subscriberEditComment(raw:String,info:PayInfo):String {
     validateInfo(info)
     val old=CommentCodec.parse(raw)
     require(info.months==old.months && info.billingFrom==old.billingFrom){"Payment history must be changed through billing"}
-    val expected=normalized(info)
+    // A year can still carry unrelated tokens after the last paid/unpaid marker
+    // has been archived. Preserve that exact year key when checking the readback.
+    val expected=normalized(info).copy(months=old.months)
     val header=CommentCodec.encode(expected.copy(months=emptyMap()))
     val remaining=mutableListOf<String>()
     var plain=0
     for(part in raw.split('|').map{it.trim()}.filter{it.isNotEmpty()}) {
         when {
-            yearField.matches(part) || part.startsWith("bid:",true) || part.startsWith("aram-part:",true)->remaining.add(part)
+            yearField.matches(part) || part.startsWith("bid:",true) || part.startsWith("aram-part:",true) || part.startsWith("aram-arc:",true)->remaining.add(part)
             knownField.containsMatchIn(part)->Unit
             plain++>=2->remaining.add(part)
         }

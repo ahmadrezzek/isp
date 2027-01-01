@@ -55,6 +55,9 @@ object ServerApi {
         return data
     }
 
+    internal fun billingArchive(token:String,router:Int,body:JSONObject):JSONObject =
+        call("POST","/routers/$router/billing-archive",body,token)
+
     internal fun cloud(token:String,key:String,value:Any?=null,revision:Long?=null):JSONObject =
         if(value==null)call("GET","/account-cloud/$key",token=token)
         else call("POST","/account-cloud/$key",JSONObject().put("value",value)

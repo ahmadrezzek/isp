@@ -11,8 +11,7 @@ internal fun PayInfo.firstBillingMonth(current: YearMonth): YearMonth =
         entries.keys.filter { year in 1..9999 && it in 1..12 }.map { YearMonth.of(year,it) }
     }.minOrNull()?.coerceAtMost(current) ?: current
 
-internal fun anchorBackPayment(raw: String, year: Int, month: Int, today: LocalDate): String {
-    val info = CommentCodec.parse(raw)
+internal fun anchorBackPayment(raw: String, year: Int, month: Int, today: LocalDate, info: PayInfo = CommentCodec.parse(raw)): String {
     if (info.billingFrom != null) return raw
     val start = info.firstBillingMonth(YearMonth.from(today))
     if (YearMonth.of(year,month) >= start) return raw
@@ -35,9 +34,10 @@ internal data class Dues(
 /** The router marks are the source of truth. No rollover writes, duplicate ledger
  * entries or compounded balances. Keep USD partials independent of later plan changes. */
 internal fun Subscriber.dues(today: LocalDate): Dues {
+    if(historyMissing) return Dues(emptyList(),null,false,false,false)
     val now = YearMonth.from(today)
     fun charge(period: YearMonth): Charge {
-        val part = if (rawComment.contains("aram-part:")) partial(period.year,period.monthValue) else null
+        val part = if (rawComment.contains("aram-part:") || archivedComment?.contains("aram-part:")==true) partial(period.year,period.monthValue) else null
         return Charge(period, (part?.remaining ?: info.net)?.let { BigDecimal.valueOf(it) },
             if (part != null) "$" else info.currency)
     }

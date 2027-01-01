@@ -1,5 +1,10 @@
 package com.ispmanager.app.ui
 
+import com.ispmanager.app.data.ArchivePlan
+import com.ispmanager.app.data.BillingArchiveStore
+import com.ispmanager.app.data.archivePlan
+import com.ispmanager.app.data.archiveRef
+import com.ispmanager.app.data.withArchived
 import com.ispmanager.app.data.TrafficText
 import com.ispmanager.app.data.Exchange
 import com.ispmanager.app.data.CollectionInput
@@ -584,7 +589,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun cutoffList(): List<Pair<Subscriber, Int>> {
         val today = LocalDate.now()
         val grace = cutoffDays.value
-        return subscribers.value.filter { !it.disabled && payStatus(it.info).kind == PayKind.UNPAID }.mapNotNull { s ->
+        return subscribers.value.filter { !it.disabled && !it.historyMissing && payStatus(it.info).kind == PayKind.UNPAID }.mapNotNull { s ->
             if(runCatching{validateBillingHistory(s.rawComment)}.isFailure)return@mapNotNull null
             val late = com.ispmanager.app.data.cutoffLateDays(s.info,today) ?: return@mapNotNull null
             if (late >= grace) s to late else null
@@ -1131,6 +1136,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun archiveStore() = BillingArchiveStore(application,requireNotNull(session.token),
+        session.accountId.also { check(it>0) },requireNotNull(activeId.value))
+
+    /** Import and cleanup are separate, foreground-only actions. Never run them during sync. */
+    internal fun archivePayments(s:Subscriber,plan:ArchivePlan,clean:Boolean,onSuccess:()->Unit) =
+        exec(if(clean) phrase("تم التحقق وتنظيف التعليق","Comment cleaned and verified")
+             else phrase("تم حفظ السجل والتحقق منه","History saved and verified"),onSuccess) { a ->
+            val archive = archiveStore()
+            val router = requireNotNull(activeId.value)
+            val day = LocalDate.now()
+            check(plan == s.archivePlan(day.year))
+            requireSubscriberSnapshot(a,s)
+            val target = archive.target(a)
+            if(!clean) archive.save(target,plan.record)
+            val saved = archive.verify(target,plan.record)
+            if(!clean) return@exec
+            archive.backup(plan)
+            check(apiCache?.second===a && activeId.value==router && LocalDate.now().year==day.year)
+            check(target==archive.target(a))
+            requireSubscriberSnapshot(a,s)
+            val row = a.billingSecret(s.id,s.username)
+            val updated=plan.checkedComment(row.optString("comment"),saved)
+            check(apiCache?.second===a && activeId.value==router)
+            a.patchSecret(s.id,mapOf("comment" to updated))
+            check(a.billingSecret(s.id,s.username).optString("comment")==updated) {
+                phrase("لم يتأكد تعديل التعليق. حدّث المشترك قبل المتابعة.","Comment change unconfirmed. Refresh before continuing.")
+            }
+            if(apiCache?.second!==a)return@exec
+            offerUndo(phrase("أرشفة الدفعات","Payment archive"),listOf(s),mapOf("comment" to updated))
+            load(a)
+        }
+
     private suspend fun load(a: RouterApi) {
         loadLock.lock()
         try { if(apiCache?.second===a) loadSnapshot(a) } finally { loadLock.unlock() }
@@ -1172,17 +1209,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             freeQueues.value = queues
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { /* queue access is optional */ }
         if (apiCache?.second !== a) return
+        val refs = secrets.mapNotNull { row ->
+            runCatching { archiveRef(row.optString("comment")) }.getOrNull()
+        }.toSet()
+        val archives = if (refs.isEmpty()) emptyMap() else archiveStore().load(a,refs)
+        if(apiCache?.second!==a)return
         events.value = eventLog.all()
         subscribers.value = secrets.map { o ->
             val name = o.optString("name")
             val act = active[name]
+            val raw = o.optString("comment")
+            val shadow = runCatching { archiveRef(raw)?.let { archives[it]?.shadow(raw) } }.getOrNull()
             Subscriber(
                 id = o.optString(".id"),
                 username = name,
                 profile = o.optString("profile"),
                 disabled = com.ispmanager.app.data.routerBoolean(o.optString("disabled"))==true,
-                rawComment = o.optString("comment"),
-                info = CommentCodec.parse(o.optString("comment")).let { i ->
+                rawComment = raw, archivedComment = shadow,
+                info = CommentCodec.parse(raw).withArchived(shadow.orEmpty()).let { i ->
                     // The price belongs to the package: it wins over any fee typed in the comment.
                     prices[o.optString("profile")]?.let { pr -> i.copy(fee = pr.price,currency=pr.currency) } ?: i
                 },
@@ -1520,14 +1564,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val raw=row.optString("comment")
         validateBillingHistory(raw)
         val profile=row.optString("profile")
-        val info=CommentCodec.parse(raw).let { i -> prices[profile]?.let { i.copy(fee=it.price,currency=it.currency) } ?: i }
+        check(!s.historyMissing && raw==s.rawComment) {
+            phrase("حدّث بيانات المشترك وتأكد من تحميل أرشيف الدفع.","Refresh the subscriber and load the payment archive.")
+        }
+        val info=CommentCodec.parse(raw).withArchived(s.archivedComment.orEmpty()).let { i -> prices[profile]?.let { i.copy(fee=it.price,currency=it.currency) } ?: i }
         // Duplicate taps never create another sale. Do not overwrite a newer state from another screen.
         if(info.isPaid(year,month)==paid)return null
         check(raw==s.rawComment && profile==s.profile && row.optBoolean("disabled")==s.disabled) {
             phrase("تغير سجل المشترك؛ حدّث البيانات قبل الدفع.","Subscriber record changed; refresh before payment.")
         }
         val current=s.copy(rawComment=raw,info=info,profile=profile,disabled=row.optBoolean("disabled"))
-        val partial = partialMonth(raw,year,month)
+        val partial = partialMonth(raw,year,month) ?: s.archivedComment?.let { partialMonth(it,year,month) }
         val base = if(billingIdentity(raw)==null && !ledger.hasLegacyPayments(s.username))
             runCatching { withBillingIdentity(raw) }.getOrDefault(raw) else raw
         val key=broadbandKey(base,s.username,year,month)
@@ -1559,7 +1606,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val open = if(next!=null && amount!=null && next.amount < amount) PartialMonth(amount,next.amount) else null
         val today = LocalDate.now()
         fun change(source:String):String {
-            val anchored = com.ispmanager.app.data.anchorBackPayment(source,year,month,today)
+            val anchored = com.ispmanager.app.data.anchorBackPayment(source,year,month,today,info)
             val result = if (paid) collectionComment(anchored,year,month,open)
                 else com.ispmanager.app.data.paymentComment(anchored,year,month,false)
             require(com.ispmanager.app.data.commentFits(result,raw)) {
