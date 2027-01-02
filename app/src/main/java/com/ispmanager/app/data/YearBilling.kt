@@ -18,6 +18,27 @@ internal fun anchorBackPayment(raw: String, year: Int, month: Int, today: LocalD
     return listOf(raw.trim(), "aram-from:$start").filter { it.isNotEmpty() }.joinToString(" | ")
 }
 
+/** Correct a historical marker without recording a receipt or deleting a cash entry.
+ * An inferred overdue month is still unmarked until the first explicit tap. */
+internal fun Subscriber.previousMonthMark(year: Int, month: Int, today: LocalDate): PendingPayment {
+    require(year in 1 until today.year && month in 1..12 && !historyMissing)
+    validateBillingHistory(rawComment)
+    val original = CommentCodec.parse(rawComment).withArchived(archivedComment.orEmpty())
+    require(original.months == info.months && original.billingFrom == info.billingFrom)
+    require(partialMonth(rawComment, year, month) == null &&
+        archivedComment?.let { partialMonth(it, year, month) } == null)
+    val markPaid = original.isPaid(year, month) == false
+    val anchored = anchorBackPayment(rawComment, year, month, today, original)
+    val updated = paymentComment(anchored, year, month, markPaid)
+    require(commentFits(updated, rawComment)) {
+        tr("Payment history exceeds comment capacity; review subscriber comment")
+    }
+    val after = CommentCodec.parse(updated).withArchived(archivedComment.orEmpty())
+    require(after.months == original.withMonth(year, month, markPaid).months)
+    return PendingPayment(id, username, broadbandKey(rawComment, username, year, month),
+        rawComment, updated, beforeEntry = null, afterEntry = null)
+}
+
 internal data class Charge(val period: YearMonth, val amount: BigDecimal?, val currency: String)
 internal data class Dues(
     val past: List<Charge>,

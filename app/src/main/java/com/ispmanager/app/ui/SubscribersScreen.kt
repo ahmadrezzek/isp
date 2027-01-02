@@ -63,6 +63,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
     val fx by vm.exchange.collectAsStateWithLifecycle()
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
+    val readIssue by vm.subscriberReadIssue.collectAsStateWithLifecycle()
     val conn = vm.activeConn()
     val today = billingToday()
     val arrears = remember(subs,today) {
@@ -79,6 +80,9 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
     var dialog by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
 
+    // Use the same active, readable accounts as the dashboard for this filter.
+    fun unpaid(s: Subscriber) = !s.disabled && !s.historyMissing && payStatus(s.info, today).kind == PayKind.UNPAID
+
     fun matches(s: Subscriber): Boolean {
         val q = query.trim().lowercase()
         val textOk = q.isEmpty() ||
@@ -92,7 +96,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
             Filter.All -> true
             Filter.Online -> s.online
             Filter.Offline -> !s.online && !s.disabled
-            Filter.Unpaid -> payStatus(s.info).kind == PayKind.UNPAID
+            Filter.Unpaid -> unpaid(s)
             Filter.Past -> s.id in arrears
             Filter.Disabled -> s.disabled
         }
@@ -102,7 +106,7 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
         Filter.All -> subs.size
         Filter.Online -> subs.count { it.online }
         Filter.Offline -> subs.count { !it.online && !it.disabled }
-        Filter.Unpaid -> subs.count { payStatus(it.info).kind == PayKind.UNPAID }
+        Filter.Unpaid -> subs.count { unpaid(it) }
         Filter.Past -> arrears.size
         Filter.Disabled -> subs.count { it.disabled }
     }
@@ -156,6 +160,15 @@ fun SubscribersScreen(vm: AppViewModel, onOpen: (String) -> Unit, onAdd: () -> U
                 }
             }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            readIssue?.let { issue ->
+                Text(
+                    if (issue == SubscriberReadIssue.Network)
+                        phrase("تعذّر تحديث المشتركين. سنعيد المحاولة تلقائيًا.", "Subscriber update failed. Retrying automatically.")
+                    else phrase("تعذّر تحديث المشتركين. تحقق من الاتصال والصلاحيات ثم حدّث القائمة.",
+                        "Subscriber update failed. Check access and refresh the list."),
+                    color = Ui.Warn, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+            }
 
             if (conn == null) {
                 Text(

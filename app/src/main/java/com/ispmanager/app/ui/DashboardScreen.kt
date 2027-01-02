@@ -154,6 +154,7 @@ fun DashboardScreen(
     val dateText = today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale(language.code)))
 
     val updated by vm.lastRefresh.collectAsStateWithLifecycle()
+    val subscriberIssue by vm.subscriberReadIssue.collectAsStateWithLifecycle()
     androidx.compose.material3.pulltorefresh.PullToRefreshBox(
         isRefreshing=loading,
         onRefresh={ if(connected){ if(!loading){ manual.intValue++;vm.refresh() } } else vm.retryRoute.value++ },
@@ -214,10 +215,10 @@ fun DashboardScreen(
                     }
                     Row(verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
-                            Text(phrase("آخر تحديث ","Updated ")+(updated?.let {
+                            Text(phrase("تحديث المشتركين ","Subscribers updated ")+(updated?.let {
                                 java.text.SimpleDateFormat("HH:mm:ss",Locale.getDefault()).format(java.util.Date(it))
                             } ?: "—"),fontSize=12.sp,color=Ui.Muted)
-                            if(updated==null || System.currentTimeMillis()-(updated ?: 0L) !in 0L..90_000L)
+                            if(subscriberIssue != null || updated==null || System.currentTimeMillis()-(updated ?: 0L) !in 0L..90_000L)
                                 Text("Subscriber data may be stale",fontSize=12.sp,color=Ui.Warn)
                         }
                         Diagnostics(vm)

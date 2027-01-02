@@ -17,6 +17,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.ispmanager.app.MainActivity
 import com.ispmanager.app.data.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
 
 private val modes=listOf("Automatic connection","Local network only","VPN only")
 
@@ -25,13 +26,24 @@ fun ConnectionBadge(vm:AppViewModel) {
     val state by vm.routeState.collectAsStateWithLifecycle()
     var details by remember { mutableStateOf(false) }
     val c=vm.activeConn() ?: return
-    val color=when(state){"Local network"->Ui.Good;"Connected via VPN"->Color(0xff3185ee);"Connecting…"->Color(0xffcf8700);else->Ui.Bad}
+    val issue by vm.subscriberReadIssue.collectAsStateWithLifecycle()
+    val dashboardError by vm.dashError.collectAsStateWithLifecycle()
     val latency by vm.routerLatencyMs.collectAsStateWithLifecycle()
+    val routed = state == "Local network" || state == "Connected via VPN"
+    val degraded = routed && (issue != null || dashboardError != null)
+    val label = if (degraded) phrase("تحديث غير مكتمل", "Update incomplete") else tr(state)
+    val color = when {
+        degraded || state == "Connecting…" -> Ui.Warn
+        state == "Local network" -> Ui.Good
+        state == "Connected via VPN" -> Color(0xff3185ee)
+        else -> Ui.Bad
+    }
     OutlinedButton(onClick={details=true}) {
         Column {
-            Text("● "+tr(state),color=color)
-            if(state=="Local network" || state=="Connected via VPN")
-                latency?.let { Text("Ping · "+it+" ms",color=Ui.Muted) }
+            Text("● " + label, color = color)
+            if (routed && !degraded) latency?.let {
+                Text(phrase("الاستجابة", "Response") + " · " + it + " ms", color = Ui.Muted)
+            }
         }
     }
     val mode = vm.routeMode.collectAsStateWithLifecycle().value
@@ -42,6 +54,7 @@ fun ConnectionBadge(vm:AppViewModel) {
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text(c.name)
                 Text(tr(state),color=color)
+                if (degraded) Text(label, color = color)
                 val address=when(state){
                     "Local network"->c.host
                     "Connected via VPN"->c.tunnelHost.orEmpty()
@@ -73,13 +86,31 @@ fun RouteMonitor(vm:AppViewModel) {
     val mode = vm.routeMode.collectAsStateWithLifecycle().value
     val retry = vm.retryRoute.collectAsStateWithLifecycle().value
     var permissionAsked by remember(c.id,mode,retry){ mutableStateOf(false) }
+    // A valid local route can outlive a failed subscriber request. Recover even on
+    // the subscriber screen, without restarting the session or replaying a write.
+    LaunchedEffect(c, mode, retry, owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            vm.subscriberReadIssue.collect { issue ->
+                if (issue == SubscriberReadIssue.Network) {
+                    var pause = 5_000L
+                    while (vm.subscriberReadIssue.value == SubscriberReadIssue.Network) {
+                        delay(pause)
+                        if (!vm.loading.value && vm.subscriberReadIssue.value == SubscriberReadIssue.Network) {
+                            vm.refreshQuiet()
+                            pause = (pause * 2).coerceAtMost(30_000L)
+                        }
+                    }
+                }
+            }
+        }
+    }
     LaunchedEffect(c,mode,retry,owner) {
         val cm=ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val session=try { withContext(Dispatchers.IO){Session(ctx)} } catch(e:CancellationException){throw e} catch(_:Exception){vm.routeState.value="Disconnected";return@LaunchedEffect}
         val pin=c.certFingerprint.orEmpty()
         suspend fun probe(target:RouterConn, reportUnreachable:Boolean=false, binding:RouterConn=c):Boolean {
             return try {
-                val actual=RouterApi(target,4,2).identity().serial
+                val actual=RouterApi(target,4,2,retryReads=false).identity().serial
                 val known=session.knownBoard(pin)
                 if(known!=null && !known.equals(actual,true)) false
                 else if(!withContext(Dispatchers.IO){session.permitsRouter(binding,actual)}) false else {
