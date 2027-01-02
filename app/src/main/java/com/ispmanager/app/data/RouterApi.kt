@@ -1,12 +1,15 @@
 package com.ispmanager.app.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import okhttp3.ConnectionPool
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -63,6 +66,10 @@ class PinningTrustManager(private val pinned: String?) : X509TrustManager {
     }
 }
 
+// Synchronous OkHttp calls bypass the dispatcher limit. Share the phone's budget
+// between dashboards, route probes and monitors, separate from RouterOS max-sessions.
+private val routerRequests = Semaphore(5)
+
 /** Thin wrapper over the RouterOS v7 REST API (/rest). */
 class RouterApi(
     private val conn: RouterConn,
@@ -70,7 +77,8 @@ class RouterApi(
     readSeconds: Long = 20,
     connectSeconds: Long = 8,
     private val routeCurrent: () -> Boolean = { true },
-    private val allowPlainHttp:Boolean=false
+    private val allowPlainHttp:Boolean=false,
+    private val retryReads: Boolean = true
 ) {
     private val trust = PinningTrustManager(conn.certFingerprint)
     private val base = "${if (conn.useHttps) "https" else "http"}://${conn.host}:${conn.port}/rest"
@@ -81,7 +89,7 @@ class RouterApi(
     fun connection(): RouterConn = conn
     internal fun ensureCurrentRoute(){if(!routeCurrent())throw kotlinx.coroutines.CancellationException("Router route changed")}
 
-    private val client: OkHttpClient = OkHttpClient.Builder().apply {
+    @Volatile private var client: OkHttpClient = OkHttpClient.Builder().apply {
         followRedirects(false)
         // Router writes may have succeeded before the connection dropped. Never replay them automatically.
         retryOnConnectionFailure(false)
@@ -98,14 +106,25 @@ class RouterApi(
 
     private val json = "application/json".toMediaType()
 
-    // Synchronous OkHttp execute() calls do not use Dispatcher.maxRequestsPerHost.
-    // Bound in-flight work on this router client without opening idle sessions.
-    private val requestSlots = Semaphore(REST_SESSION_LIMIT)
+    /** Retire stale pooled sockets without cancelling other in-flight requests. */
+    @Synchronized private fun retire(failed: OkHttpClient) {
+        if (client !== failed) return
+        client = failed.newBuilder().connectionPool(ConnectionPool()).build()
+        failed.connectionPool.evictAll()
+    }
 
-    internal suspend fun call(method: String, path: String, body: JSONObject? = null): String =
-        requestSlots.withPermit { executeRequest(method, path, body) }
+    internal suspend fun call(method: String, path: String, body: JSONObject? = null): String {
+        try {
+            return routerRequests.withPermit { executeRequest(method, path, body, retry = false) }
+        } catch (e: RouterUnreachable) {
+            // No replay of a mutation, HTTP rejection, TLS problem or cancelled request.
+            if (method != "GET" || !retryReads || e.cause is javax.net.ssl.SSLException) throw e
+            delay(250)
+            return routerRequests.withPermit { executeRequest(method, path, body, retry = true) }
+        }
+    }
 
-    private suspend fun executeRequest(method: String, path: String, body: JSONObject?): String =
+    private suspend fun executeRequest(method: String, path: String, body: JSONObject?, retry: Boolean): String =
         withContext(Dispatchers.IO) {
             // A route change invalidates this API instance; no subsequent writes may use it.
             ensureCurrentRoute()
@@ -121,21 +140,27 @@ class RouterApi(
                 .header("Authorization", Credentials.basic(conn.username, conn.password))
                 .method(method, requestBody)
                 .build()
+            val transport = client
+            val requestCall = transport.newCall(request)
+            if (retry) requestCall.timeout().timeout(6, TimeUnit.SECONDS)
+            fun send(): String = requestCall.execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) throw RouterException(errorText(response.code, text), response.code,setupEndpoint(path))
+                text
+            }
             try {
-                client.newCall(request).execute().use { response ->
-                    val text = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) throw RouterException(errorText(response.code, text), response.code,setupEndpoint(path))
-                    text
+                if (method != "GET") send() else suspendCancellableCoroutine<String> { result ->
+                    result.invokeOnCancellation { requestCall.cancel() }
+                    result.resumeWith(runCatching { send() })
                 }
-            } catch (e: RouterException) {
-                throw e
             } catch (e: IOException) {
+                if (!requestCall.isCanceled()) retire(transport)
                 val fp=trust.seen
                 if(conn.useHttps && fp!=null && !certificatePinMatches(conn.certFingerprint,fp))
                     throw VerifyHttps(conn.host,conn.port,fp,conn.certFingerprint)
                 if(conn.useHttps && e is javax.net.ssl.SSLException && (fp!=null || !conn.certFingerprint.isNullOrBlank()))
                     throw RouterTlsFailure(tr("Router TLS verification failed. Check the certificate and device clock."))
-                throw RouterUnreachable(tr("Cannot reach the router: %s", e.message ?: e.javaClass.simpleName))
+                throw RouterUnreachable(tr("Cannot reach the router: %s", e.message ?: e.javaClass.simpleName)).also { it.initCause(e) }
             }
         }
 

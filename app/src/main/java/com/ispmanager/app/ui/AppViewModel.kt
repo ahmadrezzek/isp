@@ -23,6 +23,7 @@ import com.ispmanager.app.data.usdPrice
 import com.ispmanager.app.data.routerBatch
 import com.ispmanager.app.data.routerRead
 import com.ispmanager.app.data.PendingPayment
+import com.ispmanager.app.data.previousMonthMark
 import com.ispmanager.app.data.PaymentResolution
 import com.ispmanager.app.data.paymentResolution
 import com.ispmanager.app.data.SalesStore
@@ -170,6 +171,8 @@ data class CardSpec(
 /** The cards of one batch before they exist on the router: the chosen settings, the batch label and (name, password) pairs. */
 data class CardDraft(val spec: CardSpec, val batch: String, val codes: List<Pair<String, String>>,val routerKey:String)
 
+internal enum class SubscriberReadIssue { Network, Other }
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = ConnectionStore(app)
     private val appPrefs = AppPrefs(app)
@@ -274,6 +277,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var wanSampleAt=0L
     val routerLatencyMs=MutableStateFlow<Long?>(null)
     val lastRefresh=MutableStateFlow<Long?>(null)
+    internal val subscriberReadIssue = MutableStateFlow<SubscriberReadIssue?>(null)
     val netwatchKnown=MutableStateFlow(false)
     private val loadLock=kotlinx.coroutines.sync.Mutex()
     private val operationLock=kotlinx.coroutines.sync.Mutex()
@@ -313,6 +317,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         resetWan()
         netwatchKnown.value=false
         lastRefresh.value=null
+        subscriberReadIssue.value = null
         monitor.value=emptyMap()
         monitorGateway.value=null
         gatewayAt=0L
@@ -1309,7 +1314,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun load(a: RouterApi) {
         loadLock.lock()
-        try { if(apiCache?.second===a) loadSnapshot(a) } finally { loadLock.unlock() }
+        try {
+            if (apiCache?.second === a) loadSnapshot(a)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (apiCache?.second === a) {
+                subscriberReadIssue.value = if (e is com.ispmanager.app.data.RouterUnreachable &&
+                    e.cause !is javax.net.ssl.SSLException) SubscriberReadIssue.Network else SubscriberReadIssue.Other
+            }
+            throw e
+        } finally { loadLock.unlock() }
     }
 
     private suspend fun loadSnapshot(a: RouterApi) {
@@ -1323,6 +1338,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 profiles.value = packages
                 subscribers.value = rows
                 lastRefresh.value = System.currentTimeMillis()
+                subscriberReadIssue.value = null
             }
         )
         if (apiCache?.second !== a) return
@@ -2020,6 +2036,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reloadSectorReports() { sectorReports.value = sectorStore.all() }
 
+    /** A history correction changes only the explicit month marker. Use the same
+     * readback and undo journal as collections, with both sale entries absent. */
+    internal fun markPreviousMonth(s: Subscriber, year: Int, month: Int) {
+        if (loading.value) return
+        exec { a ->
+            loadLock.lock()
+            try {
+                a.ensureCurrentRoute()
+                val ledger = salesStore
+                check(ledger.pendingPayment() == null) {
+                    phrase("راجع الدفعة المعلّقة في المبيعات أولًا.", "Review the pending payment in Sales first.")
+                }
+                requireSubscriberSnapshot(a, s)
+                a.ensureCurrentRoute()
+                val change = s.previousMonthMark(year, month, LocalDate.now())
+                check(ledger.paymentEntry(change.key) == null) {
+                    phrase("لهذا الشهر دفعة مسجلة. راجعها قبل تغيير حالته.",
+                        "A receipt exists for this month. Review it before changing its status.")
+                }
+                executePayment(a, ledger, change)
+                a.ensureCurrentRoute()
+                val paid = s.info.isPaid(year, month) == false
+                val updated = change.afterComment
+                val from = CommentCodec.parse(updated).billingFrom
+                subscribers.value = subscribers.value.map { row ->
+                    if (row.id == s.id && row.username == s.username && row.rawComment == change.beforeComment)
+                        row.copy(rawComment = updated, info = row.info.withMonth(year, month, paid).copy(billingFrom = from))
+                    else row
+                }
+                val label = phrase("تعديل حالة الشهر", "Month status") + " $month/$year"
+                undo.value = UndoAction(label, snap(listOf(s)),
+                    mapOf(s.id to PaymentBefore(change.key, null, updated, null)))
+                message.value = label + " · " + tr(if (paid) "paid" else "unpaid")
+            } finally { loadLock.unlock() }
+        }
+    }
+
     internal fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean,
         input: CollectionInput? = null, onSettled: () -> Unit = {}) = exec(tr("Payment updated")) { a ->
         val ledger=salesStore
@@ -2411,7 +2464,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     suspend fun loadDashboard() {
-        dashError.value=null
         resetWan()
         dashTick=0
         tickDashboard()
@@ -2468,7 +2520,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             dashError.value=when((e as? com.ispmanager.app.data.RouterException)?.code){
                 401->tr("Wrong username or password (401).")
                 403->tr("This user has no permission for that action (403).")
-                else->phrase("تعذر تحديث بيانات الراوتر. سنحاول مجدداً تلقائياً.","Could not refresh router data. Retrying automatically.")
+                else->phrase("تعذّر تحديث حالة الراوتر. سنعيد المحاولة تلقائيًا.","Router status update failed. Retrying automatically.")
             }
         }
         dashTick++
@@ -2667,6 +2719,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         archiveBatch.value = null
         routerLatencyMs.value=null
         lastRefresh.value=null
+        subscriberReadIssue.value = null
         netwatchKnown.value=false
         monitor.value=emptyMap()
         monitorGateway.value=null

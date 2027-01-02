@@ -2,6 +2,7 @@ package com.ispmanager.app.ui
 
 import com.ispmanager.app.data.display
 import com.ispmanager.app.data.partial
+import com.ispmanager.app.data.monthSale
 import com.ispmanager.app.data.dues
 import com.ispmanager.app.data.balanceText
 
@@ -73,6 +74,9 @@ private val MONTHS = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Au
 fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () -> Unit) {
     val subs by vm.subscribers.collectAsStateWithLifecycle()
     val profiles by vm.profiles.collectAsStateWithLifecycle()
+    val busy by vm.loading.collectAsStateWithLifecycle()
+    val sales by vm.sales.collectAsStateWithLifecycle()
+    val ledger = remember(sales) { sales.associateBy { it.id } }
     val dishes by vm.dishes.collectAsStateWithLifecycle()
     val sectors by vm.sectors.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -331,7 +335,7 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f)
                     )
-                    androidx.compose.material3.Surface(color = payBg, shape = RoundedCornerShape(50)) {
+                    if (yearShown == today.year) androidx.compose.material3.Surface(color = payBg, shape = RoundedCornerShape(50)) {
                         Text(
                             pay.label,
                             color = payFg,
@@ -345,7 +349,8 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                 for (rowStart in 0 until 12 step 6) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         for (m in rowStart + 1..rowStart + 6) {
-                            val paid = s.info.isPaid(yearShown, m) ?: false.takeIf { yearOpen.any { it.period.monthValue == m } }
+                            val recorded = s.info.isPaid(yearShown, m)
+                            val paid = recorded ?: false.takeIf { yearOpen.any { it.period.monthValue == m } }
                             val partial = s.partial(yearShown,m)
                             val (fg, bg) = when (paid) {
                                 true -> Ui.Good to Ui.GoodBg
@@ -356,13 +361,28 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                                 modifier = Modifier
                                     .weight(1f)
                                     .background(bg, RoundedCornerShape(10.dp))
-                                    .clickable { if(paid == true) reverse=Triple(s,yearShown,m) else collect=Triple(s,yearShown,m) }
+                                    .clickable(enabled = !busy) {
+                                        when {
+                                            yearShown < today.year && partial != null ->
+                                                vm.message.value = phrase("دفعة جزئية محفوظة. استخدم تحصيل المتبقي.",
+                                                    "Installment protected. Use Collect balance.")
+                                            yearShown < today.year -> vm.markPreviousMonth(s, yearShown, m)
+                                            paid == true -> reverse = Triple(s, yearShown, m)
+                                            else -> collect = Triple(s, yearShown, m)
+                                        }
+                                    }
                                     .padding(vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(MONTHS[m - 1], color = fg, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 Text(
-                                    if (partial != null) phrase("جزئي","Part") else when (paid) { true -> "paid"; false -> "unpaid"; null -> "-" },
+                                    when {
+                                        partial != null -> phrase("جزئي", "Part")
+                                        yearShown < today.year && recorded == null && paid == false -> phrase("مستحق", "Due")
+                                        paid == true -> "paid"
+                                        paid == false -> "unpaid"
+                                        else -> "-"
+                                    },
                                     color = fg,
                                     fontSize = 11.sp,
                                     textAlign = TextAlign.Center
@@ -371,7 +391,21 @@ fun DetailScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: () ->
                         }
                     }
                 }
-                Text(phrase("اضغط الشهر لتحصيل دفعة أو إلغاء السداد.","Tap a month to collect a payment or reverse settlement."), color=Ui.Muted,fontSize=12.sp)
+                if (yearShown < today.year) {
+                    Text(phrase("اضغط الشهر الفارغ أو المستحق لتعليمه غير مدفوع، ثم اضغطه ثانية لتعليمه مدفوعًا. لا تتغيّر المبيعات. للقبض استخدم تحصيل المتبقي.",
+                        "Tap an unmarked or due month to mark it unpaid, then tap again to mark it paid. Sales stay unchanged. Use Collect balance to record cash."),
+                        color = Ui.Muted, fontSize = 12.sp)
+                    // A real receipt can only be removed by the explicit, confirmed reversal.
+                    for (m in 1..12) {
+                        if (s.info.isPaid(yearShown, m) == true && s.monthSale(ledger, yearShown, m) != null) {
+                            TextButton(enabled = !busy, onClick = { reverse = Triple(s, yearShown, m) }) {
+                                Text(phrase("مراجعة إلغاء السداد", "Review payment reversal") + " · $m/$yearShown")
+                            }
+                        }
+                    }
+                } else {
+                    Text(phrase("اضغط الشهر لتحصيل دفعة أو إلغاء السداد.","Tap a month to collect a payment or reverse settlement."), color=Ui.Muted,fontSize=12.sp)
+                }
                 yearOpen.forEach { charge ->
                     val m = charge.period.monthValue
                     if (charge.period < java.time.YearMonth.from(today) || s.partial(yearShown,m)!=null) {
