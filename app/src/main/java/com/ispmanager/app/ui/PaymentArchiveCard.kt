@@ -31,9 +31,9 @@ internal fun PaymentArchiveCard(vm:AppViewModel,s:Subscriber,year:Int) {
         else if (s.paymentBook!=null) Text(phrase("سجل الدفعات محفوظ على الخادم.","Payments saved on server."),color=Ui.Good)
         return
     }
-    var preview by remember(router,s.id,plan) { mutableStateOf(false) }
-    var verified by remember(router,s.id,plan) { mutableStateOf(false) }
-    var confirm by remember(router,s.id,plan) { mutableStateOf(false) }
+    var preview by remember(router,s.id,plan.source,plan.record,plan.cleaned) { mutableStateOf(false) }
+    var verified by remember(router,s.id,plan.source,plan.record,plan.cleaned) { mutableStateOf(false) }
+    var confirm by remember(router,s.id,plan.source,plan.record,plan.cleaned) { mutableStateOf(false) }
     SectionCard(phrase("ترحيل الدفعات إلى الخادم","Migrate payments")) {
         val entries=plan.record.entries
         Text(phrase("يشمل جميع السنوات والإيصالات المتوفرة على هذا الهاتف.",
@@ -65,8 +65,8 @@ internal fun PaymentArchiveCard(vm:AppViewModel,s:Subscriber,year:Int) {
                     OutlinedButton(enabled=!busy,onClick={confirm=true},modifier=Modifier.fillMaxWidth()) {
                         Text(phrase("تنظيف علامات الدفع لكل السنوات","Clean up all payment markers"),color=Ui.Warn)
                     }
-                } else Text(phrase("لا توجد مساحة لمرجع الأرشيف. لن يُعدّل التعليق.",
-                    "No room for the archive reference. Comment unchanged."),color=Ui.Warn)
+                } else Text(phrase("تعذّر التحقق من طول التعليق. لن يتغيّر.",
+                    "Comment length check failed. No change."),color=Ui.Warn)
             }
         }
     }

@@ -70,6 +70,8 @@ class SalesStore private constructor(context: Context, router:String?) {
 
     // A projection for the existing sales screens, never the authority for a cloud payment.
     // Preserve the original ledger before the first projection and never change hotspot sales.
+    internal fun serverSubjects():Set<String> = prefs.getStringSet("server_subjects",null).orEmpty().toSet()
+
     internal fun projectBooks(rows:List<Subscriber>):List<SaleEntry> = synchronized(lock) {
         val all=readStrict()
         if (readPending()!=null) return@synchronized all
@@ -86,10 +88,15 @@ class SalesStore private constructor(context: Context, router:String?) {
             }
         }
         val next=mapped.values.toList()
-        if(next!=all) {
-            val edit=prefs.edit()
-            if(!prefs.contains("before_server_payments")) edit.putString("before_server_payments",encodeEntries(all))
-            commit(edit.putString("entries",encodeEntries(next)))
+        val known=serverSubjects()
+        val subjects=known+rows.mapNotNull{it.paymentBook?.subject}
+        if(next!=all || subjects!=known) {
+            val edit=prefs.edit().putStringSet("server_subjects",subjects)
+            if(next!=all){
+                if(!prefs.contains("before_server_payments")) edit.putString("before_server_payments",encodeEntries(all))
+                edit.putString("entries",encodeEntries(next))
+            }
+            commit(edit)
         }
         next
     }

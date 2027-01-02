@@ -65,6 +65,15 @@ class PaymentBookTest {
         assertTrue(runCatching { s.copy(billingUnavailable=true).initialBook(emptyMap()) }.isFailure)
     }
 
+    @Test fun copiedReferenceCannotImportAnotherCustomersHistory(){
+        val original=BillingArchive(paymentSubject(raw,"user"),"2026-01=P")
+        assertTrue(original.belongsTo(raw,"renamed"))
+        assertFalse(original.belongsTo(raw.replace("1234567890abcdef","abcdef1234567890"),"other"))
+        val legacy=BillingArchive(paymentSubject("","user"),"2026-03=U")
+        assertTrue(legacy.belongsTo(raw,"user"))
+        assertFalse(legacy.belongsTo(raw,"other"))
+    }
+
     @Test fun oldArchiveAndPartialSurviveVerifiedCleanup(){
         val old=BillingArchive(paymentSubject(raw,"user"),"2025-03=P;2025-04=15/5")
         val text=raw+" | aram-arc:"+old.ref+" | aram-part:2026-12=10/3 | aram-from:2026-11"

@@ -54,7 +54,9 @@ internal suspend fun RouterApi.readRouterSnapshot(
             val name = row.optString("name")
             val session = active[name]
             val raw = row.optString("comment")
-            val shadow = runCatching { ref?.let { archives[it]?.shadow(raw) } }.getOrNull()
+            val shadow = runCatching { ref?.let {
+                archives[it]?.takeIf { record -> record.belongsTo(raw,name) }?.shadow(raw)
+            } }.getOrNull()
             val profile = row.optString("profile")
             val info = CommentCodec.parse(raw).withArchived(shadow.orEmpty())
             Subscriber(

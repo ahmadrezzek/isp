@@ -8,27 +8,21 @@ import com.ispmanager.app.data.previewArchive
 import com.ispmanager.app.data.runArchivePass
 import com.ispmanager.app.data.ArchivePlan
 import com.ispmanager.app.data.BillingArchiveStore
-import com.ispmanager.app.data.archivePlan
 import com.ispmanager.app.data.readRouterSnapshot
 import com.ispmanager.app.data.raiseRestSessionLimit
-import com.ispmanager.app.data.withArchived
 import com.ispmanager.app.data.TrafficText
 import com.ispmanager.app.data.Exchange
 import com.ispmanager.app.data.CollectionInput
 import com.ispmanager.app.data.PartialMonth
 import com.ispmanager.app.data.dollarCollection
-import com.ispmanager.app.data.partialMonth
-import com.ispmanager.app.data.collectionComment
 import com.ispmanager.app.data.usdPrice
 import com.ispmanager.app.data.routerBatch
 import com.ispmanager.app.data.routerRead
-import com.ispmanager.app.data.PendingPayment
 import com.ispmanager.app.data.PaymentBook
 import com.ispmanager.app.data.PaymentClient
 import com.ispmanager.app.data.paymentSubject
 import com.ispmanager.app.data.bookForWrite
 import com.ispmanager.app.data.initialBook
-import com.ispmanager.app.data.partial
 import com.ispmanager.app.data.serverPlan
 import com.ispmanager.app.data.expectedBook
 import kotlinx.coroutines.sync.withLock
@@ -1180,7 +1174,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if(!clean && s.paymentBook!=expected)client.save(s,requireNotNull(plan.book))
             check(client.read(listOf(s))[expected.subject]==expected)
             val saved=expected.archive()
-            if(!clean) return@exec
+            if(!clean) {
+                // Keep the verified revision available even if the user closes without cleaning.
+                loadLock.withLock {
+                    a.ensureCurrentRoute()
+                    subscribers.value=subscribers.value.map {
+                        if(it.id==s.id && it.username==s.username && it.rawComment==s.rawComment) expected.attach(it) else it
+                    }
+                }
+                return@exec
+            }
             archive.backup(plan)
             check(apiCache?.second===a && activeId.value==router && LocalDate.now().year==day.year)
             check(target==archive.target(a))
@@ -1355,7 +1358,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             },
             publish = { packages, rows ->
                 profiles.value = packages
-                subscribers.value = loadServerPayments(a,rows)
+                val joined=loadServerPayments(a,rows)
+                a.ensureCurrentRoute()
+                if(apiCache?.second===a)subscribers.value=joined
                 lastRefresh.value = System.currentTimeMillis()
                 subscriberReadIssue.value = null
             }
@@ -1684,7 +1689,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     throw BillingUnconfirmed(e.message ?: "تعذّر تأكيد الحفظ. حدّث الدفعات.")
                 }
             val updated=saved.attach(s)
-            subscribers.value=subscribers.value.map{ if(it.id==s.id && it.username==s.username) updated else it }
+            subscribers.value=subscribers.value.map{ if(it.id==s.id && it.username==s.username) {
+                if(it.rawComment==s.rawComment)saved.attach(it) else it.copy(billingUnavailable=true)
+            } else it }
             try {
                 val entries=withContext(Dispatchers.IO){ledger.projectBooks(listOf(updated))}
                 if(ledger===salesStore)sales.value=entries
@@ -1705,13 +1712,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val grouped=rows.groupBy { runCatching { paymentSubject(it.rawComment,it.username) }.getOrNull() }
             val unique=grouped.filter { it.key!=null && it.value.size==1 }.values.map{it.single()}
             val remote=client.read(unique)
+            val known=ledger.serverSubjects()
             val merged=withContext(Dispatchers.Default){
                 rows.map { row->
                     runCatching {
                         val key=paymentSubject(row.rawComment,row.username)
                         val book=remote.getValue(key)
                         validateBillingHistory(row.rawComment)
-                        if(book!=null)book.attach(row) else row
+                        if(book!=null)book.attach(row) else {
+                            check(key !in known)
+                            row
+                        }
                     }.getOrElse { row.copy(billingUnavailable=true) }
                 }
             }

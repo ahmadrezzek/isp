@@ -41,6 +41,10 @@ internal data class BillingArchive(val subject:String, val history:String) {
         require(history==parsed.entries.joinToString(";") { (m,v)->"$m=$v" })
         entries = parsed
     }
+    // Some old imports predate the subscriber id. A later receipt may have added one.
+    internal fun belongsTo(raw:String,user:String):Boolean =
+        subject==paymentSubject(raw,user) || subject==archiveDigest("user:$user")
+
     /** Local router marks always override an earlier archived version of that month. */
     fun shadow(raw:String):String {
         val live = CommentCodec.parse(raw)
