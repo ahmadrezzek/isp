@@ -58,7 +58,7 @@ internal fun Subscriber.dues(today: LocalDate): Dues {
     if(historyMissing) return Dues(emptyList(),null,false,false,false)
     val now = YearMonth.from(today)
     fun charge(period: YearMonth): Charge {
-        val part = if (rawComment.contains("aram-part:") || archivedComment?.contains("aram-part:")==true) partial(period.year,period.monthValue) else null
+        val part = if (paymentBook != null || rawComment.contains("aram-part:") || archivedComment?.contains("aram-part:")==true) partial(period.year,period.monthValue) else null
         return Charge(period, (part?.remaining ?: info.net)?.let { BigDecimal.valueOf(it) },
             if (part != null) "$" else info.currency)
     }

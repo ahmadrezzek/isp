@@ -36,6 +36,7 @@ import java.math.BigDecimal
 @Composable
 fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolean = false, only: String? = null) {
     val sales by vm.sales.collectAsStateWithLifecycle()
+    val subscribers by vm.subscribers.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val pending by vm.pendingBilling.collectAsStateWithLifecycle()
     val ledgerIssue by vm.salesLedgerIssue.collectAsStateWithLifecycle()
@@ -44,7 +45,7 @@ fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolea
     var tab by remember { mutableStateOf(0) }
     
     // Reading the cards records the ones used since the last visit.
-    LaunchedEffect(Unit) { vm.loadCards() }
+    LaunchedEffect(only) { vm.refreshSales(only) }
 
     val today = billingToday()
     val router by vm.activeId.collectAsStateWithLifecycle()
@@ -64,15 +65,18 @@ fun SalesScreen(vm: AppViewModel, onBack: (() -> Unit)? = null, embedded: Boolea
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(phrase("تُعرض الدفعات يوم قبضها بعملتها الفعلية، والبطاقات يوم أول استخدام.","Payments appear in the currency and on the date received. Cards count on first use."), color = Ui.Muted, fontSize = 12.sp)
+                    if(only!=SaleEntry.HOTSPOT && subscribers.any { it.historyMissing })
+                        Text(phrase("تعذّر تأكيد بعض الدفعات من الخادم. تظهر آخر مبيعات محفوظة على الهاتف.",
+                            "Some server records are unavailable. Showing the last sales saved on this phone."),color=Ui.Warn)
                     if(ledgerIssue)Text(if(ar)"تعذر قراءة دفتر التحصيل. الأرقام المعروضة قد تكون ناقصة؛ لم يتم حذف البيانات." else "Sales ledger could not be read. Displayed totals may be incomplete; data has not been deleted.",color=Ui.Bad)
                     pending?.let { name ->
                         Text(if(ar)"دفعة معلقة: $name. راجع حالة الراوتر قبل متابعة الدفعات." else "Pending payment: $name. Review the router state before continuing.",color=Ui.Bad)
-                        Text(if(ar)"المراجعة تقرأ الراوتر فقط: تؤكد النتيجة المطابقة أو تلغي الطلب إذا بقيت الحالة الأصلية." else "Review only reads the router: it confirms a matching result or clears the request if the original state remains.",color=Ui.Muted,fontSize=12.sp)
+                        Text(if(ar)"مراجعة العمليات القديمة تقرأ الراوتر فقط: تؤكد النتيجة المطابقة أو تلغي الطلب إذا بقيت الحالة الأصلية." else "Review only reads the router: it confirms a matching result or clears the request if the original state remains.",color=Ui.Muted,fontSize=12.sp)
                         OutlinedButton(onClick={vm.reviewPendingPayment()},enabled=!loading,modifier=Modifier.fillMaxWidth()){
                             Text(if(ar)"مراجعة الدفعة المعلقة" else "Review pending payment")
                         }
                     }
-                    OutlinedButton(onClick = { vm.loadCards() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Refresh") }
+                    OutlinedButton(onClick = { vm.refreshSales(only) }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("Refresh") }
                 }
             }
             if (tab==2) {

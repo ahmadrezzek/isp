@@ -92,7 +92,8 @@ internal fun partialMonth(raw: String, year: Int, month: Int): PartialMonth? {
 }
 
 internal fun Subscriber.partial(year: Int, month: Int) = runCatching {
-    partialMonth(rawComment,year,month) ?: archivedComment?.let { partialMonth(it,year,month) }
+    if (paymentBook != null) paymentBook.partial(year,month)
+    else partialMonth(rawComment,year,month) ?: archivedComment?.let { partialMonth(it,year,month) }
 }.getOrNull()
 
 internal fun collectionComment(raw: String, year: Int, month: Int, partial: PartialMonth?): String {

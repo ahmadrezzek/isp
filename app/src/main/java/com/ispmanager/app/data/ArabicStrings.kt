@@ -3,6 +3,9 @@ package com.ispmanager.app.data
 /** Arabic texts. The key is the English text used in the code; %s placeholders keep their order. */
 object ArabicStrings {
     val map: Map<String, String> = mapOf(
+        "Payment history exceeds comment capacity; review subscriber comment" to "السجل يتجاوز سعة تعليق المشترك. راجع التعليق.",
+        "Check the router key and certificate." to "تحقق من مفتاح الراوتر وشهادته.",
+        "%s subscribers have no monthly fee set, so they count as 0." to "%s مشترك بلا رسم شهري محدد، لذلك تُحسب رسومهم بصفر.",
         "Discard local draft?" to "تجاهل المسودة المحلية؟",
         "This only removes the saved preview. Cards already created on the router remain." to "سيُحذف ملف المعاينة المحلي فقط. تبقى البطاقات التي أُنشئت على الراوتر.",
         "Saved card draft requires review" to "مسودة البطاقات المحفوظة تحتاج مراجعة",

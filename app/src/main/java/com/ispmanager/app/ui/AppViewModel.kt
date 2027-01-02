@@ -8,22 +8,24 @@ import com.ispmanager.app.data.previewArchive
 import com.ispmanager.app.data.runArchivePass
 import com.ispmanager.app.data.ArchivePlan
 import com.ispmanager.app.data.BillingArchiveStore
-import com.ispmanager.app.data.archivePlan
 import com.ispmanager.app.data.readRouterSnapshot
 import com.ispmanager.app.data.raiseRestSessionLimit
-import com.ispmanager.app.data.withArchived
 import com.ispmanager.app.data.TrafficText
 import com.ispmanager.app.data.Exchange
 import com.ispmanager.app.data.CollectionInput
 import com.ispmanager.app.data.PartialMonth
 import com.ispmanager.app.data.dollarCollection
-import com.ispmanager.app.data.partialMonth
-import com.ispmanager.app.data.collectionComment
 import com.ispmanager.app.data.usdPrice
 import com.ispmanager.app.data.routerBatch
 import com.ispmanager.app.data.routerRead
-import com.ispmanager.app.data.PendingPayment
-import com.ispmanager.app.data.previousMonthMark
+import com.ispmanager.app.data.PaymentBook
+import com.ispmanager.app.data.PaymentClient
+import com.ispmanager.app.data.paymentSubject
+import com.ispmanager.app.data.bookForWrite
+import com.ispmanager.app.data.initialBook
+import com.ispmanager.app.data.serverPlan
+import com.ispmanager.app.data.expectedBook
+import kotlinx.coroutines.sync.withLock
 import com.ispmanager.app.data.PaymentResolution
 import com.ispmanager.app.data.paymentResolution
 import com.ispmanager.app.data.SalesStore
@@ -134,7 +136,7 @@ data class SubForm(
 data class SubSnap(val id: String, val username: String, val disabled: Boolean, val profile: String, val comment: String, val online: Boolean)
 
 private class BillingUnconfirmed(message:String):IllegalStateException(message)
-data class PaymentBefore(val key:String,val entry:com.ispmanager.app.data.SaleEntry?,val expectedComment:String,val expectedEntry:SaleEntry?)
+data class PaymentBefore(val before:PaymentBook,val after:PaymentBook,val settled:Boolean)
 data class UndoAction(val label: String, val snaps: List<SubSnap>,val payments:Map<String,PaymentBefore> = emptyMap(),val changes:Map<String,Map<String,String>> = emptyMap())
 
 /** One subscriber in the "top users right now" card. Speeds are bits per second. */
@@ -530,15 +532,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     val payment=u.payments[s.id]
                     if(payment!=null){
-                        val live=a.billingSecret(s.id,s.username)
-                        check(live.optString("comment")==payment.expectedComment) {
-                            phrase("تغير سجل المشترك بعد الدفعة؛ حدّث البيانات قبل التراجع.","Subscriber record changed after payment; refresh before undoing.")
-                        }
-                        check(ledger.paymentEntry(payment.key)==payment.expectedEntry) {
-                            phrase("تغير دفتر التحصيل؛ لا يمكن التراجع.","Sales ledger changed; cannot undo.")
-                        }
-                        executePayment(a,ledger,PendingPayment(s.id,s.username,payment.key,
-                            payment.expectedComment,s.comment,payment.expectedEntry,payment.entry))
+                        val row=subscribers.value.single { it.id==s.id && it.username==s.username }
+                        requireSubscriberSnapshot(a,row)
+                        check(!row.historyMissing && row.paymentBook==payment.after)
+                        val previous=payment.before.copy(revision=payment.after.revision,
+                            removed=payment.before.removed+(payment.after.receipts.keys-payment.before.receipts.keys))
+                        commitBook(a,row,previous,paymentClient(a))
                     } else {
                         val live=a.billingSecret(s.id,s.username)
                         guardPendingSubscriber(ledger,s.id)
@@ -1167,12 +1166,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val archive = archiveStore()
             val router = requireNotNull(activeId.value)
             val day = LocalDate.now()
-            check(plan == s.archivePlan(day.year))
+            check(plan == s.serverPlan(salesStore.confirmedLedger().associateBy{it.id}))
             requireSubscriberSnapshot(a,s)
             val target = archive.target(a)
-            if(!clean) archive.save(target,plan.record)
-            val saved = archive.verify(target,plan.record)
-            if(!clean) return@exec
+            val client=paymentClient(a,target)
+            val expected=plan.expectedBook(s)
+            if(!clean && s.paymentBook!=expected)client.save(s,requireNotNull(plan.book))
+            check(client.read(listOf(s))[expected.subject]==expected)
+            val saved=expected.archive()
+            if(!clean) {
+                // Keep the verified revision available even if the user closes without cleaning.
+                loadLock.withLock {
+                    a.ensureCurrentRoute()
+                    subscribers.value=subscribers.value.map {
+                        if(it.id==s.id && it.username==s.username && it.rawComment==s.rawComment) expected.attach(it) else it
+                    }
+                }
+                return@exec
+            }
             archive.backup(plan)
             check(apiCache?.second===a && activeId.value==router && LocalDate.now().year==day.year)
             check(target==archive.target(a))
@@ -1180,7 +1191,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val row = a.billingSecret(s.id,s.username)
             val updated=plan.checkedComment(row.optString("comment"),saved)
             check(apiCache?.second===a && activeId.value==router)
-            a.patchSecret(s.id,mapOf("comment" to updated))
+            if(updated!=s.rawComment)a.patchSecret(s.id,mapOf("comment" to updated))
             check(a.billingSecret(s.id,s.username).optString("comment")==updated) {
                 phrase("لم يتأكد تعديل التعليق. حدّث المشترك قبل المتابعة.","Comment change unconfirmed. Refresh before continuing.")
             }
@@ -1207,7 +1218,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val year = LocalDate.now().year
             val pending = salesStore.pendingPayment()?.subscriberId
             val preview = withContext(Dispatchers.Default) {
-                previewArchive(all, selected?.map { it.id }?.toSet(), year, pending)
+                previewArchive(all, selected?.map { it.id }?.toSet(), year, pending, salesStore.confirmedLedger().associateBy{it.id})
             }
             a.ensureCurrentRoute()
             archiveRoute = a
@@ -1267,6 +1278,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val target = archive.target(a)
                 current()
                 if (clean) check(verifiedTarget == target) else verifiedTarget = target
+                val client=paymentClient(a,target)
+                val bySubject=rows.filter{it.plan!=null}.associateBy{requireNotNull(it.plan).record.subject}
                 val io = object : ArchiveBatchIO {
                     override suspend fun checkLive(s: Subscriber) {
                         current()
@@ -1277,13 +1290,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     override suspend fun save(record: BillingArchive) {
                         current()
-                        archive.save(target, record)
+                        val row=bySubject.getValue(record.subject)
+                        val plan=requireNotNull(row.plan)
+                        if(plan.expectedBook(row.subscriber)!=row.subscriber.paymentBook)
+                            client.save(row.subscriber,requireNotNull(plan.book))
                     }
                     override suspend fun readBack(records: List<BillingArchive>): Map<String, BillingArchive> {
                         current()
                         if (clean) check(archive.target(a) == target)
                         current()
-                        return archive.verifyBatch(target, records)
+                        val selected=records.map{bySubject.getValue(it.subject)}
+                        val saved=client.read(selected.map{it.subscriber})
+                        return selected.mapNotNull{row->
+                            val plan=requireNotNull(row.plan)
+                            val actual=saved[plan.record.subject]
+                            if(actual!=null && actual==plan.expectedBook(row.subscriber)) plan.record.ref to actual.archive() else null
+                        }.toMap()
                     }
                     override suspend fun backup(plan: ArchivePlan) {
                         current()
@@ -1292,7 +1314,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     override suspend fun writeAndConfirm(s: Subscriber, comment: String) {
                         current()
                         guardPendingSubscriber(ledger, s.id)
-                        a.patchSecret(s.id, mapOf("comment" to comment))
+                        if(comment!=s.rawComment)a.patchSecret(s.id, mapOf("comment" to comment))
                         check(a.billingSecret(s.id, s.username).optString("comment") == comment)
                     }
                 }
@@ -1302,7 +1324,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     processed++
                     publish(true)
                 }
-                if (clean && rows.any { it.status == ArchiveStatus.Cleaned || it.status == ArchiveStatus.Unconfirmed }) {
+                if (rows.any { it.status in setOf(ArchiveStatus.Cleaned,ArchiveStatus.Unconfirmed,ArchiveStatus.Verified,ArchiveStatus.NoRoom) }) {
                     current()
                     load(a)
                 }
@@ -1336,7 +1358,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             },
             publish = { packages, rows ->
                 profiles.value = packages
-                subscribers.value = rows
+                val joined=loadServerPayments(a,rows)
+                a.ensureCurrentRoute()
+                if(apiCache?.second===a)subscribers.value=joined
                 lastRefresh.value = System.currentTimeMillis()
                 subscriberReadIssue.value = null
             }
@@ -1381,15 +1405,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- subscribers -------------------------------------------------------
 
+    private suspend fun newSubscriber(a:RouterApi,client:PaymentClient,user:String,password:String,
+                                      profile:String,info:PayInfo,disabled:Boolean) {
+        val raw=withBillingIdentity(com.ispmanager.app.data.checkedSubscriberComment(info.copy(months=emptyMap())))
+        val record=Subscriber("",user,profile,disabled,raw,info,false,"","")
+        // Initial status has no receipt. A failed router create cannot attach it to a reused name.
+        if(info.months.isNotEmpty())client.save(record,record.initialBook(emptyMap()))
+        a.ensureCurrentRoute()
+        a.addSecret(user,password,profile,raw,disabled)
+    }
+
     fun addSubscriber(f: SubForm, onDone: () -> Unit) = exec(tr("Subscriber added"), onDone) { a ->
         require(f.fee.isBlank() || usdPrice(f.fee)!=null){"Invalid fee"}
         require(com.ispmanager.app.data.validBillingInput(f.discount)){"Invalid discount"}
         require(f.day.isBlank() || f.day.toIntOrNull()?.let{it in 1..31}==true){"Invalid payment day"}
         check(a.listSecrets().none{it.optString("name")==f.username.trim()}){phrase("اسم المشترك موجود مسبقاً.","Subscriber username already exists.")}
-        a.addSecret(
-            f.username.trim(), f.password, f.profile,
-            withBillingIdentity(com.ispmanager.app.data.checkedSubscriberComment(f.toInfo(null))), !f.enabled
-        )
+        newSubscriber(a,paymentClient(a),f.username.trim(),f.password,f.profile,f.toInfo(null),!f.enabled)
         logAct(tr("%s: added", f.name.ifBlank { f.username }), "sub.add")
         syncDish(a, f.username.trim(), null, f.dishIp.trim())
         load(a)
@@ -1402,7 +1433,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             f.fee == com.ispmanager.app.data.priced(oldInfo.fee,oldInfo.currency))){"Invalid fee"}
         require(com.ispmanager.app.data.validBillingInput(f.discount)){"Invalid discount"}
         require(f.day.isBlank() || f.day.toIntOrNull()?.let{it in 1..31}==true){"Invalid payment day"}
-        if(f.username.trim()!=s.username && billingIdentity(s.rawComment)==null)check(!salesStore.hasLegacyPayments(s.username)){
+        if(f.username.trim()!=s.username && billingIdentity(s.rawComment)==null)check(!s.historyMissing && s.paymentBook==null && !salesStore.hasLegacyPayments(s.username)){
             phrase("لا يمكن تغيير اسم دخول مشترك له تحصيلات قديمة مرتبطة باسمه دون مراجعة دفتر التحصيل.","Cannot rename a subscriber with legacy username-linked sales without reviewing the ledger.")
         }
         if(f.username.trim()!=s.username)check(a.listSecrets().none{it.optString("name")==f.username.trim()}){phrase("اسم المشترك موجود مسبقاً.","Subscriber username already exists.")}
@@ -1635,23 +1666,74 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Broadband: the sale is the day the month is marked paid. Marking it unpaid again takes it back out. */
 
     /** No retry of a write: persist intent, send once, then read back exact subscriber identity and comment. */
-    private suspend fun executePayment(a:RouterApi,ledger:SalesStore,payment:PendingPayment) {
-        ledger.beginPayment(payment)
-        updateBillingState(ledger)
-        try {
+    private suspend fun paymentClient(a:RouterApi, known:BillingArchiveStore.Target?=null):PaymentClient {
+        val token=requireNotNull(session.token)
+        val ledger=salesStore
+        val target=known ?: archiveStore().target(a)
+        return PaymentClient(token,target) {
+            a.ensureCurrentRoute()
+            check(ledger===salesStore && session.token==token && apiCache?.second===a)
+        }
+    }
+
+    private suspend fun commitBook(a:RouterApi,s:Subscriber,next:PaymentBook,client:PaymentClient):PaymentBook =
+        loadLock.withLock {
+            val ledger=salesStore
+            check(ledger.pendingPayment()==null)
+            val saved=try {client.save(s,next)}
+                catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){
+                    if(apiCache?.second===a)subscribers.value=subscribers.value.map{
+                        if(it.id==s.id)it.copy(billingUnavailable=true) else it
+                    }
+                    throw BillingUnconfirmed(e.message ?: "تعذّر تأكيد الحفظ. حدّث الدفعات.")
+                }
+            val updated=saved.attach(s)
+            subscribers.value=subscribers.value.map{ if(it.id==s.id && it.username==s.username) {
+                if(it.rawComment==s.rawComment)saved.attach(it) else it.copy(billingUnavailable=true)
+            } else it }
             try {
-                a.patchSecret(payment.subscriberId,mapOf("comment" to payment.afterComment))
+                val entries=withContext(Dispatchers.IO){ledger.projectBooks(listOf(updated))}
+                if(ledger===salesStore)sales.value=entries
             } catch(e:kotlinx.coroutines.CancellationException){throw e}
-              catch(_:Exception){ /* response may have been lost; only read back */ }
-            val live=a.billingSecret(payment.subscriberId,payment.username).optString("comment")
-            if(paymentResolution(payment,live)!=PaymentResolution.APPLIED)throw IllegalStateException("Payment not confirmed")
-            val entries=ledger.finishPayment(payment,live)
+              catch(_:Exception){throw BillingUnconfirmed("حُفظت على الخادم. تعذّر تحديث النسخة المحلية، حدّث البيانات.")}
+            finally { updateBillingState(ledger) }
+            saved
+        }
+
+    private suspend fun loadServerPayments(a:RouterApi,rows:List<Subscriber>):List<Subscriber> {
+        if(rows.isEmpty())return rows
+        val ledger=salesStore
+        val blocked=rows.map{it.copy(billingUnavailable=true)}
+        // Publish names/online status without any inferred balances while the server is loading.
+        if(subscribers.value.isEmpty())subscribers.value=blocked
+        return try {
+            val client=paymentClient(a)
+            val grouped=rows.groupBy { runCatching { paymentSubject(it.rawComment,it.username) }.getOrNull() }
+            val unique=grouped.filter { it.key!=null && it.value.size==1 }.values.map{it.single()}
+            val remote=client.read(unique)
+            val known=ledger.serverSubjects()
+            val merged=withContext(Dispatchers.Default){
+                rows.map { row->
+                    runCatching {
+                        val key=paymentSubject(row.rawComment,row.username)
+                        val book=remote.getValue(key)
+                        validateBillingHistory(row.rawComment)
+                        if(book!=null)book.attach(row) else {
+                            check(key !in known)
+                            row
+                        }
+                    }.getOrElse { row.copy(billingUnavailable=true) }
+                }
+            }
+            a.ensureCurrentRoute()
+            val entries=withContext(Dispatchers.IO){ledger.projectBooks(merged)}
+            a.ensureCurrentRoute()
             if(ledger===salesStore)sales.value=entries
+            merged
         } catch(e:kotlinx.coroutines.CancellationException){throw e}
-          catch(e:Exception){throw BillingUnconfirmed(phrase(
-            "الدفعة معلقة؛ راجع المبيعات قبل أي دفعة أخرى. لم تُحتسب دفعة غير مؤكدة.",
-            "Payment pending; review Sales before another payment. Unconfirmed payment was not counted."))}
-        finally {updateBillingState(ledger)}
+          catch(_:Exception){blocked}
+          finally {updateBillingState(ledger)}
     }
 
     /** Read-only router review. A confirmed after-state finalizes the ledger; exact before-state clears intent only. */
@@ -1678,7 +1760,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun applyPayment(a:RouterApi,ledger:SalesStore,s:Subscriber,
-        year:Int,month:Int,paid:Boolean, prices:Map<String,Profile>, input:CollectionInput?=null):Pair<Subscriber,PaymentBefore>? {
+        year:Int,month:Int,paid:Boolean, prices:Map<String,Profile>, client:PaymentClient, input:CollectionInput?=null):Pair<Subscriber,PaymentBefore>? {
         check(ledger.pendingPayment()==null){phrase("راجع الدفعة المعلقة في المبيعات أولاً.","Review the pending payment in Sales first.")}
         val row=a.billingSecret(s.id,s.username)
         val raw=row.optString("comment")
@@ -1687,22 +1769,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         check(!s.historyMissing && raw==s.rawComment) {
             phrase("حدّث بيانات المشترك وتأكد من تحميل أرشيف الدفع.","Refresh the subscriber and load the payment archive.")
         }
-        val info=CommentCodec.parse(raw).withArchived(s.archivedComment.orEmpty()).let { i -> prices[profile]?.let { i.copy(fee=it.price,currency=it.currency) } ?: i }
-        // Duplicate taps never create another sale. Do not overwrite a newer state from another screen.
+        val info=prices[profile]?.let{s.info.copy(fee=it.price,currency=it.currency)}
+            ?: CommentCodec.parse(raw).copy(months=s.info.months,billingFrom=s.info.billingFrom)
         if(info.isPaid(year,month)==paid)return null
-        check(raw==s.rawComment && profile==s.profile && row.optBoolean("disabled")==s.disabled) {
+        check(profile==s.profile && row.optBoolean("disabled")==s.disabled) {
             phrase("تغير سجل المشترك؛ حدّث البيانات قبل الدفع.","Subscriber record changed; refresh before payment.")
         }
-        val current=s.copy(rawComment=raw,info=info,profile=profile,disabled=row.optBoolean("disabled"))
-        val partial = partialMonth(raw,year,month) ?: s.archivedComment?.let { partialMonth(it,year,month) }
-        val base = if(billingIdentity(raw)==null && !ledger.hasLegacyPayments(s.username))
-            runCatching { withBillingIdentity(raw) }.getOrDefault(raw) else raw
-        val key=broadbandKey(base,s.username,year,month)
-        val previous=ledger.paymentEntry(key)
-        check(if (partial == null) !paid || previous == null else
-            paid && previous != null && previous.amount == partial.credited && previous.parts.isNotEmpty()) {
-            phrase("تختلف الدفعات عن سجل الراوتر. راجع دفتر التحصيل على الهاتف الذي سجّل الدفعة.",
-                "Payments differ from the router. Review the ledger on the phone that recorded the payment.")
+        val current=s.copy(info=info)
+        val before=s.bookForWrite(ledger.confirmedLedger().associateBy{it.id})
+        val period=java.time.YearMonth.of(year,month).toString()
+        val partial=before.partial(year,month)
+        val key=broadbandKey(raw,s.username,year,month)
+        val previous=before.receipts[period]
+        check(if(partial==null) !paid || previous==null else paid && previous!=null &&
+            previous.amount==partial.credited && previous.parts.isNotEmpty()) {
+            phrase("رحّل تفاصيل القسط من الهاتف الذي سجّله أولًا.","Import this installment from the original phone first.")
         }
         val amount = partial?.due ?: info.net
         check(!paid || amount!=null) { phrase("لا يوجد سعر اشتراك صالح.","No valid subscription price.") }
@@ -1724,25 +1805,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val open = if(next!=null && amount!=null && next.amount < amount) PartialMonth(amount,next.amount) else null
-        val today = LocalDate.now()
-        fun change(source:String):String {
-            val anchored = com.ispmanager.app.data.anchorBackPayment(source,year,month,today,info)
-            val result = if (paid) collectionComment(anchored,year,month,open)
-                else com.ispmanager.app.data.paymentComment(anchored,year,month,false)
-            require(com.ispmanager.app.data.commentFits(result,raw)) {
-                tr("Payment history exceeds comment capacity; review subscriber comment")
-            }
-            return result
-        }
-        val updated = try { change(base) } catch(e: IllegalArgumentException) {
-            // A full comment may not have room for a new optional ID.
-            if (base == raw) throw e
-            change(raw)
-        }
-        val actualKey = broadbandKey(updated,s.username,year,month)
-        val saved = next?.copy(id=actualKey)
-        executePayment(a,ledger,PendingPayment(s.id,s.username,actualKey,raw,updated,previous,saved))
-        return current to PaymentBefore(actualKey,previous,updated,saved)
+        val nextBook=before.change(info,year,month,paid,open,next,LocalDate.now())
+        val saved=commitBook(a,current,nextBook,client)
+        return current to PaymentBefore(before,saved,paid && open==null)
     }
 
     private suspend fun billingPrices(a:RouterApi)=a.listProfiles().mapNotNull { p -> p.price?.let { p.name to p } }.toMap()
@@ -1754,6 +1819,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         recordCardSales(list)
     }
     fun loadCards() = exec { a -> refreshCards(a) }
+    fun refreshSales(only:String?) = exec { a->
+        if(only!=SaleEntry.HOTSPOT)load(a)
+        if(only!=SaleEntry.BROADBAND)refreshCards(a)
+    }
 
     fun deleteCards(list: List<com.ispmanager.app.data.HotspotCard>) = exec(tr("Removed")) { a ->
         val ledger=salesStore
@@ -2036,59 +2105,42 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reloadSectorReports() { sectorReports.value = sectorStore.all() }
 
-    /** A history correction changes only the explicit month marker. Use the same
-     * readback and undo journal as collections, with both sale entries absent. */
-    internal fun markPreviousMonth(s: Subscriber, year: Int, month: Int) {
-        if (loading.value) return
-        exec { a ->
-            loadLock.lock()
-            try {
-                a.ensureCurrentRoute()
-                val ledger = salesStore
-                check(ledger.pendingPayment() == null) {
-                    phrase("راجع الدفعة المعلّقة في المبيعات أولًا.", "Review the pending payment in Sales first.")
-                }
-                requireSubscriberSnapshot(a, s)
-                a.ensureCurrentRoute()
-                val change = s.previousMonthMark(year, month, LocalDate.now())
-                check(ledger.paymentEntry(change.key) == null) {
-                    phrase("لهذا الشهر دفعة مسجلة. راجعها قبل تغيير حالته.",
-                        "A receipt exists for this month. Review it before changing its status.")
-                }
-                executePayment(a, ledger, change)
-                a.ensureCurrentRoute()
-                val paid = s.info.isPaid(year, month) == false
-                val updated = change.afterComment
-                val from = CommentCodec.parse(updated).billingFrom
-                subscribers.value = subscribers.value.map { row ->
-                    if (row.id == s.id && row.username == s.username && row.rawComment == change.beforeComment)
-                        row.copy(rawComment = updated, info = row.info.withMonth(year, month, paid).copy(billingFrom = from))
-                    else row
-                }
-                val label = phrase("تعديل حالة الشهر", "Month status") + " $month/$year"
-                undo.value = UndoAction(label, snap(listOf(s)),
-                    mapOf(s.id to PaymentBefore(change.key, null, updated, null)))
-                message.value = label + " · " + tr(if (paid) "paid" else "unpaid")
-            } finally { loadLock.unlock() }
+    /** Historical taps only change the server month status. No cash receipt or router write. */
+    internal fun markPreviousMonth(s:Subscriber,year:Int,month:Int) {
+        if(loading.value)return
+        exec { a->
+            val now=LocalDate.now()
+            require(year in 1 until now.year && month in 1..12 && !s.historyMissing)
+            requireSubscriberSnapshot(a,s)
+            val previous=s.bookForWrite(salesStore.confirmedLedger().associateBy{it.id})
+            val key=java.time.YearMonth.of(year,month).toString()
+            check(previous.partial(year,month)==null && key !in previous.receipts) {
+                phrase("لهذا الشهر دفعة مسجلة. راجعها قبل تغيير حالته.","Review the receipt before changing this month.")
+            }
+            val paid=s.info.isPaid(year,month)==false
+            val next=previous.change(s.info,year,month,paid,null,null,now)
+            val saved=commitBook(a,s,next,paymentClient(a))
+            val label=phrase("تعديل حالة الشهر","Month status")+" $month/$year"
+            undo.value=UndoAction(label,snap(listOf(s)),mapOf(s.id to PaymentBefore(previous,saved,false)))
+            message.value=label+" · "+tr(if(paid)"paid" else "unpaid")
         }
     }
 
     internal fun setPaid(s: Subscriber, year: Int, month: Int, paid: Boolean,
         input: CollectionInput? = null, onSettled: () -> Unit = {}) = exec(tr("Payment updated")) { a ->
         val ledger=salesStore
-        val result=applyPayment(a,ledger,s,year,month,paid,billingPrices(a),input)
+        val result=applyPayment(a,ledger,s,year,month,paid,billingPrices(a),paymentClient(a),input)
         if(apiCache?.second!==a)return@exec
         if(result==null){load(a);return@exec}
         val (current,before)=result
         undo.value=UndoAction(tr("Payment of %s",s.label),snap(listOf(current)),mapOf(current.id to before))
-        val settled = paid && partialMonth(before.expectedComment,year,month) == null
+        val settled = before.settled
         val note = when {
             settled -> tr("%s: month %s marked paid", s.label, month)
             paid -> phrase("دفعة جزئية · ","Partial payment · ") + s.label
             else -> tr("%s: month %s marked unpaid", s.label, month)
         }
         logAct("$note · $month/$year","sub.paid")
-        load(a)
         if (settled && apiCache?.second === a) onSettled()
     }
 
@@ -2189,7 +2241,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun cutoffDisable(list:List<Subscriber>,onDone:()->Unit) =
         bulk(list,tr("Disabled"),onDone){a,s->
             val row=a.billingSecret(s.id,s.username)
-            val live=CommentCodec.parse(row.optString("comment"))
+            val latest=paymentClient(a).read(listOf(s)).getValue(paymentSubject(s.rawComment,s.username))
+            check(!s.historyMissing && latest==s.paymentBook)
+            val live=s.info
             validateBillingHistory(row.optString("comment"))
             val late=com.ispmanager.app.data.cutoffLateDays(live,LocalDate.now())
             check(!row.optBoolean("disabled") && row.optString("comment")==s.rawComment &&
@@ -2212,6 +2266,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         exec(null,onDone) { a ->
             val ledger=salesStore
             val prices=billingPrices(a)
+            val client=paymentClient(a)
             val completed=mutableListOf<Subscriber>()
             val before=mutableMapOf<String,PaymentBefore>()
             var unchanged=0
@@ -2222,7 +2277,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             for(s in targets){
                 if(apiCache?.second!==a)return@exec
                 try {
-                    val result=applyPayment(a,ledger,s,year,month,paid,prices)
+                    if(!paid) {
+                        val k=java.time.YearMonth.of(year,month).toString()
+                        check(s.paymentBook?.receipts?.containsKey(k)!=true && ledger.paymentEntry(broadbandKey(s.rawComment,s.username,year,month))==null)
+                    }
+                    val result=applyPayment(a,ledger,s,year,month,paid,prices,client)
                     if(result==null)unchanged++
                     else {
                         val (current,previous)=result
@@ -2257,6 +2316,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun exportCsv(): String = Csv.export(subscribers.value)
 
     fun importRows(rows: List<ImportRow>, skippedLines: Int, onDone: () -> Unit) = exec(null, onDone) { a ->
+        val client=paymentClient(a)
         val known = a.listSecrets().map { it.optString("name") }.toMutableSet()
         val today = LocalDate.now()
         var created = 0
@@ -2268,7 +2328,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 var info = PayInfo(r.name, r.phone, r.day, r.fee, r.sector, r.dishIp, dishMac = r.dishMac,currency=r.currency)
                 r.paid?.let { info = info.withMonth(today.year, today.monthValue, it) }
-                a.addSecret(r.username, r.password, r.profile, withBillingIdentity(com.ispmanager.app.data.checkedSubscriberComment(info)), false)
+                newSubscriber(a,client,r.username,r.password,r.profile,info,false)
                 known += r.username
                 if (r.dishIp.isNotBlank()) {
                     try { a.addDish(r.dishIp, r.username) } catch (e:kotlinx.coroutines.CancellationException){throw e} catch (e: Exception) { /* dish entry can be synced later */ }

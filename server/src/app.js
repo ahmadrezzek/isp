@@ -140,11 +140,13 @@ function wgClientConfig(router, cfg) {
 
 // ---- application factory -----------------------------------------------------------
 
+import {paymentLedger} from './payment-ledger.js';
 import {billingArchive} from "./billing-archive.js";
 import {initCloud, cloud, observeLogin} from './account-cloud.js';
 export function createApp(db, cfg, wgAdapter) {
   initCloud(db);
   const billing = billingArchive(db);
+  const payments = paymentLedger(db);
   const controls=accountControls(db);
   const changingRouters = new Set();
   const traffic = trafficStore(db);
@@ -664,6 +666,16 @@ export function createApp(db, cfg, wgAdapter) {
         const routerId = Number(parts[1]);
         if (!Number.isInteger(routerId) || routerId < 1) return err(res, 400, 'invalid router id');
 
+        if(method==='POST' && parts.length===3 && parts[2]==='payments'){
+          res.setHeader('Cache-Control','private, no-store');
+          if(!authenticate(req,db))return err(res,401,'unauthorised');
+          const body=await readBody(req,131072);
+          if(!authenticate(req,db))return err(res,401,'unauthorised');
+          if(changingRouters.has(routerId))return err(res,409,'router change in progress');
+          const result=payments(req.account.id,routerId,body);
+          if(result?.conflict)return err(res,409,'payment record changed');
+          return result ? ok(res,result) : err(res,400,'invalid payment record or router');
+        }
         if(method==='POST' && parts.length===3 && parts[2]==='billing-archive'){
           res.setHeader('Cache-Control','private, no-store');
           const body=await readBody(req,8192);

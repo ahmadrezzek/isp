@@ -26,7 +26,7 @@ internal data class ArchiveBatch(
 
 /** A selection narrows the work, but duplicate billing identities anywhere on the router still matter. */
 internal fun previewArchive(
-    all: List<Subscriber>, selected: Set<String>?, year: Int, pendingId: String?
+    all: List<Subscriber>, selected: Set<String>?, year: Int, pendingId: String?, ledger: Map<String,SaleEntry>? = null
 ): ArchiveBatch {
     val identities = all.associate { it.id to runCatching { billingIdentity(it.rawComment) }.getOrNull() }
     val duplicates = identities.values.filterNotNull().groupingBy { it }.eachCount().filterValues { it > 1 }.keys
@@ -35,13 +35,14 @@ internal fun previewArchive(
             s.id == pendingId -> ArchiveRow(s, ArchiveStatus.Pending)
             s.historyMissing || identities[s.id]?.let { it in duplicates } == true -> ArchiveRow(s, ArchiveStatus.Review)
             else -> try {
-                val plan = s.archivePlan(year)
+                val plan = if(ledger==null)s.archivePlan(year) else s.serverPlan(ledger)
                 when {
                     plan != null -> ArchiveRow(s, ArchiveStatus.Ready, plan)
-                    s.archivedComment != null -> ArchiveRow(s, ArchiveStatus.Linked)
+                    s.archivedComment != null || s.paymentBook != null -> ArchiveRow(s, ArchiveStatus.Linked)
                     else -> ArchiveRow(s, ArchiveStatus.NoHistory)
                 }
             } catch (_: IllegalArgumentException) { ArchiveRow(s, ArchiveStatus.Review) }
+              catch (_: IllegalStateException) { ArchiveRow(s, ArchiveStatus.Review) }
               catch (_: java.time.DateTimeException) { ArchiveRow(s, ArchiveStatus.Review) }
         }
     }

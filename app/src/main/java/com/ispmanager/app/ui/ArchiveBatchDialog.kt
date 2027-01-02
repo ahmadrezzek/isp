@@ -113,8 +113,8 @@ internal fun ArchiveBatchDialog(vm: AppViewModel, batch: ArchiveBatch) {
                                 KeyValue(phrase("دون سجل سابق", "No prior history"), batch.count(ArchiveStatus.NoHistory).toString())
                                 KeyValue(phrase("بحاجة إلى مراجعة", "Need review"), review.toString())
                                 Text(phrase(
-                                    "يُحفظ سجل الأشهر والأقساط فقط. تبقى بيانات ${batch.year} على الراوتر. اضغط اسم المشترك لمعاينة التفاصيل.",
-                                    "Only month status and installments are archived. ${batch.year} stays on the router. Tap a subscriber for details."
+                                    "يشمل كل السنوات والإيصالات المتاحة على هذا الهاتف. اضغط اسم المشترك لمعاينة التفاصيل.",
+                                    "Includes all years and receipts available on this phone. Tap a subscriber for details."
                                 ), fontSize = 13.sp, color = Ui.Muted)
                             }
                         }
@@ -144,8 +144,8 @@ internal fun ArchiveBatchDialog(vm: AppViewModel, batch: ArchiveBatch) {
                 if (clean) phrase("تعديل $verified تعليقًا على الراوتر؟", "Update $verified router comments?")
                 else phrase("ترحيل دفعات $ready مشترك؟", "Import $ready payment histories?"),
                 router + "\n" + if (clean) phrase(
-                    "حدّث جميع الهواتف أولًا. بعد إعادة التحقق وحفظ نسخة أصلية على هذا الهاتف، يُستبدل سجل السداد والديون والأقساط قبل ${batch.year} بمرجع أرشيف. تبقى بقية البيانات كما هي.",
-                    "Update all phones first. After rechecking and backing up each original on this phone, replace payment, debt and installment marks before ${batch.year} with an archive reference. Keep all other data."
+                    "حدّث جميع الهواتف أولًا. بعد إعادة التحقق وحفظ نسخة أصلية على هذا الهاتف، تُزال علامات الدفع والديون والأقساط ومرجع الأرشيف لكل السنوات. تبقى بقية البيانات كما هي.",
+                    "Update all phones first. After rechecking and backing up each original on this phone, remove all years’ billing markers and the old archive reference. Keep all other data."
                 ) else phrase(
                     "سيقرأ التطبيق السجلات المحفوظة من الخادم لمطابقتها. لن يعدّل أي تعليق أو يسجّل مبيعات.",
                     "The app will read the records back from the server to verify them. Comments and sales will stay unchanged."

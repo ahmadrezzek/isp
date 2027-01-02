@@ -76,9 +76,11 @@ data class Subscriber(
     val uptime: String,
     val lastLoggedOut: String = "",
     val lastReason: String = "",
-    val archivedComment: String? = null
+    val archivedComment: String? = null,
+    val paymentBook: PaymentBook? = null,
+    val billingUnavailable: Boolean = false
 ) {
-    val historyMissing get() = archivedComment==null && rawComment.split('|').any { it.trim().startsWith("aram-arc:",true) }
+    val historyMissing get() = billingUnavailable || (paymentBook==null && archivedComment==null && rawComment.split('|').any { it.trim().startsWith("aram-arc:",true) })
     val label: String get() = info.name.ifBlank { username }
 }
 

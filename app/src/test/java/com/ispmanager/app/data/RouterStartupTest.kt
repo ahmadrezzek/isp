@@ -89,7 +89,7 @@ class RouterStartupTest {
     @Test fun readsOverlapAndSubscribersArePublishedBeforeOptionalReplies() = router { server, api ->
         val started = CountDownLatch(5)
         val published = CountDownLatch(1)
-        val archive = BillingArchive("a".repeat(32), "2025-02=P")
+        val archive = BillingArchive(paymentSubject("","alice"), "2025-02=P")
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 started.countDown()
