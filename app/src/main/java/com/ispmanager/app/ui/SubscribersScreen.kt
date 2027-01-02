@@ -327,12 +327,12 @@ private fun SubscriberRow(s: Subscriber, fx: com.ispmanager.app.data.Exchange?, 
                 )
                 val pr = s.info.net?.let { "  ·  " + fx.display(it,s.info.currency) }.orEmpty()
                 Text(s.profile + pr, color = Ui.Primary, fontSize = 12.sp, maxLines = 2)
-                if(s.historyMissing) Text(phrase("الأرشيف غير متاح","Archive unavailable"),color=Ui.Warn,fontSize=12.sp)
+                if(s.historyMissing) Text(phrase("الدفعات غير متاحة","Payments unavailable"),color=Ui.Warn,fontSize=12.sp)
                 if(past!=null) Text(phrase("متأخرات","Past due")+" · "+past,color=Ui.Warn,fontSize=12.sp)
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 StatusDot(statusText, statusColor)
-                Pill(if(past!=null && pay.kind==PayKind.PAID) phrase("الشهر مدفوع","Month paid") else pay.label, payFg, payBg)
+                if(!s.historyMissing) Pill(if(past!=null && pay.kind==PayKind.PAID) phrase("الشهر مدفوع","Month paid") else pay.label, payFg, payBg)
             }
         }
     }

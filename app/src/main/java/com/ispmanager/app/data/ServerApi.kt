@@ -55,6 +55,9 @@ object ServerApi {
         return data
     }
 
+    internal fun payments(token:String,router:Int,body:JSONObject):JSONObject =
+        call("POST","/routers/$router/payments",body,token)
+
     internal fun billingArchive(token:String,router:Int,body:JSONObject):JSONObject =
         call("POST","/routers/$router/billing-archive",body,token)
 

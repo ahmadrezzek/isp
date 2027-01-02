@@ -44,7 +44,7 @@ import kotlinx.coroutines.launch
 /** Months already marked paid for this subscriber, newest first (at most 12), plus [extra] that may not be saved yet. */
 private fun paidMonths(s: Subscriber, extra: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
     val saved = s.info.months.flatMap { (y, m) -> m.filter { it.value }.keys.map { y to it } }
-    return (saved + extra).distinct().sortedWith(compareByDescending<Pair<Int, Int>> { it.first }.thenByDescending { it.second }).take(12)
+    return (extra + saved.sortedWith(compareByDescending<Pair<Int, Int>> { it.first }.thenByDescending { it.second })).distinct().take(maxOf(12,extra.size))
 }
 
 /** Choose the months, then print the receipt, send it on WhatsApp or share it as a picture. */
@@ -55,7 +55,7 @@ fun ReceiptDialog(vm: AppViewModel, s: Subscriber, initial: List<Pair<Int, Int>>
     val scope = rememberCoroutineScope()
     val netName by vm.networkName.collectAsStateWithLifecycle()
     val netPhone by vm.networkPhone.collectAsStateWithLifecycle()
-    val options = remember(s.id) { paidMonths(s, initial) }
+    val options = remember(s,initial) { paidMonths(s, initial) }
     var chosen by remember { mutableStateOf(initial.toSet()) }
     var busy by remember { mutableStateOf(false) }
     var devices by remember { mutableStateOf<List<android.bluetooth.BluetoothDevice>?>(null) }

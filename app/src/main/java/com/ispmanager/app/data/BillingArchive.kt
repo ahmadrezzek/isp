@@ -10,7 +10,7 @@ private val yearLine = Regex("""^(\s*)([0-9]{4})\s*:\s*(.*)$""")
 private val paymentWord = Regex("""(?i)(?:unpaid|paid)[0-9]{1,2}""")
 private val partialLine = Regex("""aram-part:([0-9]{4})-([1-9]|1[0-2])=.+""")
 
-private fun archiveDigest(text:String):String =
+internal fun archiveDigest(text:String):String =
     MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
         .take(16).joinToString("") { "%02x".format(Locale.ROOT,it) }
 
@@ -25,7 +25,7 @@ internal data class BillingArchive(val subject:String, val history:String) {
     val ref = archiveDigest(subject + "\n" + history)
     val entries: Map<YearMonth,String>
     init {
-        require(refPattern.matches(subject) && history.length in 1..4096)
+        require(refPattern.matches(subject) && history.length in 1..65536)
         val parsed = sortedMapOf<YearMonth,String>()
         for (field in history.split(';')) {
             val month = YearMonth.parse(field.substringBefore('='))
@@ -63,9 +63,9 @@ internal fun PayInfo.withArchived(shadow:String):PayInfo {
     return copy(months=merged)
 }
 
-internal data class ArchivePlan(val source:String, val record:BillingArchive, val cleaned:String) {
+internal data class ArchivePlan(val source:String, val record:BillingArchive, val cleaned:String,val book:PaymentBook?=null) {
     fun checkedComment(live:String, fetched:BillingArchive):String {
-        require(live == source && fetched == record && archiveRef(cleaned)==record.ref)
+        require(live == source && fetched == record && (if(book==null) archiveRef(cleaned)==record.ref else book.archive()==record && legacyStamp(cleaned)==legacyStamp("")))
         require(commentFits(cleaned,source)) { tr("Payment history exceeds comment capacity; review subscriber comment") }
         return cleaned
     }

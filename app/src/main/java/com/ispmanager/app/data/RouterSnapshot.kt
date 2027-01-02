@@ -20,7 +20,7 @@ private suspend fun <T> optionalSnapshotRead(read: suspend () -> T): T? =
  * All reads belong to the same refresh and are cancelled together on a mandatory failure. */
 internal suspend fun RouterApi.readRouterSnapshot(
     loadArchives: suspend (Set<String>) -> Map<String, BillingArchive>,
-    publish: (List<Profile>, List<Subscriber>) -> Unit
+    publish: suspend (List<Profile>, List<Subscriber>) -> Unit
 ): RouterExtras = coroutineScope {
     val secrets = async(Dispatchers.IO) {
         // Avoid transferring passwords and unused PPP configuration to the dashboard.

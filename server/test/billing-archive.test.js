@@ -87,4 +87,13 @@ test('HTTP import is authenticated and independently readable without the subscr
   const read=await post(path,{serial:payload.serial,refs:[saved.data.ref]},headers);
   assert.equal(read.data.records[0].history,payload.history);
   assert.equal(read.data.records[0].ref,saved.data.ref);
+  const endpoint='/routers/'+router.data.id+'/payments';
+  const query={serial:router.data.serial,subjects:[valid.subject]};
+  assert.equal((await post(endpoint,query)).code,401);
+  const record={serial:router.data.serial,subject:valid.subject,operation:'c'.repeat(32),revision:0,
+    book:{removed:[],from:'',legacy:'a'.repeat(32),months:{'2027-01':'P'},receipts:{'2027-01':{a:10,currency:'$',d:'2027-01-01',parts:[]}}}};
+  const first=await post(endpoint,record,headers);
+  assert.equal(first.code,200);
+  assert.equal((await post(endpoint,{...record,operation:'b'.repeat(32)},headers)).code,409);
+  assert.deepEqual((await post(endpoint,query,headers)).data.records[0].book,record.book);
 });

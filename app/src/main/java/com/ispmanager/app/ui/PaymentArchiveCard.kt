@@ -15,28 +15,29 @@ internal fun PaymentArchiveCard(vm:AppViewModel,s:Subscriber,year:Int) {
     val router by vm.activeId.collectAsStateWithLifecycle()
     val busy by vm.loading.collectAsStateWithLifecycle()
     if(s.historyMissing) {
-        SectionCard(phrase("أرشيف الدفعات غير متاح","Payment archive unavailable")) {
-            Text(phrase("تعذّر تحميل سجل السنوات السابقة. أعد الاتصال بالخادم وحدّث البيانات قبل التحصيل.",
-                "Connect to the server and refresh to load prior years before collecting."),color=Ui.Warn)
+        SectionCard(phrase("سجل الدفعات غير متاح","Payment history unavailable")) {
+            Text(phrase("تعذّرت مطابقة سجل الدفعات. اتصل بالخادم وحدّث البيانات قبل التحصيل.",
+                "Connect to the server and refresh to load payments before collecting."),color=Ui.Warn)
             OutlinedButton(enabled=!busy,onClick={vm.refresh()}) { Text("Refresh") }
         }
         return
     }
-    val result=remember(s,year) { runCatching { s.archivePlan(year) } }
+    val sales by vm.sales.collectAsStateWithLifecycle()
+    val result=remember(s,year,sales) { runCatching { s.serverPlan(sales.associateBy{it.id}) } }
     val plan=result.getOrNull()
     if(plan==null) {
         if(result.isFailure) Text(phrase("تعذّر التحقق من علامات الدفعات. راجع التعليق قبل الأرشفة.",
             "Check the payment markers before archiving."),color=Ui.Warn)
-        else if (s.archivedComment!=null) Text(phrase("سجل السنوات السابقة مرتبط بالأرشيف.","Earlier years linked to archive."),color=Ui.Good)
+        else if (s.paymentBook!=null) Text(phrase("سجل الدفعات محفوظ على الخادم.","Payments saved on server."),color=Ui.Good)
         return
     }
     var preview by remember(router,s.id,plan) { mutableStateOf(false) }
     var verified by remember(router,s.id,plan) { mutableStateOf(false) }
     var confirm by remember(router,s.id,plan) { mutableStateOf(false) }
-    SectionCard(phrase("أرشفة دفعات السنوات السابقة","Archive previous years")) {
+    SectionCard(phrase("ترحيل الدفعات إلى الخادم","Migrate payments")) {
         val entries=plan.record.entries
-        Text(phrase("من تعليق المشترك إلى حسابك على الخادم. تبقى السنة الحالية كما هي.",
-            "From the subscriber comment to your account. The current year stays on the router."),fontSize=13.sp,color=Ui.Muted)
+        Text(phrase("يشمل جميع السنوات والإيصالات المتوفرة على هذا الهاتف.",
+            "Includes all years and receipts available on this phone."),fontSize=13.sp,color=Ui.Muted)
         TextButton(onClick={preview=!preview}) { Text(if(preview) phrase("إخفاء المعاينة","Hide preview")
             else phrase("معاينة السجل","Preview history")+" · "+entries.size) }
         if(preview) {
@@ -48,8 +49,8 @@ internal fun PaymentArchiveCard(vm:AppViewModel,s:Subscriber,year:Int) {
                 }
                 KeyValue(period.toString(),state)
             }
-            Text(phrase("تُحفظ حالات الأشهر وأرقام الأقساط فقط. لا تُضاف مبيعات جديدة.",
-                "Only monthly status and installment amounts are imported. No cash sales are added."),fontSize=13.sp)
+            Text(phrase("نحفظ الحالات والأقساط والإيصالات المتاحة دون تسجيل مبيعات جديدة.",
+                "Month status, installments and available receipts are imported. No cash sales are added."),fontSize=13.sp)
             if(!verified) {
                 OutlinedButton(enabled=!busy,modifier=Modifier.fillMaxWidth(),
                     onClick={vm.archivePayments(s,plan,false){ verified=true }}) {
@@ -62,7 +63,7 @@ internal fun PaymentArchiveCard(vm:AppViewModel,s:Subscriber,year:Int) {
                 Text(plan.cleaned,fontSize=12.sp,color=Ui.Muted)
                 if(commentFits(plan.cleaned,s.rawComment)) {
                     OutlinedButton(enabled=!busy,onClick={confirm=true},modifier=Modifier.fillMaxWidth()) {
-                        Text(phrase("تنظيف علامات السنوات السابقة","Clean up prior-year markers"),color=Ui.Warn)
+                        Text(phrase("تنظيف علامات الدفع لكل السنوات","Clean up all payment markers"),color=Ui.Warn)
                     }
                 } else Text(phrase("لا توجد مساحة لمرجع الأرشيف. لن يُعدّل التعليق.",
                     "No room for the archive reference. Comment unchanged."),color=Ui.Warn)
@@ -71,8 +72,8 @@ internal fun PaymentArchiveCard(vm:AppViewModel,s:Subscriber,year:Int) {
     }
     if(confirm) ConfirmDialog(
         title=phrase("تنظيف تعليق المشترك","Clean up subscriber comment"),
-        text=s.label+"\n"+phrase("ستُستبدل علامات السداد والديون والأقساط للسنوات السابقة بمرجع الأرشيف. حدّث كل الهواتف أولًا لأن الإصدارات القديمة لا تقرأ الأرشيف.",
-            "Replace previous paid, unpaid and partial markers with an archive reference. Update all phones first. Older versions cannot read the archive."),
+        text=s.label+"\n"+phrase("حدّث جميع الهواتف أولًا. بعد التحقق ستُحذف علامات الدفع والأقساط ومرجع الأرشيف من كل السنوات مع إبقاء بيانات المشترك.",
+            "Update all phones first. Remove verified billing markers for all years and the old archive reference. Keep subscriber details."),
         confirm=phrase("تحقق ونظّف","Verify and clean"),danger=true,
         onConfirm={if(!busy && verified) vm.archivePayments(s,plan,true){verified=false}},
         onDismiss={confirm=false})

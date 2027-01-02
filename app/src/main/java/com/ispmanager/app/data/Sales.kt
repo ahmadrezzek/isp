@@ -68,6 +68,34 @@ class SalesStore private constructor(context: Context, router:String?) {
         }
     }
 
+    // A projection for the existing sales screens, never the authority for a cloud payment.
+    // Preserve the original ledger before the first projection and never change hotspot sales.
+    internal fun projectBooks(rows:List<Subscriber>):List<SaleEntry> = synchronized(lock) {
+        val all=readStrict()
+        if (readPending()!=null) return@synchronized all
+        val mapped=all.associateByTo(linkedMapOf()){it.id}
+        for(s in rows) {
+            val book=s.paymentBook ?: continue
+            if(s.historyMissing)continue
+            for(period in book.months.keys + book.removed) {
+                val ym=java.time.YearMonth.parse(period)
+                val key=broadbandKey(s.rawComment,s.username,ym.year,ym.monthValue)
+                val entry=book.receipts[period]
+                if(entry!=null) mapped[key]=entry
+                else if(period in book.removed) mapped.remove(key)
+            }
+        }
+        val next=mapped.values.toList()
+        if(next!=all) {
+            val edit=prefs.edit()
+            if(!prefs.contains("before_server_payments")) edit.putString("before_server_payments",encodeEntries(all))
+            commit(edit.putString("entries",encodeEntries(next)))
+        }
+        next
+    }
+
+    internal fun confirmedLedger():List<SaleEntry> = synchronized(lock) { readStrict() }
+
     internal fun hasLegacyPayments(username:String):Boolean = synchronized(lock) {
         readStrict().any{it.kind==SaleEntry.BROADBAND && it.id.substringBeforeLast(':')=="bb:$username"}
     }
